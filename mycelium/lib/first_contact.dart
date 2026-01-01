@@ -46,6 +46,7 @@ import 'package:mycelium/pair.dart' show firstContactCode;
 import 'package:mycelium/envelope.dart';
 import 'package:mycelium/introduction.dart';
 import 'package:mycelium/kinds.dart' as kinds;
+import 'package:mycelium/stores_durable.dart' show afterStoresDurable;
 
 /// Re-exported: Bob's side ([Invitation]), the introduction, the
 /// [ExpiryState] of [Join.cardsExpiry] and the request's wire codec — every
@@ -336,7 +337,7 @@ class Join {
   /// Proposal M: also under the first-contact code to the card's neighbour (behind NAT, part M2).
   void _underCode(Uint8List packet) {
     final n = card.neighbourAddress;
-    if (n != null) pairHook[me]?.underCodeSend(firstContactCode(card.code), n, packet);
+    if (n != null) pairHook[me]?.underCodeSend(firstContactCode(card.code), n, packet, firstContact: true);
   }
 
   void _answerCame(Uint8List packet, CardAddress? origin) {
@@ -377,9 +378,8 @@ class Join {
       form: envelopeFormStage3(me, _counterpart!), // S449 RC-3: the issuer may have dropped its stock
     );
     report?.call('contact established');
-    final q = withKind(PacketKind.receipt, receipt);
-    send(q, _proof);
-    _underCode(q);
+    // S468 ST-1: leaves once what [onCompletion] stores is on disk (`stores_durable.dart`).
+    afterStoresDurable(withKind(PacketKind.receipt, receipt), (q) { send(q, _proof); _underCode(q); }, report);
     onCompletion?.call(this);
   }
 }

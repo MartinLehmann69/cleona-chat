@@ -26,9 +26,7 @@
 ///
 /// The day key notice is an ordinary sealed message with its own kind
 /// (`kinds.dart`), receipted like any, without a history entry.
-/// The `0x23` content is explicitly NOT — it is no
-/// message at all (§8.1 "no message inside"); the reasoning stands at
-/// [suchContentSeal].
+/// The `0x23` content is NOT: no message at all (§8.1), see [suchContentSeal].
 library;
 
 import 'dart:async';
@@ -41,6 +39,7 @@ import 'package:mycelium/memory.dart' show Reader;
 import 'package:mycelium/mailbox_crossing.dart';
 import 'package:mycelium/mailbox_group_pair.dart';
 import 'package:mycelium/mailbox_inbound.dart' show MailboxInbound;
+import 'package:mycelium/mailbox_pair_contact.dart';
 import 'package:mycelium/mailbox_pair_renewal.dart';
 import 'package:mycelium/mailbox_pair_renewal_restore.dart';
 import 'package:mycelium/mailbox_recovery_pairs.dart';
@@ -69,13 +68,13 @@ extension MailboxPair on Mailbox {
     pairHook[identity.postBox] = PairHook(
       knownRandom: pairRandomRecognized, // §15.5: not to a differing bundle
       heldParts: pairPartsHeld, // D-161: the renewal parts go back with s_AB
-      // EDGE (§8.1): with `s_AB` the code contact→me arises — reported at
-      // once, the answer of the first contact comes within that second.
-      // Proposal E: the requester's day keys from its request are kept (the
-      // acceptance goes into the post box under them), the own ones go in the
-      // acceptance: that IS the edge "new contact", no day-key message.
+      // EDGE (§8.1): with `s_AB` the code contact→me arises — reported at once.
+      // Proposal E: the requester's day keys are kept (the acceptance goes into
+      // the post box under them), the own ones go in the acceptance: no message.
       onPair: (who, s, neighbour, dayKeys) {
+        node.answerOut(who); // §8.2: the acceptance follows
         pairStartsAnew(who, s); // §13.5.5: another s_AB, no renewal parts
+        pairBecomesContact(who); // §9.3: sent again with the receipt (4)
         contactRemember(who,
             pairRandom: s,
             neighbours: neighbour == null ? null : [neighbour],
@@ -86,26 +85,28 @@ extension MailboxPair on Mailbox {
       },
       crossingMark: crossingMark, // §15.5, D-154
       crossingReceipt: crossingReceipt,
-      crossingWaits: crossingWaits,
+      crossingWaits: (who) => crossingWaits(who) || pairContactDue(who),
       onContactStands: (who) {
+        node.answerSettled(who);
         host.contactSeatsEdge(); // §5.2: the new contact may take a seat
         node.codeRoute.codesChanged(); // EDGE (§8.1), receipt (4)
+        pairContactStands(who); // §9.3, D-221: a former group pair, once
       },
       namedNeighbours: () => ownNeighbours, // §9.2, in the acceptance
       boxSend: (packet, value, named) =>
-          unawaited(node.depositNamed(packet, value, named)),
+          unawaited(node.depositNamed(packet, value, named, way: BoxWay.foreign(named: named), meeting: node.meetingPoints)),
       // In the clear to a stranger's neighbour: never a contact (6.5).
       // §15.5: the address that answered the registration (F-B).
       ownNeighbour: () => switch (cardSeatForStrangers(node.neighbourhood)) {
             final n? => node.codeRoute.registration.namedAddress(n),
             null => null,
           },
-      underCodeSend: (code, neighbour, packet) {
+      underCodeSend: (code, neighbour, packet, {firstContact = false}) {
         final f = underCodeSend;
         f == null
             ? report?.call('under code: no route connected (M2) — '
                 '${packet.length} B not sent')
-            : f(code, neighbour, packet);
+            : f(code, neighbour, packet, firstContact: firstContact);
       },
     );
   }
@@ -308,9 +309,8 @@ extension MailboxPair on Mailbox {
 /// §8.1 says "one part, **no message inside**". An ordinary
 /// message does not even fit in here: the hybrid envelope (§4)
 /// costs a FIXED overhead of 7736 B — measured on 22.09.2026 for
-/// plaintexts of 4 to 40 B, i.e. for every payload down to the
-/// empty one. Even without the inner signature it would stay above the limit,
-/// solely because of the ML-KEM-768 ciphertext (1088 B).
+/// plaintexts of 4 to 40 B. Even without the inner signature it would stay
+/// above the limit, solely because of the ML-KEM-768 ciphertext (1088 B).
 ///
 /// **AUTHENTICITY** therefore does not come from a signature, but
 /// from the fact that only two devices have `K_AB`. That is the same assumption

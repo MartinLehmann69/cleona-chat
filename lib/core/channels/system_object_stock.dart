@@ -11,8 +11,11 @@
 /// channels, every call for it answered by that store. Without one the stock
 /// is what 4.2.9 had.
 ///
-/// S444 K1 (plan `S444-PLAN-ANSCHLUSS-MODERATION.md` S1) — the three
-/// optional seams of the transport, each for the moderation channel only:
+/// S444 K1 (plan `S444-PLAN-ANSCHLUSS-MODERATION.md` S1) — the four
+/// optional seams of the transport for the moderation channel only (each
+/// must stand in the `implements` list, `scripts/check-stock-seams.py`):
+///   * [DurableOwnLacking] — the own objects fetched once more from a
+///     neighbour that answers "same" (§16.0 "The stock at an edge");
 ///   * [DurableAttesting] — attestations and the `0x99` of a deposit go to
 ///     the [ModerationStore] (§16.0 "The attestation"); the system channels
 ///     carry none ([durableCarriesAttestations]);
@@ -23,6 +26,10 @@
 ///   * [DurableNamed] — who named an identifier of channel 3 goes to
 ///     [onNamed], set by the device's desk (building block K3: the report's
 ///     "named by two other nodes", §16.4 "Reports", and `JurorPull.named`).
+///
+/// D-212 — [DurableChannelShown]: a node showed the moderation or the
+/// recovery channel for the first time in the run; the hub sends the own
+/// objects in it that still lack their holders ([onChannelShown]).
 ///
 /// S448 P2 — the recovery channel ([kChannelRecovery], D-160): with a
 /// [DistressStore] it is held and named beside the others, every call for it
@@ -45,9 +52,12 @@ import 'package:cleona/core/moderation/moderation_store.dart';
 import 'package:cleona/core/recovery/distress_store.dart';
 import 'package:mycelium/durable_appendix.dart';
 import 'package:mycelium/durable_attestation.dart';
+import 'package:mycelium/durable_channel_capability.dart'
+    show DurableChannelShown;
 import 'package:mycelium/durable_id.dart'
     show kChannelModeration, kChannelRecovery;
 import 'package:mycelium/durable_named.dart';
+import 'package:mycelium/durable_questions.dart' show DurableOwnLacking;
 import 'package:mycelium/durable_stock.dart';
 
 class SystemObjectStock
@@ -56,7 +66,9 @@ class SystemObjectStock
         DurableKindFilter,
         DurableAttesting,
         DurableAppendix,
+        DurableOwnLacking,
         DurableNamed,
+        DurableChannelShown,
         DurableOpenPart {
   final SystemObjectStore store;
 
@@ -89,10 +101,16 @@ class SystemObjectStock
   /// same pair comes again and again: keep it cheap.
   void Function(DurableId id, String node)? onNamed;
 
+  /// A node showed a channel of its own capability (moderation, recovery)
+  /// for the first time in the run — an edge for the own objects in it
+  /// (§16.0 "The stock at an edge", D-212).
+  final void Function(int channel)? onChannelShown;
+
   SystemObjectStock(this.store,
       {required this.isContact,
       this.moderation,
       this.recovery,
+      this.onChannelShown,
       this.onLearned,
       this.onKept,
       this.readCapable,
@@ -224,6 +242,16 @@ class SystemObjectStock
   void refetching(DurableId id, {String? namer}) =>
       _attesting(id)?.refetching(id, namer: namer);
 
+  // ── DurableOwnLacking: channel 3 → ModerationStore (S459 AW-1 a) ───────
+
+  /// The own objects of the moderation channel still lacking an attestation
+  /// under another witness key (§16.0 "The stock at an edge"); none for any
+  /// other channel and none without a [moderation] store.
+  @override
+  List<DurableId> ownLacking(int channel) => _moderation(channel)
+      ? moderation?.ownLacking(channel) ?? const []
+      : const [];
+
   // ── DurableAppendix: channel 3 → ModerationStore once it reads one ─────
 
   DurableAppendix? _appendix(DurableId id) => switch (_attesting(id)) {
@@ -261,4 +289,9 @@ class SystemObjectStock
   void named(DurableId id, String node) {
     if (_moderation(id.channel) && moderation != null) onNamed?.call(id, node);
   }
+
+  // ── DurableChannelShown: the hub (D-212) ───────────────────────────────
+
+  @override
+  void channelShown(int channel, String node) => onChannelShown?.call(channel);
 }

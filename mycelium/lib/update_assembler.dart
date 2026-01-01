@@ -15,7 +15,10 @@
 /// * The next request follows the ARRIVAL of the answer: all pieces asked
 ///   for, or a quiet gap after the last one (§11.3). No clock runs while
 ///   pieces arrive. Three answers in a row without a new piece (a task is
-///   one) → next holder.
+///   one) → next holder. A piece only adds to the peeling wave; the wave is
+///   worked off in batches between the packets, and an answer that ends
+///   meanwhile is followed by the next request only after the wave — it may
+///   complete the object.
 /// * **Silence is no answer** (§8.2, P6): a request without any packet back
 ///   within the quiet period gets ONE more request; silent again → next
 ///   holder. After the last holder the run ends; the state stays, and the
@@ -59,6 +62,13 @@ class UpdateAssembler {
   UpdateRun? _run;
   bool _checking = false, _draining = false;
 
+  /// For the line `object-complete` only: the time spent in the batches of
+  /// [_drainSoon] since the state was opened — their sum, not the time
+  /// between them — and the longest batch with the neighbours it read.
+  final Stopwatch _clockDrain = Stopwatch();
+  int _drainUs = 0, _batches = 0;
+  (int us, int read) _longest = (0, 0);
+
   int receivedPieces = 0;
   int sentPleas = 0;
   int asidePieces = 0;
@@ -96,6 +106,8 @@ class UpdateAssembler {
       }
     }
     final n = _partial = UpdatePartial.open(partialDir, object, length);
+    _drainUs = _batches = 0;
+    _longest = (0, 0);
     updateTrace('partial',
         object: object,
         reason: '${n.resumed ? 'resumed from disk' : 'new'}: ${n.describe()}');
@@ -119,6 +131,8 @@ class UpdateAssembler {
     if (r != null) _end(r, null, 'discarded');
     p.delete();
     _partial = UpdatePartial.open(partialDir, object, p.length);
+    _drainUs = _batches = 0;
+    _longest = (0, 0);
   }
 
   /// Fetches the target [object] from [withWhom], in order. The file of the
@@ -166,9 +180,9 @@ class UpdateAssembler {
     return true;
   }
 
-  FountainOffer _offer(UpdatePartial p, FountainBlock block) {
+  FountainOffer _offer(UpdatePartial p, FountainBlock block, {bool wave = true}) {
     try {
-      final f = p.offer(block);
+      final f = p.offer(block, wave: wave);
       if (p.busy) _drainSoon(p);
       if (p.isComplete && f != FountainOffer.complete) unawaited(_complete(p));
       return f;
@@ -179,18 +193,32 @@ class UpdateAssembler {
     }
   }
 
-  /// The rest of the peeling wave, one batch per event-loop turn — no clock.
+  /// The peeling wave, one batch per event-loop turn — no clock.
   void _drainSoon(UpdatePartial p) {
     if (_draining) return;
     _draining = true;
     void step() {
+      var more = false;
+      final read = p.neighboursRead;
       try {
-        if (identical(_partial, p) && p.drain()) return Timer.run(step);
-        if (identical(_partial, p) && p.isComplete) unawaited(_complete(p));
+        _clockDrain..reset()..start();
+        more = identical(_partial, p) && p.drain();
+        final t = _clockDrain.elapsedMicroseconds;
+        _drainUs += t;
+        _batches++;
+        if (_longest.$1 < t) _longest = (t, p.neighboursRead - read);
+        if (!more && identical(_partial, p) && p.isComplete) unawaited(_complete(p));
       } on FileSystemException catch (e) {
         report?.call('Update collector: partial state not readable: $e');
+      } finally {
+        // On every way out: a request may wait for this wave.
+        if (!more) {
+          _draining = false;
+          final l = _run;
+          if (l != null && l.due && !_checking) _answerEnd(l);
+        }
       }
-      _draining = false;
+      if (more) Timer.run(step);
     }
 
     Timer.run(step);
@@ -226,7 +254,7 @@ class UpdateAssembler {
       case kinds.kUpdatePiece:
         final block = pieceRead(packet);
         if (block == null) return;
-        final finding = _offer(p, block);
+        final finding = _offer(p, block, wave: false);
         if (finding == FountainOffer.foreign) return;
         receivedPieces++;
         l.piece(fresh: finding != FountainOffer.duplicate);
@@ -281,6 +309,11 @@ class UpdateAssembler {
   void _answerEnd(UpdateRun l) {
     l.quiet?.cancel();
     final p = _partial!;
+    if (_draining && p.busy) {
+      l.due = true; // _drainSoon comes back here
+      return;
+    }
+    l.due = false;
     final h = l.holder[l.holderNo];
     updateTrace('round',
         object: p.object,
@@ -318,8 +351,11 @@ class UpdateAssembler {
     _checking = true;
     _run?.quiet?.cancel();
     try {
+      final sw = Stopwatch()..start();
       final path = p.finish();
+      final finishMs = sw.elapsedMilliseconds;
       final ok = sameBytes(await sha256OfFile(path), p.object);
+      final hashMs = sw.elapsedMilliseconds - finishMs;
       if (!identical(_partial, p)) return;
       if (!ok) {
         updateTrace('discard',
@@ -330,7 +366,10 @@ class UpdateAssembler {
       }
       updateTrace('object-complete',
           object: p.object,
-          reason: '${p.length} B, SHA-256 matches — ${_run == null ? 'by cover fill, no run' : 'in a run'}');
+          reason: '${p.length} B, SHA-256 matches — ${_run == null ? 'by cover fill, no run' : 'in a run'}'
+              ', drain $_batches batch(es) ${_drainUs ~/ 1000} ms (longest '
+              '${_longest.$1 ~/ 1000} ms: ${_longest.$2} neighbours read)'
+              ', finish $finishMs ms, SHA-256 $hashMs ms');
       final r = _run;
       if (r != null) {
         _end(r, path, 'complete (${p.length} B)');

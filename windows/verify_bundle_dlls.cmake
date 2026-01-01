@@ -7,8 +7,8 @@
 # WHY THIS EXISTS (S290). "Wenn was fehlt ist die App kaputt = unbrauchbar"
 # (project owner). Before this, an incomplete bundle was only noticed — if at
 # all — much later: release-build.sh looked for build OUTPUTS in the INPUT
-# directory before the build even ran, cleona_pow.dll was not checked anywhere
-# in the Windows path, and the copy loop skipped a missing input silently. The
+# directory before the build even ran, the native PoW DLL (removed S461) was
+# not checked anywhere in the Windows path, and the copy loop skipped a missing input silently. The
 # consequence is quiet, not loud: without cleona_net.dll the client falls back
 # to Dart's RawDatagramSocket.send(), which returns 0 for every destination on
 # Windows (architecture §4.5.2) — it cannot send a single packet and logs one
@@ -17,10 +17,10 @@
 # Two failure classes exist and only a directory check catches both:
 #   * inputs (libsodium/liboqs/libzstd) — verified at configure time as well,
 #     but a POST_BUILD copy can still fail afterwards
-#   * outputs (cleona_net/cleona_pow) — the target may be dropped
+#   * outputs (cleona_net/cleona_link/...) — the target may be dropped
 #     from the MSBuild solution filter, or copy_if_different may hit a file lock
-#     from a still-running cleona.exe. Exactly how cleona_pow.dll was absent
-#     from every Windows build until S281.
+#     from a still-running cleona.exe. Exactly how the native PoW DLL (removed
+#     S461) was absent from every Windows build until S281.
 #
 # Arguments (all three required):
 #   -DBUNDLE_DIR=<dir>            directory to inspect
@@ -93,7 +93,7 @@ if(_missing)
     "\n"
     "Inputs (libsodium/liboqs/libzstd) come from the provisioned package or\n"
     "windows/runner/ — provision them with windows/provision-<lib>.ps1.\n"
-    "Outputs (cleona_net/cleona_pow/...) are built from native/, the\n"
+    "Outputs (cleona_net/cleona_link/...) are built from native/, the\n"
     "Windows-only cleona_tray from windows/cleona_tray/ —\n"
     "check that the target was built and that its POST_BUILD copy succeeded\n"
     "(a running cleona.exe locks the destination file).\n"

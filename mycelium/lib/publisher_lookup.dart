@@ -36,6 +36,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/card.dart';
+import 'package:mycelium/card_stable.dart' show cardStableNodes;
+import 'package:mycelium/host_stable.dart' show stableHoldersNear;
+import 'package:mycelium/stable_record_node.dart' show StableRecords;
 import 'package:mycelium/host_outside.dart' show kOutsideRelayAtMost;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/neighbour_find.dart' show neighbourLookup;
@@ -50,7 +53,19 @@ import 'package:mycelium/outside_relay.dart';
 /// The addresses the newest valid record of [publisherKey] names, of the
 /// address families this node speaks — empty if no relay is known, none
 /// answers or none holds a valid record. One query per relay, in parallel.
-Future<List<CardAddress>> publisherLookup(Node k, Uint8List publisherKey) async {
+///
+/// S457 stage 2a: the stable neighbours that hold records are asked FIRST —
+/// [near] (the holders an invitation line names) and the peers that showed
+/// the kinds (`stable_record_node.dart`); the relays only when none of them
+/// holds it.
+Future<List<CardAddress>> publisherLookup(Node k, Uint8List publisherKey,
+    {List<CardAddress> near = const []}) async {
+  final held = [
+    for (final a in await StableRecords.of(k)?.lookup(publisherKey, near) ??
+        const <CardAddress>[])
+      if (k.speaks(InternetAddress.fromRawAddress(a.address))) a
+  ];
+  if (held.isNotEmpty) return held;
   final relay = k.knownRelay.take(kOutsideRelayAtMost).toList();
   if (relay.isEmpty) {
     k.report('Publisher lookup: no relay known');
@@ -121,7 +136,13 @@ Future<Card?> cardFromPublisher(Mailbox m, Card card) async {
     m.report?.call('Publisher lookup: source 4 switched off — not asked (§11.9)');
     return null;
   }
-  final found = key == null ? const <CardAddress>[] : await publisherLookup(m.node, key);
+  final near = stableHoldersNear(m.host, [
+    for (final s in cardStableNodes(card))
+      if (s.holds) s.address
+  ]);
+  final found = key == null
+      ? const <CardAddress>[]
+      : await publisherLookup(m.node, key, near: near);
   final fresh = found
       .where((a) => !card.ownAddresses.any((c) => c.equal(a)))
       .take(kOwnAddressesAtMost)

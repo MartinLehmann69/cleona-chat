@@ -1,7 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:mycelium/envelope.dart' show Address;
-import 'package:mycelium/envelope_key_signature.dart' show envelopeStateArrived;
+import 'package:mycelium/envelope_key_signature.dart'
+    show envelopeStateArrived, keyProofAddress;
 import 'package:mycelium/message.dart' show Inbound, Outbound;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_envelope_tag.dart' show MailboxEnvelopeTag;
@@ -9,6 +10,8 @@ import 'package:mycelium/mailbox_pair.dart' show MailboxPair;
 import 'package:mycelium/mailbox_pair_renewal.dart' show MailboxPairRenewal;
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
 import 'package:mycelium/day_key_notice.dart' show DayKeyNotice;
+import 'package:mycelium/node_first_contact_box.dart' show NodeFirstContactBox;
+import 'package:mycelium/placed_again_direct.dart' show PlacedAgainDirect;
 
 /// The inbound of the mailbox: what arrives for THIS identity, and what
 /// of it goes upwards.
@@ -64,7 +67,7 @@ import 'package:mycelium/day_key_notice.dart' show DayKeyNotice;
 /// **Two named limits, both changed by the same decision:**
 ///
 ///  1. The user deletes a CONTACT: its records leave the store with it
-///     (`MailboxOutbound.forget` names entries, `mailbox.dart` ends the
+///     (`MailboxForget.forget` names entries, `mailbox.dart` ends the
 ///     history), but the identifiers it once delivered STAY in the
 ///     identity's memory (V-3 = a) — a late copy from a post box is
 ///     still refused, still acknowledged. Until S403 the memory fell
@@ -162,6 +165,7 @@ extension MailboxInbound on Mailbox {
     report?.call('${identifier.substring(0, 8)} signs its key changes '
         '(§16.2.5) — keys only under a signature from now on');
     pairBitShown(identifier); // §4.3 "Within 4.2": a waiting own part takes effect
+    dayKeysSignedAgain(identifier); // D-161: a notice under the tag alone was passed over
   }
 
   /// A tagged delivery without a key signature that held, from a sender that
@@ -190,6 +194,20 @@ extension MailboxInbound on Mailbox {
     return contactRemember(from);
   }
 
+  /// A KEM part of the contact [id] another own device passed on with the key
+  /// signature that came with it ([Inbound.keyProof], §14.2): this device
+  /// checks both signatures itself, against the signing keys it holds
+  /// (§4.4.3), and takes the address by the adoption rule — never an older
+  /// `state`. `null`: they do not hold; otherwise whether the address changed.
+  bool? keyProofTake(
+      String id, Uint8List x25519Pk, Uint8List mlKemPk, Uint8List proof) {
+    final held = contactOrNull(id)?.address;
+    if (held == null) return null;
+    final fresh = keyProofAddress(held, x25519Pk, mlKemPk,
+        identity.postBox.address.identifier, proof);
+    return fresh == null ? null : contactRemember(fresh);
+  }
+
   /// A receipt of THIS identity (`Messages.onReceiptToMailbox`; only for an
   /// open sending — a duplicate is ignored before, §9.2). For a contact it
   /// is the record's second edge (§6.3 "and on every acknowledgement"):
@@ -197,10 +215,16 @@ extension MailboxInbound on Mailbox {
   /// DIRECTLY ([Outbound.acknowledgedFrom]) also sets `lastSeen`. Then the
   /// day-key count of contacts and group pairs (`day_key_notice.dart`), and
   /// the own KEM generation the peer now holds (§4.5.4, key signature G-B).
+  ///
+  /// The application first ([onAcknowledged]): the history closes the entry
+  /// after it, so an end of the process in between sends the message again
+  /// and its acknowledgement comes again — nothing shown is lost.
   void receiptArrived(Outbound out) {
+    _applications[this]?.acknowledged?.call(out);
     envelopeStateArrived(identity.postBox, out, out.to);
     keyStateKeep(out.to); // kept across a start (G-B point 2)
     pairReceiptArrived(out); // §4.3: an envelope with the own part is acknowledged
+    node.answerSettled(out.to); // §8.2: its join has ended
     final k = contactOrNull(identifierFrom(out.to));
     if (k != null) {
       final o = out.acknowledgedFrom;
@@ -215,8 +239,36 @@ extension MailboxInbound on Mailbox {
           save: moved);
     }
     dayKeyNoticeAcked(out);
+    // §9.3, S470 F-9 a: came it directly, what is placed for the same
+    // recipient goes once more on steps 1 and 3 (`placed_again_direct.dart`).
+    placedAgainOnDirectReceipt(out);
   }
+
+  /// The application learns that a sending of this run was acknowledged and
+  /// what its acknowledgement says of the display
+  /// ([Outbound.acknowledgedWithheld], §21.5.5). It must not throw. `null`
+  /// takes it away.
+  set onAcknowledged(void Function(Outbound)? sink) =>
+      (_applications[this] ??= _Application()).acknowledged = sink;
+
+  /// How the application names the message in a content — asked when the copy
+  /// kept for sending again is dropped (`History.copyDrop`), because an
+  /// acknowledgement may still come after that (§9.2, §9.3).
+  set contentName(Uint8List? Function(Uint8List content)? name) =>
+      (_applications[this] ??= _Application()).name = name;
+
+  /// [contentName] of [content]; `null` where the application gives none.
+  Uint8List? nameOfContent(Uint8List content) =>
+      _applications[this]?.name?.call(content);
 }
+
+/// What the application set on a mailbox, in this run.
+class _Application {
+  void Function(Outbound)? acknowledged;
+  Uint8List? Function(Uint8List content)? name;
+}
+
+final Expando<_Application> _applications = Expando('mailboxApplication');
 
 bool _same(Uint8List a, Uint8List b) {
   if (a.length != b.length) return false;

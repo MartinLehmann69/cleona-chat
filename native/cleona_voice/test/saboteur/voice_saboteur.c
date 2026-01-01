@@ -79,7 +79,9 @@ enum {
     SAB_MIC_MUTE_NOT_REPORTED,    /* report.mic_muted stuck at 0             */
     SAB_OUTPUT_MUTE_NOT_REPORTED, /* report.output_muted stuck at 0          */
     SAB_MUTE_LOST_ON_ROUTE,       /* §10.4 — set_route resets both mutes     */
-    SAB_MUTE_DIRTY_AFTER_OPEN     /* muted before anything asked for it      */
+    SAB_MUTE_DIRTY_AFTER_OPEN,    /* muted before anything asked for it      */
+    SAB_READER_DRIVEN       /* I4  — the device is emptied only while the
+                             *       caller reads; a pause loses audio       */
 };
 
 static int sab_mode(void) {
@@ -97,11 +99,12 @@ static int sab_mode(void) {
     else if (strcmp(v, "output_mute_not_reported") == 0) cached = SAB_OUTPUT_MUTE_NOT_REPORTED;
     else if (strcmp(v, "mute_lost_on_route") == 0)       cached = SAB_MUTE_LOST_ON_ROUTE;
     else if (strcmp(v, "mute_dirty_after_open") == 0)    cached = SAB_MUTE_DIRTY_AFTER_OPEN;
-    else                                        cached = SAB_NONE;
+    else if (strcmp(v, "reader_driven") == 0)            cached = SAB_READER_DRIVEN;
+    else                                       cached = SAB_NONE;
     return cached;
 }
 
-/* The negotiated frame size, needed by two of the defects. A test double may
+/* The negotiated frame size, needed by three of the defects. A test double may
  * keep this in a global: there is exactly one harness process and it drives one
  * session at a time.
  *
@@ -148,6 +151,19 @@ CLEONA_VOICE_API void cleona_voice_close(cleona_voice_session_t* s) {
 CLEONA_VOICE_API int32_t cleona_voice_capture_read(cleona_voice_session_t* s,
                                                    int16_t* out,
                                                    int32_t timeout_ms) {
+    if (sab_mode() == SAB_READER_DRIVEN && out &&
+        g_frame_samples > 0 && g_frame_samples <= SAB_MAX_FRAME_SAMPLES) {
+        /* The defect the Windows backend had until S469: nothing empties the
+         * device between two reads, so whatever came during a pause of more
+         * than a device buffer is gone. */
+        static int64_t last_read_ns = 0;
+        if (last_read_ns != 0 && mock_now_ns() - last_read_ns > 30000000LL) {
+            while (sab_capture_read(s, g_scratch, 0) == CLEONA_VOICE_CAPTURE_FRAME) { }
+        }
+        int32_t rc = sab_capture_read(s, out, timeout_ms);
+        last_read_ns = mock_now_ns();
+        return rc;
+    }
     if (sab_mode() != SAB_SHORT_FRAME || !out || g_frame_samples < 8 ||
         g_frame_samples > SAB_MAX_FRAME_SAMPLES) {
         return sab_capture_read(s, out, timeout_ms);

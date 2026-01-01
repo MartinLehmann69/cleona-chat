@@ -67,11 +67,15 @@ class _Run {
 
   /// Only the open part (`0x9A` → `0x9B`, [DurableOpenPart]).
   final bool open;
+
+  /// Fetched at an edge from a node that named nothing (S459 AW-1 a): its
+  /// `0x94` writes nobody off ([DurableFetcher.want]).
+  final bool atEdge;
   final UpdateRun run = UpdateRun(const [], kDurableBlocksAtMost);
   FountainDecoder? decoder;
   DurableAsk? ask;
   Timer? quiet;
-  _Run(this.id, this.namer, {this.open = false});
+  _Run(this.id, this.namer, {this.open = false, this.atEdge = false});
 
   bool matches(FountainBlock b) =>
       FountainBlock.sameObject(b.objectId, id.hash.sublist(0, kFountainObjectIdBytes));
@@ -105,6 +109,9 @@ class DurableFetcher {
   final Map<String, Queue<DurableId>> _queues = {};
   final Set<String> _wanted = {};
 
+  /// Identifiers wanted at an edge, not on a naming (S459 AW-1 a).
+  final Set<String> _atEdge = {};
+
   /// Diagnostics.
   int fetched = 0;
   int failed = 0;
@@ -122,8 +129,11 @@ class DurableFetcher {
   bool wanted(DurableId id) => _wanted.contains(id.key);
 
   /// Fetch [id] from [namer] — at once if no run with it is going.
-  void want(DurableId id, CardAddress namer) {
+  /// [atEdge]: [namer] named nothing, it answered "same" at an edge (§16.0,
+  /// S459 AW-1 a); its `0x94` then ends the run without writing it off.
+  void want(DurableId id, CardAddress namer, {bool atEdge = false}) {
     if (!_wanted.add(id.key)) return;
+    if (atEdge) _atEdge.add(id.key);
     final k = nodeKey(namer);
     (_queues[k] ??= Queue()).add(id);
     if (!_runs.containsKey(k)) _next(namer);
@@ -137,7 +147,9 @@ class DurableFetcher {
       return;
     }
     final id = q.removeFirst();
-    final r = _Run(id, namer, open: openPart?.fetchOpenPart(id) ?? false);
+    final r = _Run(id, namer,
+        open: openPart?.fetchOpenPart(id) ?? false,
+        atEdge: _atEdge.remove(id.key));
     _runs[k] = r;
     _request(r);
   }
@@ -169,7 +181,9 @@ class DurableFetcher {
     if (r == null) return;
     if (p[0] == kinds.kDurableNotHeld) {
       final id = notHeldRead(p);
-      if (id != null && id == r.id) _fail(r, 'not held there (0x94)');
+      if (id == null || id != r.id) return;
+      if (r.atEdge) return _notHeldAtEdge(r);
+      _fail(r, 'not held there (0x94)');
       return;
     }
     if (p[0] == kinds.kDurableOpenPart) return _openPart(r, p);
@@ -256,8 +270,22 @@ class DurableFetcher {
     // Written off for the day: what it named further counts for nothing.
     for (final id in _queues.remove(nodeKey(r.namer)) ?? Queue<DurableId>()) {
       _wanted.remove(id.key);
+      _atEdge.remove(id.key);
     }
     onFailed(r.namer, why);
+  }
+
+  /// S459 AW-1 a: `0x94` to a fetch at an edge. The node named nothing — it
+  /// answered "same", and equal roots cover what it rejected or does not
+  /// hold — so it is not written off; what waits for it goes on.
+  void _notHeldAtEdge(_Run r) {
+    r.stop();
+    if (_runs[nodeKey(r.namer)] != r) return;
+    _end(r);
+    failed++;
+    report('Durable: fetch at an edge of ${r.id} from ${nodeKey(r.namer)} '
+        '— not held there (0x94), not written off');
+    _next(r.namer);
   }
 
   void _end(_Run r) {
@@ -272,6 +300,7 @@ class DurableFetcher {
     _runs.clear();
     _queues.clear();
     _wanted.clear();
+    _atEdge.clear();
   }
 }
 

@@ -27,12 +27,16 @@ library;
 
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_ended.dart' show MailboxEnded;
 import 'package:mycelium/mailbox_outbound.dart' show MailboxOutbound;
 import 'package:mycelium/mailbox_pair.dart' show MailboxPair;
 
 extension MailboxEdge on Mailbox {
   /// What rests goes again — for every peer, or with [only] for that one.
   void atEdge({Address? only}) {
+    // A wiped identity's mailbox, kept only as the last one at its node,
+    // serves no edge (`mailbox_ended.dart`, S459 L10S-6).
+    if (ended) return;
     giveUpAgain(only: only);
     dayKeyDistribute(only: only);
   }

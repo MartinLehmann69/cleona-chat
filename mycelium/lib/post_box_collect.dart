@@ -2,33 +2,27 @@
 /// take over what they hand out, acknowledge it for deletion.
 ///
 /// **A conversation per holder** (v4_2 §8.2 "collection ends", D-44):
-/// * **no holder waits for another** — every holder has a row of its own
-///   with the questions put to it. The first is open (its `0x32` is out),
-///   the others follow one another: the next goes out when the one before
-///   is done. Between holders nothing waits.
+/// * **no holder waits for another** — every holder has a row of its own; its
+///   first question is open, the next goes out when that one is done.
 /// * **a holder is done** when it has handed out the number it announced in
 ///   its `0x33` (`0x34`: none; `0x37`: refused), or its link has ended
-///   unanswered (a send to it ended `unreachable`, §11.6; a request to a
-///   holder silent for more than 2 s renews the link first,
-///   [beforeRequest]).
-/// * **what a conversation still lacks is asked for the way §11.3 asks for
-///   missing parts** (owner decision 01.10.2026): after a quiet period of
-///   [kRestPeriod] without a new answer the collector asks again for
-///   everything still open — the question, if no task has come; otherwise
-///   the proofs still unanswered — repeated as §11.3a says ([SilentRounds]).
-///   If that brings nothing, the holder is done for this edge and the next
-///   question in its row goes out; if it answered nothing at all, its
-///   address has failed, once per holder and edge ([Silence]); an
-///   unreachable holder drops what waits for it (§20.2). No timer runs while
-///   answers arrive ([arriving]). "Done" ends the waiting, not the taking
-///   over: a later answer is processed as if the question were open.
-/// * **every piece at once** — handed to its consumer and, if that took it,
-///   acknowledged for deletion when it arrives, to every holder asked whose
-///   task is answered (M-2).
-/// * **the request identifier** (owner decision 02.10.2026): every `0x32`
-///   carries one, and every packet back names the question it answers — an
-///   answer is matched to its question by the identifier, by its value only
-///   where that names no question held here ([PostBoxCollector._asking]).
+///   unanswered (`unreachable`, §11.6; only the last repeat to a holder
+///   silent for more than 2 s renews the link first, [beforeRequest]).
+/// * **what is still missing is asked for again** (§11.3) after a quiet
+///   period without a new answer — the question, if no task has come, else
+///   the unanswered proofs — repeated as §11.3a says ([SilentRounds]). If
+///   that brings nothing, the holder is done for this edge; if it answered
+///   nothing at all, its address has failed, once per holder and edge
+///   ([Silence]); an unreachable holder drops what waits for it (§20.2). No
+///   timer runs while answers arrive ([arriving]). "Done" ends the waiting,
+///   not the taking over: a later answer is processed as if it were open.
+/// * **every piece at once** — `post_box_take.dart` (M-2).
+/// * **the request identifier**: every packet back names the question it
+///   answers; by its value it is matched only where that names no question
+///   held here ([PostBoxCollector._asking]).
+/// * **the way** (§8.2 "Collecting"): directly where this device's codes are
+///   registered, otherwise through one of those nodes (`post_box_way.dart`);
+///   a hop that returns nothing gives way to the next, then directly.
 library;
 
 import 'dart:async';
@@ -43,11 +37,13 @@ import 'package:mycelium/post_box_disk.dart' show kIdLength, kValueLength;
 import 'package:mycelium/post_box_log.dart'
     show collectOutcome, holdersNamed, talkOpen, valuesNamed;
 import 'package:mycelium/post_box_proof.dart';
+import 'package:mycelium/channel_collect.dart' show kRelayWait;
 import 'package:mycelium/post_box_runs.dart';
-import 'package:mycelium/silence.dart' show Silence, SilentRounds;
+import 'package:mycelium/post_box_take.dart';
+import 'package:mycelium/post_box_way.dart';
+import 'package:mycelium/silence.dart' show Silence, SilentRounds, kRepeatsAtMost;
 import 'package:mycelium/split.dart' show kRestPeriod;
 import 'package:mycelium/split_flow.dart' show SendEnd;
-import 'package:mycelium/update_manifest_compartment.dart' show isManifestValue;
 
 class PostBoxCollector {
   final Send send;
@@ -88,13 +84,12 @@ class PostBoxCollector {
     open.map((t) => t.of).toSet().forEach(_check);
   }
 
-  /// Called before a request or a repeat of proofs goes to a holder — in the
-  /// node the shell's `renewIfSilent` (§11.8.7: `0x32` and `0x36`).
+  /// Called before the LAST repeat of a request or of proofs (§11.8.7) — in the node `Shell.renewIfSilent`.
   void Function(Neighbour holder)? beforeRequest;
+  void _beforeLast(Conversation t) { if (t.rounds.silent == kRepeatsAtMost) beforeRequest?.call(t.holder); }
 
-  /// Whether a transmission of [holder] is arriving right now — in the node
-  /// the splitter's receive state. While it is, the quiet period does not
-  /// count: a running hand-out is never cut off.
+  /// Whether a transmission of [holder] (or a hop) is arriving right now: the
+  /// quiet period does not count, a running hand-out is never cut off.
   bool Function(Neighbour holder)? arriving;
 
   /// Whether a question is open at any holder.
@@ -107,15 +102,18 @@ class PostBoxCollector {
   Future<List<Uint8List>> collect({
     required List<Question> ask,
     required List<Neighbour> withWhom,
+    required BoxWay way,
     bool keep = false,
     PieceTaken? onPiece,
+    HolderEnd? onEnd,
   }) {
-    final a = CollectionRun(_closed ? const [] : withWhom, ask,
-        keep: keep, onPiece: onPiece);
-    // Named at the start: a holder that never answers writes no final line,
-    // and which holder is asked must be readable all the same.
-    report?.call(
-        'collect: asks ${holdersNamed(a.holder)} under ${valuesNamed(ask)}');
+    if (ways == null && way.kind != BoxWayKind.own) {
+      throw StateError('a question for post without a way to a hop (§8.2)');
+    }
+    final a = CollectionRun(_closed ? const [] : withWhom, ask, way,
+        keep: keep, onPiece: onPiece, onEnd: onEnd);
+    // Named at the start: a holder that never answers writes no final line.
+    report?.call('collect: asks ${holdersNamed(a.holder)} under ${valuesNamed(ask)}');
     for (final t in a.talks.values) {
       final row = _rows.putIfAbsent(neighbourKey(t.holder), Queue.new);
       if (row.length >= kRowAtMost) {
@@ -126,7 +124,7 @@ class PostBoxCollector {
         continue;
       }
       row.add(t);
-      if (row.length == 1) _request(t);
+      if (row.length == 1) _open(t);
     }
     _check(a); // covers withWhom.isEmpty at once
     return a.result.future;
@@ -147,9 +145,39 @@ class PostBoxCollector {
     ];
   }
 
+  /// Which way a question takes (§8.2 "Collecting") — set by the node.
+  PostBoxWay? ways;
+
+  /// [t] is the first of its row: its question goes out, directly or through
+  /// the next hop not tried for it.
+  void _open(Conversation t) {
+    final w = ways;
+    if (w == null || w.asksDirectly(t.of.way, t.holder)) return _request(t);
+    unawaited(w.nextHop(t.of.way, t.holder, t.tried).then((hop) {
+      if (_closed || t.end != null) return;
+      t.hop = hop;
+      _request(t);
+    }));
+  }
+
+  /// The hop of [t] returned nothing: the question goes out anew the next way.
+  /// The holder's task is bound to the hop it went to, so it does not count.
+  void _hopFailed(Conversation t) {
+    ways?.silentHop(t.hop!);
+    t.startAnew();
+    _open(t);
+  }
+
+  /// [hop] reports no answer from [holder] (§8.2 "Collecting").
+  void notReached(Neighbour holder, Neighbour hop) {
+    final t = _rows[neighbourKey(holder)]?.firstOrNull, h = t?.hop;
+    if (t == null || h == null || ways?.nodeOf(h) != ways?.nodeOf(hop)) return;
+    _end(t, TalkEnd.notReached);
+  }
+
   /// The request of [t] to its holder, under a new identifier.
   void _request(Conversation t) {
-    beforeRequest?.call(t.holder);
+    _beforeLast(t);
     final packet = collectPacket(
         t.of.ask.values.toList(), SodiumFFI().randomBytes(kCollectLength));
     t.ids.add(asHex(collectRequestId(packet)));
@@ -159,15 +187,17 @@ class PostBoxCollector {
   /// The quiet period of [t] starts anew. It exists only while [t] is open.
   void _listen(Conversation t) {
     t.quiet?.cancel();
-    t.quiet = Timer(kRestPeriod, () => _quiet(t));
+    t.quiet = Timer(t.hop == null ? kRestPeriod : kRelayWait, () => _quiet(t));
   }
 
   /// [kRestPeriod] without a new answer of [t]'s holder (§8.2, as §11.3).
   void _quiet(Conversation t) {
     if (t.end != null) return;
-    if (arriving?.call(t.holder) ?? false) return _listen(t); // parts arriving
+    if (arriving?.call(t.hop ?? t.holder) ?? false) return _listen(t); // parts arriving
     if ((t.progressAtRequest ?? 0) != t.progress) { // else: repeats (§11.3a)
       t.rounds.progress();
+    } else if (t.hop != null) {
+      return _hopFailed(t); // the hop repeats itself, and says when it fails
     } else if (!t.rounds.again()) {
       return _end(t, TalkEnd.quiet);
     }
@@ -183,7 +213,7 @@ class PostBoxCollector {
     ];
     report?.call('collect: $key silent — the proofs of ${open.length} '
         'value(s) still unanswered go out again');
-    beforeRequest?.call(t.holder); // repeats alike (§11.8.7, C-11)
+    _beforeLast(t); // proofs alike (§11.8.7, C-11)
     for (final f in open) {
       t.restart(asHex(f.value));
       _send(t, proofPacket(f, random));
@@ -205,12 +235,10 @@ class PostBoxCollector {
       _listen(t);
       return t;
     }
-    // The question had ended quiet; what comes all the same is taken over as
-    // if the conversation were open (§8.2 "every piece is taken over … when
-    // it arrives") — nothing waits for it, no timer runs.
+    // Ended quiet: what comes all the same is taken over (§8.2), no timer runs.
     final late = _lateAt(key).where((c) => c.ids.contains(id)).firstOrNull;
     if (late != null) _silent.remove(key);
-    return late;
+    return late?..answered = true;
   }
 
   /// The conversations with holder [key] that ended quiet, newest first.
@@ -235,6 +263,14 @@ class PostBoxCollector {
   /// §11.6), not when it was handed over.
   void _send(Conversation t, Uint8List p, {bool starts = false}) {
     if (_closed) return;
+    if (t.hop case final hop?) {
+      unawaited(ways!.hand(hop, t.holder, p).then((left) {
+        if (t.end != null || !identical(t.hop, hop)) return;
+        if (!left) return _hopFailed(t);
+        if (starts) _listen(t);
+      }));
+      return;
+    }
     final s = send(p, t.holder);
     if (s is! Future) {
       if (starts) _listen(t); // a send without flow (probes): out at once
@@ -251,19 +287,21 @@ class PostBoxCollector {
   /// (§8.2). Only when the holder is unreachable what waits drops (§20.2).
   void _end(Conversation t, TalkEnd how) {
     final key = neighbourKey(t.holder);
-    // Late answers have completed a conversation that had ended quiet: it
-    // stays held, so a repeated answer still finds it by its identifier.
-    if (t.end != null) return;
+    if (t.end != null) return; // ended quiet, completed late: it stays held
     t.end = how;
     t.quiet?.cancel();
-    final row = _rows[key];
+    final row = _rows[key], done = [t]; // [t] first ([HolderEnd])
+    // "Counts as a failed address does" (§8.2): what waits for it drops.
+    final failed = how == TalkEnd.unreachable ||
+        how == TalkEnd.notReached && !t.answered;
     if (row != null && identical(row.firstOrNull, t)) {
       row.removeFirst();
-      if (how == TalkEnd.unreachable) {
+      if (failed) {
         for (final w in row) {
           w.end = TalkEnd.dropped;
           _check(w.of);
         }
+        done.addAll(row);
         row.clear();
       } else if (how == TalkEnd.quiet) {
         _late.add(t); // newest last: the cap drops the oldest (§20.2)
@@ -274,7 +312,7 @@ class PostBoxCollector {
       if (row.isEmpty) {
         _rows.remove(key);
       } else {
-        _request(row.first);
+        _open(row.first);
       }
     }
     _check(t.of);
@@ -289,6 +327,7 @@ class PostBoxCollector {
           '${talkOpen(t)}${counts ? ' — the holder never answered' : ''}');
       if (counts) silence.failedAddress(t.holder.$1, t.holder.$2, 'collect 0x32');
     }
+    for (final c in done) { c.of.onEnd?.call(c); } // the verdict stands (§8.2)
   }
 
   void _check(CollectionRun a) {
@@ -298,30 +337,19 @@ class PostBoxCollector {
   }
 
   /// 0x35 `Sorte | Zufall | Knoten | Anfragekennung`: the task of an asked
-  /// holder — answered with one proof for each asked value, then the deletion
-  /// of what this run has already taken over.
+  /// holder ([answerTask]).
   void onTask(Uint8List packet, Neighbour from) {
     const at = 1 + kRandomLength + kNodeIdentifierLength;
     if (packet.length != at + kRequestIdLength) return;
     final t = _from(from, packet.sublist(at));
     if (t == null || t.random != null) return;
-    final a = t.of;
-    final random = packet.sublist(1, 1 + kRandomLength);
-    t.random = random;
+    t.random = packet.sublist(1, 1 + kRandomLength);
     report?.call('collect: ${neighbourKey(from)} answered with its task');
-    onNode?.call(from.$1, from.$2, asHex(packet.sublist(1 + kRandomLength, at)));
-    // What was taken BEFORE this task — a piece this holder hands out in
-    // answer to the proofs below gets its deletion at its takeover.
-    final before = {for (final e in a.taken.entries) e.key: List.of(e.value)};
-    for (final f in a.ask.values) {
-      _send(t, proofPacket(f, random));
+    // What a hop says a holder said names no node: it could be its own word.
+    if (t.hop == null) {
+      onNode?.call(from.$1, from.$2, asHex(packet.sublist(1 + kRandomLength, at)));
     }
-    for (final MapEntry(key: v, value: ids) in before.entries) {
-      final pair = a.ask[v]!.pair!;
-      for (final id in ids) {
-        _send(t, deletePacket(pair, a.ask[v]!.value, random, id));
-      }
-    }
+    answerTask(t, _send);
   }
 
   /// 0x33 `Sorte | Wert | id | Anzahl | Anfragekennung | Inhalt` — [Anzahl]:
@@ -338,8 +366,7 @@ class PostBoxCollector {
     // Only under a task that is answered: otherwise there is no random
     // value to which the delete receipt can be bound.
     final t = _asking(from, _from(from, req), valueHex);
-    final random = t?.random;
-    if (t == null || random == null) {
+    if (t?.random == null) {
       final key = neighbourKey(from); // named only for a holder that was asked
       if (_rows.containsKey(key) || _lateAt(key).isNotEmpty) {
         report?.call('collect: a piece under ${valueHex.substring(0, 8)} from '
@@ -347,36 +374,9 @@ class PostBoxCollector {
       }
       return;
     }
-    final a = t.of;
-    final question = a.ask[valueHex]!;
-    final deletes = question.pair != null && !isManifestValue(value) && !a.keep;
-    t.handed.putIfAbsent(valueHex, () => {}).add(asHex(id)); // a copy counts once
+    t!.handed.putIfAbsent(valueHex, () => {}).add(asHex(id)); // a copy counts once
     t.expected[valueHex] = count;
-    // Taken over once per run, and at once: to its consumer, then the
-    // deletion to every holder asked whose task is answered (M-2). What the
-    // consumer does not take is not acknowledged: it stays with its holder
-    // (§8.2 "deletion only after the collector acknowledges receipt").
-    if (!a.seen.contains(asHex(id))) {
-      if (!(a.onPiece?.call(content, from) ?? true)) {
-        report?.call('collect: a piece from ${neighbourKey(from)} was not '
-            'taken by its consumer — not acknowledged for deletion');
-      } else {
-        a.seen.add(asHex(id));
-        a.found.add(content);
-        t.pieces++;
-        if (deletes) {
-          a.taken.putIfAbsent(valueHex, () => []).add(id);
-          for (final u in a.talks.values) {
-            final r = u.random;
-            if (r != null) _send(u, deletePacket(question.pair!, value, r, id));
-          }
-        }
-      }
-    } else if (deletes) {
-      // A copy of what is already taken: its deletion was lost or crossed
-      // this hand-out — acknowledge once more, to this holder.
-      _send(t, deletePacket(question.pair!, value, random, id));
-    }
+    takeOver(t, value, id, content, from, _send, report);
     if (t.handedOut) _end(t, TalkEnd.answered);
   }
 
@@ -387,8 +387,7 @@ class PostBoxCollector {
     if (packet.length != 1 + kValueLength + kRequestIdLength) return;
     final valueHex = asHex(packet.sublist(1, 1 + kValueLength));
     // Before the proof, or under a value nobody asked: not from the holder.
-    final t =
-        _asking(from, _from(from, packet.sublist(1 + kValueLength)), valueHex);
+    final t = _asking(from, _from(from, packet.sublist(1 + kValueLength)), valueHex);
     if (t == null) return;
     t.expected[valueHex] = refused ? t.received(valueHex) : 0;
     if (refused) {

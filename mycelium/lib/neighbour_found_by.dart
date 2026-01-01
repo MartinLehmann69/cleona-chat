@@ -10,6 +10,8 @@
 /// would be a claim (§25.2 rule 4). The display then leaves the line out.
 library;
 
+import 'dart:io' show InternetAddress;
+
 import 'package:mycelium/neighbour.dart' show Neighbour;
 import 'package:mycelium/neighbourhood.dart' show Neighbourhood;
 
@@ -17,6 +19,10 @@ enum NeighbourSource { remembered, localSegment, invitation, externalRecords, bo
 
 /// Keyed by [Neighbour.id], which survives a merge and a new stamp.
 final Expando<Map<int, NeighbourSource>> _book = Expando('neighbourFoundBy');
+
+/// Hints a full list took no neighbour in for (§11.8.3), by `address:port`:
+/// the source that named one stands when its own answer takes it in. Bounded.
+final Expando<Map<String, NeighbourSource>> _named = Expando('neighbourNamedBy');
 
 extension NeighbourFoundBy on Neighbourhood {
   Map<int, NeighbourSource> get _sources => _book[this] ??= {};
@@ -31,5 +37,17 @@ extension NeighbourFoundBy on Neighbourhood {
     book.putIfAbsent(n.id, () => source);
   }
 
-  NeighbourSource? foundBy(Neighbour n) => _sources[n.id];
+  /// [source] named [a]:[port] while the list was full: no neighbour yet, only
+  /// a question went out (§11.8.3). The first source stands here too.
+  void noteNamedBy(InternetAddress a, int port, NeighbourSource source) {
+    final m = _named[this] ??= {};
+    m.putIfAbsent('${a.address}:$port', () => source);
+    while (m.length > 64) {
+      m.remove(m.keys.first);
+    }
+  }
+
+  NeighbourSource? foundBy(Neighbour n) =>
+      _sources[n.id] ??
+      [for (final a in n.addresses) _named[this]?[a.key]].nonNulls.firstOrNull;
 }

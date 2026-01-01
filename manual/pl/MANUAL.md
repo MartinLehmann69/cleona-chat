@@ -593,9 +593,11 @@ wraca do wysyłki pojedynczej.
 
 ### Obrazy w grupach i kanałach
 
-W ustawieniach grupy lub kanału ustalasz opcją „Zawsze wczytuj obrazy",
-czy obrazy mają być wczytywane od razu, czy dopiero, gdy w któryś
-stukniesz.
+W ustawieniach każdego czatu, grupy i kanału znajdziesz pod „Limity
+auto-pobierania" te same wiersze co w „Ustawienia pobierania". Każdy wiersz
+podąża najpierw za urządzeniem; jeśli go zmienisz, twój wybór obowiązuje tylko
+w tym czacie. Jeśli ustawisz tam „Obrazy" na „Wył.", obrazy wczytają się
+dopiero, gdy w któryś stukniesz.
 
 ### Zapraszanie członków
 
@@ -658,6 +660,15 @@ profilu potwierdzisz, że masz ponad 18 lat.
 
 Przy kanałach publicznych możesz ustalić, czy treść ma być sklasyfikowana
 jako „Nieodpowiednia dla nieletnich".
+
+**Czas oczekiwania przed pierwszym kanałem publicznym:** Aby utworzyć kanał
+publiczny, zgłaszać treści lub współdecydować w jury, Cleona potrzebuje
+anonimowej rejestracji. Powstaje ona, gdy tylko włączysz w ustawieniach „Mam
+ponad 18 lat", a zaczyna obowiązywać dopiero wtedy, gdy potwierdzą ją inne
+urządzenia w sieci. Trwa to zwykle kilka minut, czasem nawet do pół godziny.
+Dlatego najlepiej włącz to ustawienie wcześnie. Dopóki rejestracja jeszcze nie
+obowiązuje, ustawienia pokazują w sekcji „Rejestracja do zgłaszania i jury"
+komunikat „Zarejestrowany, wiek nie został jeszcze potwierdzony".
 
 ### Zgłaszanie treści
 
@@ -1126,9 +1137,13 @@ urządzenia; język (automatycznie lub stały) dla każdej tożsamości.
 
 ### Auto-pobieranie
 
-Możesz ustawić, od jakiego rozmiaru multimedia mają być automatycznie
-pobierane. Możesz np. pozwolić automatycznie ładować obrazy, ale przy
-dużych wideo decydować ręcznie.
+W „Ustawienia pobierania" określasz dla każdego rodzaju -- obrazy, filmy,
+pliki, wiadomości głosowe -- do jakiego rozmiaru Cleona wczytuje sama. Większe
+multimedia wczytują się dopiero, gdy w nie stukniesz. „Obrazy bez limitu
+rozmiaru" znosi limit tylko dla obrazów. W sieci komórkowej same wczytują się
+tylko małe obrazy poniżej 256 KB, chyba że włączysz „Dane mobilne". Jeśli
+„Obrazy" ma wartość „Wył.", żaden obraz nie wczyta się sam. W każdym czacie
+możesz ustawić to inaczej.
 
 ### Urządzenia
 

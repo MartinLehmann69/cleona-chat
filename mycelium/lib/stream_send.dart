@@ -11,11 +11,13 @@
 /// recipient stands; lost again → "fall back to lane 3", naming the stripes
 /// the recipient cannot decode as far as they are known.
 ///
-/// ## Rate ([kStreamRate], adaptive by halving)
+/// ## Rate ([kStreamRate] at the start, then [RateControl])
 /// 256 frames/s at the start — 1200 B each on the wire, about 300 KB/s,
-/// eight times `R_bulk`. A SETTING, not a measurement (Appendix C): §17.6
-/// says "adaptive" and names no number. It is halved, down to `R_bulk`,
-/// when a mark window or a request shows more than 10 % missing.
+/// eight times `R_bulk`. A SETTING, not a measurement (Appendix C). Every
+/// mark is a window for the controller (S457 F-6): doubling until the
+/// first loss, then +5 % below 2 % missing, holding up to 10 %, halving
+/// above — between `R_bulk` and `R_max`. A request naming more than 10 %
+/// of the frames of its pass halves it too.
 ///
 /// ## Loss of the volunteer
 /// The recipient sends a mark every [kTallyEvery] frames it receives (a
@@ -37,6 +39,7 @@ import 'package:mycelium/bulk_piece.dart';
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/media.dart' show kPiecesPerStripe, stripeForm, stripeNumber;
+import 'package:mycelium/rate_control.dart';
 import 'package:mycelium/silence.dart';
 import 'package:mycelium/split.dart' show kAtMostAttempts;
 import 'package:mycelium/stream_frame.dart';
@@ -45,7 +48,7 @@ import 'package:mycelium/stream_volunteer.dart' show kStreamConnect, kStreamLoss
 const String kRecipientGaveUp = 'the recipient gave up after its request and three repeats';
 
 /// Frames per second at the start of a stream (setting, see above).
-const int kStreamRate = 256;
+const int kStreamRate = kRateStart;
 
 /// The recipient marks every this many frames received.
 const int kTallyEvery = 512;
@@ -116,6 +119,9 @@ class StreamSender {
   final void Function(Uint8List packet, CardAddress to) _send;
   final void Function(String)? report;
   final BulkPace pace = BulkPace(kStreamRate);
+
+  /// The rate of the running transfer; anew with every [streamSend].
+  late RateControl _rate = _control();
   final Map<String, (CardAddress, Completer<StreamAnswer>)> _asks = {};
   _Run? _run;
   int _sent = 0;
@@ -172,14 +178,13 @@ class StreamSender {
     r
       ..tallied = received
       ..sentAtMark = _sent;
-    if (sent > 0 && got < sent * 0.9) _halve('mark: $got of $sent');
+    _rate.window(sent, got, what: 'mark: ');
   }
 
-  void _halve(String why) {
-    final was = pace.rate;
-    pace.rate = max(kRBulk, pace.rate ~/ 2);
-    if (pace.rate != was) report?.call('Stream: rate $was -> ${pace.rate}/s ($why)');
-  }
+  RateControl _control() => RateControl(kStreamRate, onChange: (was, now, why) {
+        pace.rate = now;
+        report?.call('Stream: rate $was -> $now/s ($why)');
+      });
 
   /// Asks candidates from [start] on, one after another, at most three,
   /// 10 s each (§17.6). Size and a random value — no identity.
@@ -239,7 +244,8 @@ class StreamSender {
     _sent = 0;
     _bytes = 0;
     _known = null;
-    pace.rate = kStreamRate;
+    _rate = _control();
+    pace.rate = _rate.rate;
     final all = [for (var s = 0; s < stripeNumber(object.length); s++) s];
     var sessions = 0;
     StreamResult out(bool done, String why, [List<int>? missing]) =>
@@ -328,7 +334,9 @@ class StreamSender {
         todo = _listed(m.request);
         _known = m.request.keys.toList()..sort();
         if (++pass > kAtMostAttempts) todo = const [];
-        if (todo.length > total * 0.1) _halve('request: ${todo.length} of $total');
+        if (todo.length > total * kLossHalve) {
+          _rate.halve('request: ${todo.length} of $total');
+        }
       }
     } finally {
       if (_run == r) _run = null;

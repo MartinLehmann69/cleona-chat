@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/envelope.dart' show EnvelopeBroken, KemParts;
+import 'package:mycelium/envelope_copy.dart' show EnvelopeCopy;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
@@ -53,7 +54,9 @@ extension MailboxParked on Mailbox {
   /// Type 15 `PREKEY_STOCK` from own device [from] arrived (§14.3, §14.7,
   /// `prekey_shared_stock.dart`): the shared stock takes it, and where an
   /// own batch or a capsule came, the parked cells are opened — the
-  /// occasion "a batch arrived" of §4.5.4 (U-51). What a peer that raised
+  /// occasion "a batch arrived" of §4.5.4 (U-51); also where it named opened
+  /// envelopes: a copy parked before the notice came goes now (§4.6 item 3).
+  /// What a peer that raised
   /// its round had open to it is sealed again (§9.3), as on the device that
   /// took the batch from the peer. `null`: no shared stock is wired.
   ({PrekeyStockTaken taken, int opened})? prekeyStockTake(String from, PrekeyStockDoc doc,
@@ -65,7 +68,8 @@ extension MailboxParked on Mailbox {
       final a = contactOrNull(pair)?.address ?? groupPairOrNull(pair)?.address;
       if (a != null) prekeyRoundChanged(a);
     }
-    return (taken: t, opened: t.own + t.capsules > 0 ? parkedOpen() : 0);
+    final again = t.own + t.capsules > 0 || doc.opened.isNotEmpty;
+    return (taken: t, opened: again ? parkedOpen() : 0);
   }
 
   /// Opens the parked cells with the generations held now and feeds each as
@@ -73,12 +77,14 @@ extension MailboxParked on Mailbox {
   /// the application like any other (which mirrors it, §14.2) — with the
   /// time it ARRIVED here, when it was parked, not the time it opened
   /// (§22.5.3; §17.2 counts an INVITE's age from its own arrival). What
-  /// still does not open at the KEM goes back, keeping its time; anything
-  /// else is dropped and reported. Returns how many opened.
+  /// still does not open at the KEM goes back, keeping its time; a known copy
+  /// is discarded and not counted as lost (§4.6 item 3); anything else is
+  /// dropped and reported. Returns how many opened.
   int parkedOpen() {
     final store = parkedOf(identity);
     if (store == null || store.held == 0) return 0;
     var opened = 0;
+    var copies = 0;
     var dropped = 0;
     for (final c in store.takeAll()) {
       try {
@@ -88,6 +94,8 @@ extension MailboxParked on Mailbox {
           identity.messages.receive(c.cell, null, arrivedAt: c.at);
         }
         opened++;
+      } on EnvelopeCopy {
+        copies++; // §4.6 item 3: opened meanwhile, here or on another own device
       } on EnvelopeBroken catch (e) {
         if (e.reason == EnvelopeBroken.kemClosed) {
           store.putBack(c);
@@ -100,6 +108,7 @@ extension MailboxParked on Mailbox {
     }
     store.save();
     report?.call('parked: $opened opened, ${store.held} still parked'
+        '${copies == 0 ? '' : ', $copies known copy(ies) discarded (§4.6 item 3)'}'
         '${dropped == 0 ? '' : ', $dropped dropped (not a KEM failure)'}');
     return opened;
   }

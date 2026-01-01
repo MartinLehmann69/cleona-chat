@@ -32,17 +32,30 @@
 /// as the sender that sent it again may have lost the first. Only collected
 /// post: a copy that came directly or under a code is a sending that waits.
 ///
+/// **One left in a post box is owed until two holders hold it** (§9.2; S477
+/// F-1). The holders delete a collected message as soon as it is taken over
+/// (§8.2), and its sender, who saw it placed, never sends it again (§9.3): an
+/// acknowledgement lost after that — the process ended, or no two holders took
+/// it — would be lost for good. So the application keeps it on disk from the
+/// moment the message is fed ([NodeReceipt.receiptWay]) until its placing
+/// succeeded ([NodeReceipt.receiptLeaves]), and has it left again at the edges
+/// of §8.2 ([NodeReceipt.receiptOwedAgain]). Only one with a display mark;
+/// without one the application's own delivery receipt is stored and sent again.
+///
 /// Its own file for the line budget of `node.dart`.
 library;
 
 import 'dart:typed_data';
 
 import 'package:mycelium/card.dart';
-import 'package:mycelium/ladder.dart' show Target;
+import 'package:mycelium/envelope.dart' show Address;
+import 'package:mycelium/ladder.dart' show Shipment, Target;
 import 'package:mycelium/message.dart' show Messages;
+import 'package:mycelium/message_receipt.dart' show owedReceipt;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_first_contact_box.dart' show NodeFirstContactBox;
 import 'package:mycelium/node_helpers.dart' show hexFrom;
+import 'package:mycelium/post_box_proof_of_work.dart' show sendingSeed;
 
 /// At most this many held-back acknowledgements keep their way per node
 /// (§20.1: every buffer has a declared bound). Set, not measured; the oldest
@@ -60,6 +73,13 @@ typedef _Way = ({bool collected, bool underCode, CardAddress? origin});
 final Expando<Map<String, _Way>> _held = Expando('held-back receipt ways');
 final Expando<_Way> _replay = Expando('held-back receipt way being sent');
 final Expando<Set<String>> _answered = Expando('collected, answered at this edge');
+
+/// How many placings of an owed acknowledgement run right now. Bounded by the
+/// placings a node runs at all (`kDepositsAtMost`): each counted one holds one.
+final Expando<Map<String, int>> _placing = Expando('owed acknowledgements being placed');
+
+String _owedKey(Address from, Address to, Uint8List identifier) =>
+    '${hexFrom(from.identifier)}|${hexFrom(to.identifier)}|${hexFrom(identifier)}';
 
 extension NodeReceipt on Node {
   /// A collection edge of §8.2: copies from now on are answered again.
@@ -109,13 +129,16 @@ extension NodeReceipt on Node {
   /// (`null` when it came forwarded or collected), [c] code and fixed
   /// neighbours of the pair. Read while the message is being fed —
   /// [feedingCollected] and [Node.feedingUnderCode] cover exactly it — or
-  /// while a held-back one is sent ([receiptWays]).
+  /// while a held-back one is sent ([receiptWays]). [sending]: see
+  /// [Target.sending], for step 4.
   Target receiptTarget(Routes? three, CardAddress? origin,
-      ({Uint8List code, List<CardAddress> neighbours})? c, Uint8List identifier) {
+      ({Uint8List code, List<CardAddress> neighbours})? c, Uint8List identifier,
+      {Uint8List? sending}) {
     final r = _replay[this];
     if (r?.collected ?? feedingCollected) {
       return Target.outDueTo(three,
-          neighbours: c?.neighbours ?? const [], code: c?.code, identifier: identifier);
+          neighbours: c?.neighbours ?? const [], code: c?.code, identifier: identifier,
+          sending: sending);
     }
     if (r?.underCode ?? feedingUnderCode) {
       // No identifier: it would start a search call, and the way is known.
@@ -129,5 +152,49 @@ extension NodeReceipt on Node {
     // Way no longer known (see the file header): steps 1 and 3, no post box.
     return Target.outDueTo(three,
         neighbours: c?.neighbours ?? const [], code: c?.code, postBoxApplicable: false);
+  }
+
+  /// The way of the acknowledgement [packet] from [from] to [to]
+  /// ([receiptTarget]). One with a display mark that is about to be left in a
+  /// post box is owed from here on (§9.2): written while its message is fed,
+  /// so the deletion never leaves before the row is on disk. Its deposit id
+  /// hangs on the message, not on bytes sealed anew each time: a holder that
+  /// holds it acknowledges it and takes no second copy (§8.2).
+  Target receiptWay(Uint8List packet, Routes? three, CardAddress? origin,
+      ({Uint8List code, List<CardAddress> neighbours})? c, Address to, Address from, bool local) {
+    final o = owedReceipt(packet);
+    final t = receiptTarget(three, origin, c, to.identifier,
+        sending: o == null
+            ? null
+            : sendingSeed(Uint8List.fromList([...o.identifier, o.withheld ? 1 : 0]), from, to));
+    if (o != null && t.stepFour && !local) o.by.owed(o.identifier, o.to, o.withheld);
+    return t;
+  }
+
+  /// [s] carries [packet]. Only a placing that runs is counted: a step 4 that
+  /// left nothing has ended already and tells nobody ([Shipment.placed]).
+  void receiptLeaves(Uint8List packet, Address from, Shipment s) {
+    final o = owedReceipt(packet);
+    if (o == null || !s.target.stepFour || s.placed != null) return;
+    final running = _placing[this] ??= {}, key = _owedKey(from, o.to, o.identifier);
+    running[key] = (running[key] ?? 0) + 1;
+    s.onPlacingEnd = (placed) {
+      final n = (running[key] ?? 1) - 1;
+      n > 0 ? running[key] = n : running.remove(key);
+      if (placed) o.by.placed(o.identifier, o.to);
+    };
+  }
+
+  /// Sends the owed acknowledgement of [identifier] to [to] again, on the way
+  /// of collected post (§9.2) — not while a placing of it still runs. For the
+  /// edges of §8.2 only; nothing here repeats by itself.
+  void receiptOwedAgain(Messages m, Uint8List identifier, Address to, bool withheld) {
+    if ((_placing[this]?[_owedKey(m.me.address, to, identifier)] ?? 0) > 0) return;
+    _replay[this] = (collected: true, underCode: false, origin: null);
+    try {
+      m.receiptSend(identifier, to, null, null, withheld);
+    } finally {
+      _replay[this] = null;
+    }
   }
 }

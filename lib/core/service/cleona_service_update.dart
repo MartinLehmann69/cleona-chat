@@ -95,13 +95,23 @@ extension InNetworkUpdateOps on CleonaService {
     unawaited(carrier.manifestAsk());
   }
 
-  /// A moment per M1+ — network change, app open, new neighbour. The seam
-  /// calls it; this file has no timer for it.
+  /// A moment per M1+ — start, network change, app open. The seam calls it;
+  /// this file has no timer for it.
   ///
-  /// [moment] names the moment for the diagnosis line only (S406-UPD2).
+  /// A new neighbour is no moment of the manifest (§26.5.4, D-202, owner
+  /// S470 E-8): every new neighbour fetched the whole manifest (17 packets)
+  /// from up to three holders, though nothing had changed — 34 of the 44
+  /// packets per new neighbour (S469-BAU-F-JURY). The seam still calls the
+  /// moment "new neighbour" (`mycelium_seam.dart`): the caller then asks
+  /// for the pieces of an incomplete update (`UpdateOffer.againTry`, §26.6.1,
+  /// S470 E-9) — and only for those.
+  ///
+  /// [moment] names the moment; for the diagnosis line (S406-UPD2), and
+  /// "new neighbour" asks nothing here.
   Future<void> updateManifestAsk({String moment = 'unnamed'}) async {
     final carrier = _updateCarrierField[this];
     if (carrier == null) return;
+    if (moment == 'new neighbour') return;
     updateTrace('ask', reason: 'moment $moment');
     await carrier.manifestAsk();
   }

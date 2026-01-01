@@ -66,6 +66,7 @@ class Neighbourhood {
 
   /// Who LEAVES the list — the part that left (see [observe]).
   void Function(Neighbour gone)? onRemoved;
+  void Function(InternetAddress a, int port)? onNewByAnswer; // §8.2: NEW by its own answer
 
   final List<void Function(Neighbour)> _removedListener = [];
   final List<void Function(Neighbour)> _confirmedListener = [];
@@ -129,7 +130,7 @@ class Neighbourhood {
   /// nothing. `true` only if a NEW neighbour arose and stays (the caller's edge).
   bool remember(InternetAddress address, int port) {
     if (!possible(address, port) || !speaks(address)) return false;
-    if (_spot(address, port) >= 0) return false;
+    if (_spot(address, port) >= 0 || count >= atMost) return false; // full: only an answer displaces (§11.8.3)
     return _admit(Neighbour(address, port, unconfirmed));
   }
 
@@ -144,14 +145,14 @@ class Neighbourhood {
       final old = _list[i];
       n = old.copy(
           addresses: [
-            NeighbourAddress(address, port, now, answering: true),
+            stamped(old, address, port, now), // keeps its standing (S457)
             ...old.addresses.where((x) => !x.isAt(address, port)),
           ],
           fixed: old.fixed || (edge && fixedNeighbour == null));
       _list[i] = n;
       _sort();
     } else {
-      n = Neighbour.of([NeighbourAddress(address, port, now, answering: true)],
+      n = Neighbour.of([stamped(null, address, port, now)],
           fixed: fixedNeighbour == null);
       if (!_admit(n)) return; // immediately fell over the cap
     }
@@ -168,9 +169,9 @@ class Neighbourhood {
     // The listeners get the part that was confirmed: this one address.
     final part = holding(address, port)!
         .copy(addresses: [NeighbourAddress(address, port, now, answering: true)]);
-    for (final h in List.of(_confirmedListener)) {
-      h(part);
-    }
+    for (final h in List.of(_confirmedListener)) { h(part); } // lifts the silent flag
+    if (edge && i >= 0) _open.draw(_list, now, null, 'first answer of ${part.key}'); // §11.8.8
+    if (i < 0) onNewByAnswer?.call(address, port);
   }
 
   /// [keys] named a node identifier that restarted: [withdrawn] (§11.8.6).
@@ -198,7 +199,7 @@ class Neighbourhood {
     if (fixedNeighbour == null) _moveUp();
     contactSeatsCheck(); // a removal is the edge for the replacement
     _report(gone);
-    _open.draw(_list, DateTime.now());
+    _open.draw(_list, DateTime.now(), null, 'removal of ${gone.key}');
     _refill();
     return true;
   }
@@ -216,7 +217,7 @@ class Neighbourhood {
     _list.add(j.whole);
     _learned.putIfAbsent(j.whole.id, DateTime.now);
     _sort();
-    _open.draw(_list, DateTime.now());
+    _open.draw(_list, DateTime.now(), null, 'own addresses of ${from.address}:$port, joined ${j.joined.length}');
     gaveWay(j.joined, _list).forEach(_report); // the cap of addresses
     for (final h in List.of(_joinedListener)) {
       h();
@@ -246,7 +247,7 @@ class Neighbourhood {
     _cap();
     if (fixedNeighbour == null) _moveUp();
     contactSeatsCheck();
-    _open.draw(_list, DateTime.now());
+    _open.draw(_list, DateTime.now(), null, 'sockets changed');
   }
 
   /// W7 "the next CONFIRMED one" (a reachable one first, V6): the emptied seat
@@ -292,11 +293,12 @@ class Neighbourhood {
             if (now.difference(a.last) >= staleAfter) n.copy(addresses: [a])
       ];
 
+  OpenSet get open => _open; // who is silent (`Readiness`), where cover goes (host)
   /// At most four neighbours, the fixed one first (§5.2, W7).
   List<Neighbour> openSet() => _open.read(_list);
 
   /// Redraws the loose seats — at edges.
-  void openSetNewDraw(math.Random random) => _open.draw(_list, DateTime.now(), random);
+  void openSetNewDraw(math.Random random) => _open.draw(_list, DateTime.now(), random, 'asked');
 
   /// Sets the state from memory — exactly one call at start (edge: the open
   /// set is drawn). What has no socket here [waiting]s or is a name (C-7).
@@ -317,7 +319,7 @@ class Neighbourhood {
     for (final n in old) {
       if (!_list.any((x) => x.id == n.id)) _report(n);
     }
-    _open.draw(_list, DateTime.now());
+    _open.draw(_list, DateTime.now(), null, 'start from memory');
   }
 
   /// Network change or stop (`Readiness.reset`): nobody answers any more (the
@@ -327,7 +329,7 @@ class Neighbourhood {
     _list.setAll(0, [
       for (final n in _list) n.copy(addresses: [for (final a in n.addresses) a.asleep])
     ]);
-    _open.draw(_list, DateTime.now());
+    _open.draw(_list, DateTime.now(), null, 'network change or stop');
   }
 
   void empty() { // only for probes: forget everything
@@ -344,12 +346,11 @@ class Neighbourhood {
     _sort();
     _cap();
     if (!_list.any((x) => x.id == n.id)) return false;
-    _open.draw(_list, DateTime.now()); // edge: new neighbour
+    _open.draw(_list, DateTime.now(), null, 'new neighbour ${n.key}'); // edge: new neighbour
     return true;
   }
 
-  /// §5.4 "never on a schedule": a round inside [refillInterval] is
-  /// dropped; "under the target" is still true at the next edge.
+  /// §5.4: a round inside [refillInterval] is dropped; the next edge finds it still under target.
   void _refill() {
     if (count >= atMost) return;
     final last = _lastRound;
@@ -360,8 +361,7 @@ class Neighbourhood {
     onUnderTarget?.call();
   }
 
-  /// Above [atMost] [oldestUnseated] gives way (a new hint is not "fresher"
-  /// than a confirmed one). First remove, then report (S387).
+  /// Above [atMost] [oldestUnseated] gives way (a hint is no fresher). First remove, then report.
   void _cap() {
     while (_list.length > atMost) {
       final i = oldestUnseated(_list);

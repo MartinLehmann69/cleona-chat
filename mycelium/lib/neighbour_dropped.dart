@@ -7,23 +7,30 @@
 /// itself starts the refill, which reads the external records again
 /// (§11.8, §11.9), removal, refill, re-admission and the next collection
 /// round formed a loop that ran in idle once per refill interval (D-9;
-/// measured on Node2 and the bootstrap, `berichte/S406-VORLAGE-ABHOLRUNDEN.md`).
+/// measured on a test node and the bootstrap, `berichte/S406-VORLAGE-ABHOLRUNDEN.md`).
 ///
-/// A removed address returns as soon as a hint confirms it AFTER its
-/// removal — no score, no probation, no waiting time (§11.8). The answer
-/// to the own neighbour call is such a confirmation, dated now (§11.8.4). A
-/// hint that carries no time — the address in an invitation, a foreign call
-/// — says nothing newer and does not bring it back (§11.8.6; S407-LB-P7,
-/// C-8). The one check is `neighbourAdd`. Memory only, bounded (§20.2); a
-/// network change clears it (§11.8: remembered addresses are re-attempted
-/// once).
+/// A removed address returns until the next network change only with its
+/// OWN answer — the answer to the one `0x40` request of §11.8.6
+/// (`Readiness.returned`) or to the own neighbour call (§11.8.4) — no
+/// score, no probation, no waiting time. A confirmation by another node —
+/// board, address entry in cover, external record — does not bring it back,
+/// however new: it says that the OTHER node reaches the address, not this
+/// one (§11.8.4; S462 VR-2, owner E-3 F-5 a). A hint that carries no time
+/// — the address in an invitation, a foreign call — does not either
+/// (S407-LB-P7, C-8). The one check is `neighbourAdd`. Memory only, bounded
+/// (§20.2); a network change clears it (§11.8: remembered addresses are
+/// re-attempted once).
 library;
 
 import 'dart:io';
 
 class DroppedAddresses {
   /// At most this many removals are remembered; the oldest gives way.
-  static const int atMost = 64;
+  /// §11.8.6 remembers a removal until the next network change and names no
+  /// number; the bound only keeps a flood of dead hints finite (§20.2).
+  /// Measured (S469 T-1): up to 210 at once on a lab node, 522 addresses
+  /// tried by a phone in one day. With 64, forgotten ones came back as new.
+  static const int atMost = 1024;
 
   /// `address:port` -> when it was removed, oldest first.
   final Map<String, DateTime> _at = {};
@@ -50,7 +57,8 @@ class DroppedAddresses {
   String memo(String k) => _at.containsKey(k) ? 'yes' : 'no';
 
   /// True when [a]:[port] was removed and [confirmedAt] says nothing newer
-  /// than the removal — such a hint is not admitted.
+  /// than the removal — for the log of `neighbourAdd`, which admits a
+  /// removed address only with its own answer, newer or not.
   bool stale(InternetAddress a, int port, DateTime confirmedAt) {
     final at = _at[_key(a, port)];
     return at != null && !confirmedAt.isAfter(at);

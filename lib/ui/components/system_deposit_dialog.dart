@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 
 import 'package:cleona/core/channels/system_channel_api.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
+import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/ui/components/system_channel_post.dart';
 import 'package:cleona/ui/components/system_report_widgets.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// The publication as the preview shows it: every field of the report with
 /// its value unshortened, one per line — the same content that is signed
@@ -29,9 +31,15 @@ String systemPublicationText(String publication) {
 /// the preview; for a known crash fingerprint the user picks "+1" or "send
 /// my report as a variant" — the device never decides this alone.
 ///
+/// §22.7.2: posting is possible from `ready` on; [service] is asked through
+/// the one getter `ReadinessGate.isReady` — the same one the service layer
+/// asks (`SystemChannelService.ready`). Below `ready` nothing is prepared,
+/// the user sees why.
+///
 /// Returns the result of the send, or null when nothing was sent.
 Future<SystemSendResult?> showSystemDepositFlow({
   required BuildContext context,
+  required ICleonaService service,
   required SystemChannelApi api,
   required SystemDraft draft,
   required String titleKey,
@@ -39,6 +47,12 @@ Future<SystemSendResult?> showSystemDepositFlow({
 }) async {
   final locale = AppLocale.read(context);
   final messenger = ScaffoldMessenger.maybeOf(context);
+  if (!service.isReady) {
+    messenger?.showSnackBar(SnackBar(
+      content: Text(systemNotReadyText(locale, service.readinessState)),
+    ));
+    return null;
+  }
   final SystemDepositPreview preview;
   try {
     preview = await api.prepare(draft);
@@ -55,6 +69,14 @@ Future<SystemSendResult?> showSystemDepositFlow({
     return null;
   }
   final refusal = preview.refusal;
+  if (refusal == SystemRefusal.notReady) {
+    // The service layer refused (§22.7.2): the state fell below `ready`
+    // between the check above and the preview. Not a limit — no dialog.
+    messenger?.showSnackBar(SnackBar(
+      content: Text(systemNotReadyText(locale, service.readinessState)),
+    ));
+    return const SystemSendResult.refused(SystemRefusal.notReady);
+  }
   if (refusal != null) {
     await showDialog<void>(
       context: context,
@@ -102,7 +124,8 @@ Future<SystemSendResult?> showSystemDepositFlow({
   final refused = result.refusal;
   if (refused != null) {
     messenger?.showSnackBar(
-      SnackBar(content: Text(systemRefusalText(locale, refused))),
+      SnackBar(content: Text(systemRefusalText(locale, refused,
+          readiness: service.readinessState))),
     );
   }
   return result;
@@ -171,9 +194,7 @@ class SystemDepositPreviewDialog extends StatelessWidget {
                   key: const ValueKey('sys_preview_existing'),
                   text: existing.text,
                   isOutgoing: false,
-                  timestamp: MaterialLocalizations.of(
-                    context,
-                  ).formatShortDate(existing.created),
+                  timestamp: df.formatDateNumeric(existing.created, locale),
                 ),
                 if (preview.existingOthers > 0)
                   Text(

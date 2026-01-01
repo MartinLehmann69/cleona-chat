@@ -361,7 +361,7 @@ abstract interface class DurableAttesting {
   bool lacksAttestations(DurableId id, {String? namer});
 
   /// A further fetch of [id] from [namer] begins — on a naming, never on a
-  /// clock; spent only once [meet] brings another witness key (D-149).
+  /// clock; spent only once [meet] brings a witness key not kept yet (D-149, D-204).
   void refetching(DurableId id, {String? namer});
 }
 

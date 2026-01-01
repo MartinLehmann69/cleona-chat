@@ -231,24 +231,68 @@ bool isPrivateOrReservedIp(InternetAddress addr) {
   return true; // Unknown address type — block
 }
 
+/// Why [resolveSafeIp] returned no address. Only [allPrivateOrReserved] is an
+/// SSRF refusal; the other two mean the name could not be resolved at all
+/// (S469 LOG39: a lookup timeout used to be logged as "SSRF blocked").
+enum SafeIpRefusal { lookupTimedOut, lookupFailed, allPrivateOrReserved }
+
+/// Receives the reason when [resolveSafeIp] returns null. [detail] names the
+/// outcome and its duration, never an address.
+typedef SafeIpRefusalFn = void Function(SafeIpRefusal kind, String detail);
+
+/// Name lookup used by [resolveSafeIp]; `InternetAddress.lookup` unless a
+/// smoke suite substitutes one.
+typedef HostLookupFn = Future<List<InternetAddress>> Function(String host);
+
 /// Resolve hostname and check if ALL resulting IPs are safe.
-/// Returns the first safe IP, or null if all are private/reserved.
+/// Returns the first safe IP, or null if the lookup timed out, failed, or
+/// all resulting IPs are private/reserved — [onRefused] says which.
 Future<InternetAddress?> resolveSafeIp(String hostname,
-    {int timeoutSec = 5}) async {
+    {int timeoutSec = 5,
+    SafeIpRefusalFn? onRefused,
+    HostLookupFn? lookup}) async {
+  final watch = Stopwatch()..start();
   try {
     // B-32: bound the DNS lookup. Without a timeout, a slow/unreachable resolver
-    // (common on VMs routing via parprouted) stalls sendTextMessage for tens of
-    // seconds inside the synchronous send path. TimeoutException falls into the
-    // catch below → treated as "could not resolve" → no preview (fail-fast).
-    final addresses = await InternetAddress.lookup(hostname)
+    // (common on VMs behind proxy ARP) stalls sendTextMessage for tens of
+    // seconds inside the synchronous send path. TimeoutException → treated as
+    // "could not resolve" → no preview (fail-fast).
+    final addresses = await (lookup ?? InternetAddress.lookup)(hostname)
         .timeout(Duration(seconds: timeoutSec));
     for (final addr in addresses) {
       if (!isPrivateOrReservedIp(addr)) return addr;
     }
+    onRefused?.call(
+        SafeIpRefusal.allPrivateOrReserved,
+        'all ${addresses.length} address(es) private/reserved '
+        '(lookup ${watch.elapsedMilliseconds} ms)');
     return null; // All IPs are private
-  } catch (_) {
-    return null; // DNS failure or timeout
+  } on TimeoutException {
+    onRefused?.call(
+        SafeIpRefusal.lookupTimedOut,
+        'DNS lookup timed out after ${watch.elapsedMilliseconds} ms '
+        '(limit $timeoutSec s)');
+    return null;
+  } catch (e) {
+    onRefused?.call(
+        SafeIpRefusal.lookupFailed,
+        'DNS lookup failed after ${watch.elapsedMilliseconds} ms: '
+        '${_lookupErrorText(e)}');
+    return null;
   }
+}
+
+/// Error text of a failed lookup without an address: a lookup error carries
+/// the host name (already in the log line) and the resolver's OS error.
+String _lookupErrorText(Object e) {
+  if (e is SocketException) {
+    final os = e.osError;
+    return os == null
+        ? 'SocketException: ${e.message}'
+        : 'SocketException: ${e.message} '
+            '(OS error ${os.errorCode}: ${os.message})';
+  }
+  return '${e.runtimeType}: $e';
 }
 
 // ---------------------------------------------------------------------------
@@ -309,7 +353,17 @@ class LinkPreviewFetcher {
   final LinkPreviewSettings settings;
   final LogFn? log;
 
-  LinkPreviewFetcher({required this.settings, this.log});
+  /// Name lookup for every SSRF check; null = `InternetAddress.lookup`.
+  final HostLookupFn? hostLookup;
+
+  LinkPreviewFetcher({required this.settings, this.log, this.hostLookup});
+
+  /// Log line for a host that [resolveSafeIp] refused. Only an all-private
+  /// answer is an SSRF block; a timeout or lookup failure is logged as such.
+  SafeIpRefusalFn _logRefusal(String role, String host) =>
+      (kind, detail) => log?.call(kind == SafeIpRefusal.allPrivateOrReserved
+          ? 'LinkPreview: SSRF blocked — $role $host: $detail'
+          : 'LinkPreview: $role $host not resolved — $detail');
 
   /// Fetch link preview for the first URL in [text].
   /// Returns null if no URL found, fetch fails, or previews are disabled.
@@ -339,11 +393,10 @@ class LinkPreviewFetcher {
 
       // SSRF check — resolve DNS and verify IP is not private
       final safeIp = await resolveSafeIp(uri.host,
-          timeoutSec: settings.fetchTimeoutSec);
-      if (safeIp == null) {
-        log?.call('LinkPreview: SSRF blocked — private/reserved IP for ${uri.host}');
-        return null;
-      }
+          timeoutSec: settings.fetchTimeoutSec,
+          onRefused: _logRefusal('page host', uri.host),
+          lookup: hostLookup);
+      if (safeIp == null) return null;
 
       final timeout = Duration(seconds: settings.fetchTimeoutSec);
 
@@ -476,10 +529,10 @@ class LinkPreviewFetcher {
 
       // Full SSRF check on the redirect target
       final nextIp = await resolveSafeIp(nextUri.host,
-          timeoutSec: timeout.inSeconds);
+          timeoutSec: timeout.inSeconds,
+          onRefused: _logRefusal('redirect host', nextUri.host),
+          lookup: hostLookup);
       if (nextIp == null) {
-        log?.call(
-            'LinkPreview: SSRF blocked redirect to private IP: ${nextUri.host}');
         client.close(force: true);
         return null;
       }
@@ -549,7 +602,9 @@ class LinkPreviewFetcher {
 
       // SSRF check on image URL — resolve and validate
       final safeIp = await resolveSafeIp(imgUri.host,
-          timeoutSec: timeout.inSeconds);
+          timeoutSec: timeout.inSeconds,
+          onRefused: _logRefusal('image host', imgUri.host),
+          lookup: hostLookup);
       if (safeIp == null) return null;
 
       // Fetch with redirect handling (each hop SSRF-validated)

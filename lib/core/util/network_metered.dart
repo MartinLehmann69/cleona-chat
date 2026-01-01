@@ -67,9 +67,11 @@ Future<bool> coverMeteredRead({
   bool? value;
   if (isMobil) {
     value = await mobilMetered?.call();
-    if (value == null) {
-      final kinds = await connectionKinds?.call();
-      if (kinds != null) value = meteredOutConnectionKinds(kinds);
+    // §25.4: the connection type from the same kinds, at the same edge.
+    final kinds = await connectionKinds?.call();
+    if (kinds != null) {
+      NetworkKind.instance.noteConnectionType(connectionTypeOutKinds(kinds));
+      value ??= meteredOutConnectionKinds(kinds);
     }
   } else {
     value = await (system ?? networkKindFromSystem)();

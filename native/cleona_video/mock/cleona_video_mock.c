@@ -138,6 +138,17 @@ struct cleona_video_session {
     int32_t awaiting_keyframe;
     int64_t last_decoded_index;
 
+    /* The lab picture (S461 V-7): a texture the Linux app attached
+     * (cleona_video_linux_attach_texture below) gets a synthetic RGBA
+     * picture per accepted frame, so an E2E run sees a picture on a lab
+     * machine without camera and hardware codec. */
+    int64_t attached_texture_id;
+    int32_t texture_attached;
+    void  (*frame_fn)(void* ctx, const uint8_t* rgba, int32_t width,
+                      int32_t height, int32_t stride);
+    void*   frame_ctx;
+    uint8_t* lab_rgba;
+
     /* report counters — monotonic for the session lifetime */
     int64_t frames_captured, frames_encoded, frames_dropped_oversize;
     int64_t frames_decoded, decode_failures;
@@ -513,6 +524,10 @@ void cleona_video_stop(cleona_video_session_t* s) {
     s->pending_size = 0;
     /* Decoder state resets: after the next start() we again need a keyframe. */
     s->awaiting_keyframe = 1;
+    /* The attached texture belongs to one run (S461 V-7). */
+    s->texture_attached = 0;
+    s->frame_fn = NULL;
+    s->frame_ctx = NULL;
     cv_unlock(&s->lock);
 }
 
@@ -524,6 +539,8 @@ void cleona_video_close(cleona_video_session_t* s) {
     free(s->pending);
     s->pending = NULL;
     s->pending_cap = 0;
+    free(s->lab_rgba);
+    s->lab_rgba = NULL;
     cv_unlock(&s->lock);
     cv_lock_destroy(&s->lock);
     free(s);
@@ -683,6 +700,65 @@ int32_t cleona_video_read_encoded(cleona_video_session_t* s,
  * decode
  * ========================================================================== */
 
+/* ==========================================================================
+ * the lab picture (S461 V-7)
+ * ========================================================================== */
+
+#define MOCK_LAB_W 160
+#define MOCK_LAB_H 120
+
+/* A synthetic picture per accepted frame: four vertical colour bars whose
+ * order rotates with the decoded frame count, so a screenshot shows a
+ * picture that is neither black nor still. Caller holds s->lock. */
+static void mock_publish_lab_picture_locked(cleona_video_session_t* s) {
+    if (!s->frame_fn) return;
+    if (!s->lab_rgba) {
+        s->lab_rgba = (uint8_t*)malloc((size_t)MOCK_LAB_W * MOCK_LAB_H * 4u);
+        if (!s->lab_rgba) return;
+    }
+    static const uint8_t bars[4][3] = {
+        {0xE0, 0x30, 0x30}, {0x30, 0xC0, 0x40}, {0x30, 0x60, 0xE0}, {0xF0, 0xE0, 0x40},
+    };
+    const int32_t shift = (int32_t)(s->frames_decoded % 4);
+    for (int32_t y = 0; y < MOCK_LAB_H; y++) {
+        uint8_t* row = s->lab_rgba + (size_t)y * MOCK_LAB_W * 4u;
+        for (int32_t x = 0; x < MOCK_LAB_W; x++) {
+            const uint8_t* c = bars[(x * 4 / MOCK_LAB_W + shift) % 4];
+            row[x * 4 + 0] = c[0];
+            row[x * 4 + 1] = c[1];
+            row[x * 4 + 2] = c[2];
+            row[x * 4 + 3] = 0xFF;
+        }
+    }
+    s->frame_fn(s->frame_ctx, s->lab_rgba, MOCK_LAB_W, MOCK_LAB_H, MOCK_LAB_W * 4);
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+/* The Linux attach (S461 V-3), the same signature as the real backend's
+ * (native/cleona_video/linux/cleona_video_linux.c). Only the Linux app's
+ * Runner calls it, and only when the lab switch loaded this mock
+ * (lib/core/calls/video_lab_picture.dart). */
+CLEONA_VIDEO_MOCK_API int32_t cleona_video_linux_attach_texture(
+        cleona_video_session_t* s, int64_t texture_id,
+        void (*on_frame)(void* ctx, const uint8_t* rgba, int32_t width,
+                         int32_t height, int32_t stride),
+        void* ctx) {
+    if (!s || !on_frame || !ctx) return CLEONA_VIDEO_ERR_INVALID;
+    cv_lock(&s->lock);
+    if (s->state != ST_RUNNING || s->texture_attached) {
+        cv_unlock(&s->lock);
+        return CLEONA_VIDEO_ERR_STATE;
+    }
+    s->attached_texture_id = texture_id;
+    s->texture_attached = 1;
+    s->frame_fn = on_frame;
+    s->frame_ctx = ctx;
+    if (s->frames_decoded > 0) mock_publish_lab_picture_locked(s);
+    cv_unlock(&s->lock);
+    return CLEONA_VIDEO_OK;
+}
+#endif
+
 int32_t cleona_video_submit_encoded(cleona_video_session_t* s,
                                     const uint8_t* data, int32_t size,
                                     int32_t flags) {
@@ -723,6 +799,7 @@ int32_t cleona_video_submit_encoded(cleona_video_session_t* s,
     s->awaiting_keyframe = 0;
     s->frames_decoded++;
     s->last_decoded_index = read_marker(data, size, 0);
+    mock_publish_lab_picture_locked(s);
     cv_unlock(&s->lock);
     return CLEONA_VIDEO_SUBMIT_ACCEPTED;
 }
@@ -733,6 +810,12 @@ int32_t cleona_video_get_texture_id(cleona_video_session_t* s, int64_t* out_id) 
     if (s->state != ST_RUNNING) {
         cv_unlock(&s->lock);
         return CLEONA_VIDEO_ERR_STATE;
+    }
+    /* The lab picture (S461 V-7): the app's real texture once attached. */
+    if (s->texture_attached) {
+        *out_id = s->attached_texture_id;
+        cv_unlock(&s->lock);
+        return CLEONA_VIDEO_OK;
     }
     if (!s->knob_texture_available) {
         cv_unlock(&s->lock);

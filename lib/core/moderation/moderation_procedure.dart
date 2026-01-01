@@ -90,7 +90,7 @@ import 'package:cleona/core/moderation/resolution.dart';
 import 'package:cleona/core/moderation/seat_ledger.dart';
 import 'package:cleona/core/moderation/verdict.dart';
 import 'package:cleona/core/util/hex.dart' show bytesToHex;
-import 'package:mycelium/durable_id.dart' show DurableId, kIdentifierHashBytes;
+import 'package:mycelium/durable_id.dart' show kIdentifierHashBytes;
 
 /// The basis of a replacement round this device draws (format version 1,
 /// nothing else; see the library comment).
@@ -118,11 +118,15 @@ class ModerationProcedure {
   late final HeldCsamDesk csam = HeldCsamDesk(
     held: _heldCsam,
     votesOf: _agedVotesOf,
-    reading: CsamReading(report: _reportBySha, ageMinute: attestedReportMinute),
+    reading: desk.csamReading,
     authorized: _mayAppeal,
     signerOf: (ch) => appealSigner(ch),
     deposit: (o) => desk.deposit(o),
     log: _event,
+    isChecked: store.isChecked,
+    seen: store.quorumSeen,
+    markSeen: store.markQuorumSeen,
+    languageOf: desk.channelLanguage,
     periods: csamPeriods,
     juryPeriods: juryPeriods,
   );
@@ -169,24 +173,45 @@ class ModerationProcedure {
 
   // ── The hook ──────────────────────────────────────────────────────────
 
+  /// How many channels [evaluate] went through — read by the smokes.
+  int evaluations = 0;
+
+  /// Channel (hex) → what its last evaluation read: the desk's count of
+  /// changes ([ModerationDesk.changes]) and the minute. The procedure reads
+  /// no other clock, so a repeat at the same mark finds the same. Taken
+  /// before the evaluation: what that changes itself counts for the next.
+  /// Only channels this device holds something of; cut to them at the edges.
+  final Map<String, (int, int)> _evaluated = {};
+
+  /// How many channels [_evaluated] remembers — read by the smokes.
+  int get channelsKept => _evaluated.length;
+
   /// What is due after [t]: at an arrival for the channel of the object
   /// that arrived, at an edge or an opening for every channel this device
-  /// holds something of. A phone forms nothing (library comment).
+  /// holds something of. A repeat from the cover stream
+  /// ([ModerationTrigger.again]) is asked only when something may have
+  /// changed since the channel's last evaluation. A phone forms nothing
+  /// (library comment).
   List<ModerationObject> evaluate(ModerationTrigger t) {
     if (store.phone) return const [];
     final s = _Snapshot(this);
+    final mark = (desk.changes, _nowMinute);
     final Iterable<String> channels;
     if (t.kind == ModerationTriggerKind.kept) {
       final o = t.object;
       if (o == null || o.kind == ModerationKind.registration) return const [];
       final ch = s.channelOf(o);
       if (ch == null) return const [];
+      if (t.again && _evaluated[ch] == mark) return const [];
       channels = [ch];
     } else {
       channels = s.channels;
+      _evaluated.clear();
     }
     final out = <ModerationObject>[];
     for (final ch in channels) {
+      _evaluated[ch] = mark;
+      evaluations++;
       try {
         _channel(ch, s, out);
       } catch (e, st) {
@@ -239,34 +264,11 @@ class ModerationProcedure {
 
   static String _h16(Uint8List b) => bytesToHex(b).substring(0, 16);
 
-  CarriedReport? _reportBySha(Uint8List sha) {
-    final id16 = _id16(sha);
-    final frame = store.objectOf(id16);
-    if (frame == null) return null;
-    final c = CarriedReport(frame, [
-      for (final a in store.attestationsOf(
-          DurableId(kChannelModeration, 0, 0, id16)))
-        a.bytes,
-    ]);
-    return bytesToHex(c.hash) == bytesToHex(sha) ? c : null;
-  }
-
   CarriedReport _carried(ModerationObject o) => CarriedReport(o.bytes, [
         for (final a in store.attestationsOf(o.id())) a.bytes,
       ]);
 
   // ── The registry view ─────────────────────────────────────────────────
-
-  /// The reporter's registration with its minutes (the report ledger's
-  /// view, §16.4 "Report qualification").
-  CandidateRegistration? _registry(Uint8List pseudonym) {
-    final l = store.registrationLineageOf(pseudonym);
-    final start = l?.ageStartMinute;
-    if (l == null || start == null) return null;
-    final renewed = l.renewedAtMinute ?? start;
-    return CandidateRegistration(
-        l.current, start, renewed < start ? start : renewed);
-  }
 
   /// The registrations of [language] as the case reads them: the jury
   /// candidates by their minutes (owner E-22, as [ModerationDesk.candidates]),
@@ -310,7 +312,7 @@ class ModerationProcedure {
           if (reporters.contains(bytesToHex(r.pseudonym))) _carried(o),
       ],
       consumptions: [for (final o in s.consumptions) _carried(o)],
-      registry: _registry,
+      registry: desk.reporterRegistration,
       nowMinute: _nowMinute,
       resolved: resolvedBy(
           resolutions: s.resolutions,
@@ -388,26 +390,33 @@ class ModerationProcedure {
         latest[key] = c;
       }
     }
-    final open = <(CaseFile, HeldCase?)>[];
-    final spent = <String>{};
+    // §16.4 "The case": of two placements of one procedure the other "is not
+    // drawn for" — also once the one that holds is closed. It is neither
+    // driven nor does it keep new reports from forming a case.
+    bool yields(CaseFile c) => latest.values
+        .any((x) => x.sameProcedureAs(c) && !c.holdsAgainst(x));
+    // A placement that arrives after its closed procedure has left.
+    final gone = store.spentReports;
+    bool dead(CaseFile c) => c.reportHashes.every(gone.contains);
+    final open = <HeldCase?>[];
+    // §16.4: "a report carried in a closed case is spent and does not count
+    // again" — also once the case has left.
+    final spent = {
+      ...gone,
+      for (final (v, f) in s.effective)
+        if (bytesToHex(v.channelId) == ch) ...f.reports,
+    };
     for (final c in latest.values) {
       final held = _held(c, s);
       if (held != null && _result(held, s).closed) {
         spent.addAll(c.reportHashes);
-      } else {
-        open.add((c, held));
+      } else if (!yields(c) && !dead(c)) {
+        open.add(held);
       }
     }
     if (open.isNotEmpty) {
-      // Of two placements of one procedure the one that holds is drawn for
-      // (§16.4 "The case"); the other waits.
-      for (final (c, held) in open) {
-        if (held == null) continue;
-        final yields = open.any((x) =>
-            !identical(x.$1, c) &&
-            x.$1.sameProcedureAs(c) &&
-            !c.holdsAgainst(x.$1));
-        if (!yields) _seats(held, s, out);
+      for (final held in open) {
+        if (held != null) _seats(held, s, out);
       }
       return;
     }
@@ -517,6 +526,11 @@ class ModerationProcedure {
           registrations: regs,
           spentReports: spent,
           earlierCases: earlier.values,
+          earlierVerdicts: [
+            for (final (v, f) in s.effective)
+              if (bytesToHex(v.channelId) == ch)
+                (caseId: v.caseId, drawn: f.drawn),
+          ],
           continuesTombstoned: halved,
           periods: desk.periods,
           ages: desk.ages,
@@ -546,34 +560,22 @@ class ModerationProcedure {
     if (s.tombstones.any((t) => t.$2.channelIdHex == ch)) return;
     final verdicts = [
       for (final v in s.actionVerdicts)
-        if (v.av.channelIdHex == ch) v,
+        if (v.channelIdHex == ch) v,
     ];
-    if (!verdicts.any((v) => v.av.consequence == JuryConsequence.deleteChannel)) {
+    if (!verdicts.any((v) => v.consequence == JuryConsequence.deleteChannel)) {
       return;
     }
     final entry = s.entries[ch];
-    final objections = <HeldObjection>[];
-    for (final (o, x) in s.objections) {
-      if (x.channelIdHex != ch) continue;
-      final age = _age16(o.hash);
-      // An objection whose age is not attested yet may be timely: no
-      // tombstone that the first verdict alone would carry until it is.
-      if (age == null) return;
-      final held = heldObjectionOf(x,
-          ageMinute: age, entries: [if (entry != null) entry.$2]);
-      if (held != null) objections.add(held);
-    }
     final basis = tombstoneBasis(
-        verdicts: [for (final v in verdicts) v.av],
+        verdicts: verdicts,
         channelIdHex: ch,
-        objections: objections,
+        objections: desk.objectionsOf(ch, verdicts,
+            [if (entry != null) entry.$2], consequencePeriods),
         atMinute: _nowMinute,
         periods: consequencePeriods);
     if (basis == null) return;
-    final first = verdicts
-        .firstWhere((v) => bytesToHex(v.av.verdictHash) ==
-            bytesToHex(basis.first.verdictHash))
-        .verdict;
+    final first = desk.heldVerdict(basis.first.verdictHash);
+    if (first == null) return;
     final t = Tombstone.of(basis, language: first.language);
     if (_emit(out, t.object)) {
       _event(moderationEventLine('tombstone-placed', {
@@ -631,11 +633,20 @@ class ModerationProcedure {
     final language = entry?.$2.language ?? quorum.first.language;
 
     // Stage 2 and stage 3: the quorum objects, from the counted reports.
-    final hasTempHide = quorum.any((q) => q.type == CsamObjectType.tempHide);
-    final hasProof = quorum.any((q) => q.type == CsamObjectType.quorumProof);
-    final type = !hasTempHide && state.stage == CsamStage.none
+    // Only an object that stands keeps this device from forming its own; one
+    // it built itself always does, so a changed order never forms a second.
+    // [state] has checked every object with an age; the rest is checked here.
+    bool stands(CsamQuorumObject q) =>
+        (entry == null || q.language == entry.$2.language) &&
+        (store.quorumSeen(q.hash) ||
+            store.builtHere(q.hash) ||
+            (!state.notValid.contains(bytesToHex(q.hash)) &&
+                checkCsamQuorumObject(q, reading: csam.reading).valid));
+    bool has(CsamObjectType t) => quorum.any((q) => q.type == t && stands(q));
+    final type = state.stage == CsamStage.none && !has(CsamObjectType.tempHide)
         ? CsamObjectType.tempHide
-        : !hasProof && state.stage == CsamStage.tempHidden
+        : state.stage == CsamStage.tempHidden &&
+                !has(CsamObjectType.quorumProof)
             ? CsamObjectType.quorumProof
             : null;
     if (type != null && entry != null) {
@@ -678,10 +689,10 @@ class ModerationProcedure {
   void _plausibility(String ch, CsamAppeal appeal, List<CsamQuorumObject> quorum,
       (ModerationObject, DirectoryEntry)? entry, _Snapshot s,
       List<ModerationObject> out) {
-    final appealHex = bytesToHex(appeal.hash);
+    final counts = csam.countsFor(appeal, quorum);
     final latest = <String, PlausibilityCase>{};
     for (final (_, c) in s.plausibilityCases) {
-      if (bytesToHex(c.appeal) != appealHex) continue;
+      if (!counts(c)) continue;
       final key = bytesToHex(c.roundZeroHash);
       final prior = latest[key];
       if (prior == null || c.rounds.length > prior.rounds.length) {
@@ -689,6 +700,13 @@ class ModerationProcedure {
       }
     }
     if (latest.isEmpty) {
+      // Decided already: the case left after its retention.
+      final appealHex = bytesToHex(appeal.hash);
+      final held = [for (final (_, c) in s.plausibilityCases) c];
+      if (s.plausibilityVerdicts.any((v) =>
+          bytesToHex(v.$2.appeal) == appealHex && csam.settled(v.$2, held))) {
+        return;
+      }
       _plausibilityCase(ch, appeal, quorum, entry, s, out);
       return;
     }
@@ -744,22 +762,26 @@ class ModerationProcedure {
     if (entry == null) return;
     final appealMinute = _age16(_id16(appeal.hash));
     if (appealMinute == null) return;
-    final setHex = bytesToHex(appeal.reportSet);
-    final target = quorum
-        .where((q) => q.stage == appeal.stage && bytesToHex(q.reportSet) == setHex)
-        .firstOrNull;
-    if (target == null) return;
-    final read = checkCsamQuorumObject(target, reading: csam.reading);
-    if (!read.valid) return;
+    // The appeal is timely only against an object that counts here; what
+    // changed since — a registration, the order of the reports — does not
+    // take the jury from the operator.
+    final reports = appealedReports(appeal, quorum, csam.reading);
+    if (reports == null) return;
+    // A case that does not count for the held appeal it names blocks nobody.
+    final countsBy = {
+      for (final (_, a) in s.appeals)
+        bytesToHex(a.hash): csam.countsFor(a, quorum),
+    };
     final excluded = <String>{
       for (final (_, c) in s.plausibilityCases)
-        if (bytesToHex(c.channelId) == ch)
+        if (bytesToHex(c.channelId) == ch &&
+            (countsBy[bytesToHex(c.appeal)]?.call(c) ?? true))
           for (final id in c.drawnRecordIds) bytesToHex(id),
     };
     final c = assemblePlausibilityCase(
         appeal: appeal,
         appealMinute: appealMinute,
-        targetReports: read.reports,
+        targetReports: reports,
         channelEntry: entry.$1.bytes,
         registrations: _registrationsOf(appeal.language, s),
         excludedHex: excluded,
@@ -778,9 +800,6 @@ class ModerationProcedure {
 extension on ChannelReport {
   String get channelIdHex => bytesToHex(channelId);
 }
-
-/// One action verdict with the verdict object it was read from.
-typedef _Action = ({ActionVerdict av, Verdict verdict});
 
 /// What this device holds, read once per asking event.
 class _Snapshot {
@@ -844,39 +863,19 @@ class _Snapshot {
       if (DirectoryEntry.parse(o.body) case final e?) e.channelIdHex: (o, e),
   };
 
-  /// Every action verdict this device holds with its case: verified against
-  /// the case, with the ages of verdict and case.
-  late final List<_Action> actionVerdicts = () {
-    final out = <_Action>[];
-    for (final (o, v) in verdicts) {
-      final age = p._age16(o.hash);
-      if (age == null) continue;
-      final want = bytesToHex(v.caseId);
-      CaseFile? latest;
-      for (final (_, c) in cases) {
-        if (bytesToHex(c.roundZeroHash) != want) continue;
-        if (latest == null || c.rounds.length > latest.rounds.length) {
-          latest = c;
-        }
-      }
-      if (latest == null) continue;
-      final held = p._held(latest, this);
-      if (held == null || v.highestRound >= latest.rounds.length) continue;
-      if (v.verify(held) != VerdictCheck.valid) continue;
-      out.add((
-        av: ActionVerdict.of(v, latest,
-            ageMinute: age, caseStartMinute: held.ref.caseStartMinute),
-        verdict: v,
-      ));
-    }
-    return out;
-  }();
+  /// Every verdict in effect with what it keeps of its case — the no-repeat
+  /// and the spent reports outlive the case (§16.4).
+  late final List<(Verdict, CheckedFacts)> effective =
+      p.desk.effectiveVerdicts();
+
+  /// The action verdicts in effect, as the service reads them
+  /// ([ModerationDesk.actionVerdicts]).
+  late final List<ActionVerdict> actionVerdicts = p.desk.actionVerdicts();
 
   /// The consequences of every held action verdict (the halving, §16.4
   /// "Limit of enforcement" (2)).
   late final ConsequenceView consequences = ConsequenceView(
-      verdicts: [for (final a in actionVerdicts) a.av],
-      periods: p.consequencePeriods);
+      verdicts: actionVerdicts, periods: p.consequencePeriods);
 
   /// The channel (hex) an object belongs to, `null` for none.
   String? channelOf(ModerationObject o) {

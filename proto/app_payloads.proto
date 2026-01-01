@@ -1129,6 +1129,13 @@ message GroupCallSenderKey {
   // Which ML-KEM key of the recipient `d_kem_ciphertext` was encapsulated
   // to — same form and reason as `CallInvite.caller_kem_key_id` (S442 V-1).
   bytes d_kem_key_id = 10;
+
+  // The sender of this message misses the RECIPIENT's current send_key and
+  // asks for it (17.2: "it asks that sender once, by sending its own key").
+  // The answer is an ordinary announcement WITHOUT this field, so an answer
+  // is never answered. A 4.2.8 to 4.2.10 device skips the unknown field and
+  // reads the message as the ordinary announcement it also is.
+  bool reply_requested = 11;
 }
 // ── In-Call Collaboration (§10.5) ───────────────────────────────────
 
@@ -1542,6 +1549,13 @@ message TwinSyncEnvelope {
   // its own post box under whatever address it knows it (§8.2). Added after
   // 4.2.9: an older device skips it and does not send it.
   bytes node = 9;
+  // DELIVERY_MIRROR of a contact's routine key rotation only (§14.2, §4.4.3):
+  // the key signature the contact's envelope bore, so that the receiving
+  // device checks it itself against the signing keys it holds:
+  // state 8 | SHA-256(key fields) 32 | Ed25519 64 | length 2 | ML-DSA-65
+  // (`mycelium/lib/envelope_key_signature.dart`, `keyProofOf`). Added after
+  // 4.2.10: an older device skips it and discards the mirrored type.
+  bytes key_proof = 10;
 }
 message DeviceRecord {
   bytes device_id = 1;             // UUID (16 bytes), generated once on first launch
@@ -1704,6 +1718,10 @@ enum PollAction {
   POLL_ACTION_REMOVE_OPTIONS = 3;
   POLL_ACTION_EXTEND_DEADLINE = 4;
   POLL_ACTION_DELETE = 5;
+  // §18.4.2 option B (S457 V-2 b): a member left while an anonymous poll on
+  // the vote box runs — a new box secret and holders (PollUpdateMsg 8–10);
+  // every remaining member leaves its vote again into the new box.
+  POLL_ACTION_VOTE_BOX = 6;
 }
 enum DateAvailability {
   DATE_AVAIL_YES = 0;
@@ -1741,6 +1759,11 @@ message PollCreateMsg {
   bytes created_by = 8;            // Creator's node ID
   string created_by_name = 9;
   int64 created_at = 10;           // Unix ms
+  // §18.4.2 option B (S457): the vote box of an anonymous group poll — the
+  // box secret s_v (32 B) and up to five holders (card address codec: type
+  // + address + port). Empty: option A (pairwise legs).
+  bytes vote_box_seed = 11;
+  repeated bytes vote_box_holders = 12;
 }
 message DateResponseMsg {
   int32 option_id = 1;
@@ -1764,6 +1787,11 @@ message PollUpdateMsg {
   repeated int32 removed_options = 5;          // POLL_ACTION_REMOVE_OPTIONS
   int64 new_deadline = 6;          // POLL_ACTION_EXTEND_DEADLINE
   int64 updated_at = 7;
+  // POLL_ACTION_VOTE_BOX (§18.4.2, S457 V-2 b): the new box secret, its
+  // holders and the box generation.
+  bytes vote_box_seed = 8;
+  repeated bytes vote_box_holders = 9;
+  uint32 vote_box_generation = 10;
 }
 message OptionCountMsg {
   int32 option_id = 1;
@@ -1791,6 +1819,9 @@ message PollVoteAnonymousMsg {
   bytes ring_signature = 4;        // Concatenated (c_i || r_i) pairs, 64B each
   repeated bytes ring_members = 5; // The N public keys used (Ed25519, 32B each)
   int64 voted_at = 6;
+  // §18.4.4 rule 1: monotonically increasing per key image; the highest wins.
+  // 0: a sender of 4.2.10 or older (the two-stage revoke applies).
+  uint64 vote_seq = 7;
 }
 // Anonymous vote-revocation: owner proves ownership of a key image by
 // re-signing a fixed "revoke" marker with the same ring.
@@ -1800,6 +1831,8 @@ message PollVoteRevokeMsg {
   bytes ring_signature = 3;
   repeated bytes ring_members = 4;
   int64 revoked_at = 5;
+  // §18.4.4 rule 3: the withdrawal carries a vote_seq too.
+  uint64 vote_seq = 6;
 }
 // S438 (inventory W3 C6): the V3 anonymous-vote re-broadcaster
 // (`PollAnonSubmitEntry`/`Msg`/`AckMsg`: bundle to a random DHT peer via

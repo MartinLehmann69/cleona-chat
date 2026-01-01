@@ -121,7 +121,10 @@ class DurableAsk {
       SendEnd.delivered =>
         'no answer after $kSendingsAtMost sendings',
       SendEnd.unconfirmed => 'no answer, no end mark',
-      SendEnd.unreachable || SendEnd.refused => 'transmission ${end.name}',
+      SendEnd.unreachable ||
+      SendEnd.refused ||
+      SendEnd.withdrawn =>
+        'transmission ${end.name}',
     };
     return end;
   }

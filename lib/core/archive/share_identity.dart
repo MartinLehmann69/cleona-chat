@@ -65,13 +65,21 @@ class ShareIdentityProbe {
   /// For the log and the user — never a secret.
   final String detail;
 
-  const ShareIdentityProbe.presented(String this.presented, {this.detail = ''})
+  /// A pin in an earlier notation of the SAME identity (SFTP: the notation
+  /// written until S457, `sshFingerprintDoubleEncoded`): it counts as [presented]
+  /// and is replaced by it. `null` for every other transport.
+  final String? supersedes;
+
+  const ShareIdentityProbe.presented(String this.presented,
+      {this.detail = '', this.supersedes})
       : refused = false;
   const ShareIdentityProbe.refused(this.detail)
       : presented = null,
+        supersedes = null,
         refused = true;
   const ShareIdentityProbe.unavailable(this.detail)
       : presented = null,
+        supersedes = null,
         refused = false;
 }
 
@@ -84,7 +92,7 @@ ShareIdentityState decideShareIdentity({
   final presented = probe.presented;
   if (presented == null) return ShareIdentityState.unavailable;
   if (pinned == null) return ShareIdentityState.newlyPinned;
-  return presented == pinned
+  return presented == pinned || pinned == probe.supersedes
       ? ShareIdentityState.confirmed
       : ShareIdentityState.mismatch;
 }

@@ -1,9 +1,11 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:mycelium/acknowledgement_mark.dart' show acknowledgementMark;
 import 'package:mycelium/first_contact.dart' show Report;
 import 'package:mycelium/card.dart';
 import 'package:mycelium/envelope.dart';
+import 'package:mycelium/envelope_prekey.dart' show EnvelopeForm;
 import 'package:mycelium/envelope_key_signature.dart' show envelopeShipped;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/message_plaintext.dart';
@@ -77,6 +79,7 @@ class Outbound {
   DeliveryState state;
   DateTime? acknowledgedAt;
   CardAddress? acknowledgedFrom; // where its receipt arrived; null: a post box (O-2)
+  bool? acknowledgedWithheld; // the display mark of that receipt (§21.5.5); null: it carried none
   /// The envelope carried the sender's rotation chain (§4.5.4) — its
   /// receipt then tells the book the chain arrived (`anchor_book.dart`).
   bool carriedChain = false;
@@ -115,15 +118,12 @@ class Inbound {
   final Uint8List content;
   final Address from;
 
-  /// The RECEIVING identity — the one whose key opened the seal.
-  /// A node carries several; without this field the
-  /// caller did not know which mailbox the inbound belongs to (S385, W1.c).
+  /// The RECEIVING identity — the one whose key opened the seal. A node carries
+  /// several: it says which mailbox the inbound belongs to (S385, W1.c).
   final Address to;
   final DateTime at;
-
-  /// `null` for a message. Set for a PAIR NOTICE
-  /// (`kinds.isPairNotice`): then it is the kind, [content] its
-  /// payload — no display, no history entry (`mailbox_pair.dart`).
+  /// `null` for a message. For a PAIR NOTICE (`kinds.isPairNotice`) the kind,
+  /// [content] its payload — no display, no history entry (`mailbox_pair.dart`).
   final int? kind;
   final CardAddress? origin; // came DIRECTLY from there; null: forwarded or collected (§6.3)
 
@@ -131,16 +131,21 @@ class Inbound {
   /// key signature that held) does a signature cover [from]'s keys (§4.4.3, D-161).
   final bool tagged, keySigned;
 
+  /// Only with [keySigned]: that signature in a form another own device can
+  /// check itself (`keyProofOf`, §14.2).
+  final Uint8List? keyProof;
+
+  /// The display mark its acknowledgement carries (§21.5.5; `true`: withheld,
+  /// `null`: none) — [Messages.display] says it before [Messages.onInbound].
+  bool? ackWithheld;
+
   Inbound({
     required this.identifier,
     required this.content,
     required this.from,
     required this.to,
     required this.at,
-    this.kind,
-    this.origin,
-    this.tagged = false,
-    this.keySigned = false,
+    this.kind, this.origin, this.tagged = false, this.keySigned = false, this.keyProof,
   });
 }
 
@@ -168,7 +173,9 @@ class Messages {
   /// A receipt for no open outbound — after a restart the one the history still holds (§9.2,
   /// OP-30). [from] is the proven sender; the application decides, without it the receipt is
   /// discarded. `true`: it took this receipt as the FIRST for its message — only then is its list heard.
-  bool Function(Uint8List identifier, Address from)? onReceiptUnknown;
+  /// [withheld]: its display mark.
+  bool Function(Uint8List identifier, Address from, bool? withheld)? onReceiptUnknown;
+  DisplayMark? display; // what an acknowledgement says of the display (§21.5.5, `message_receipt.dart`)
 
   /// `true`: this identity already took a message under [identifier] — this
   /// copy is a duplicate and its list is not heard (§9.2, owner 14.11.2026).
@@ -312,39 +319,52 @@ class Messages {
       origin: origin,
       tagged: o.tagged,
       keySigned: o.keySigned,
+      keyProof: o.keyProof,
     );
     final later = receiptLater?.call(inbound) ?? false;
     if (later) onHeld?.call(identifier, origin);
+    inbound.ackWithheld = display?.says(inbound);
     try {
       onInbound(inbound);
     } catch (_) {
       messagePrekeysOf(me)?.dropped(env); // not handed over: the key stays (§4.6 item 3)
       rethrow;
     }
-    messagePrekeysOf(me)?.stored(env, identifier); // §4.6 item 3: before the receipt
+    final withheld = later ? null : inbound.ackWithheld; // held back: said when it goes
+    messagePrekeysOf(me)?.stored(env, identifier, withheld); // §4.6 item 3: before the receipt
     // Twin sync from an own device carries no acknowledgement (§9.2, D-37).
     if (!later &&
         !sender.sameIdentity(me.address) &&
         (receiptDue?.call(identifier, sender) ?? true)) {
-      receiptSend(identifier, sender, origin);
+      receiptSend(identifier, sender, origin, null, withheld);
     }
   }
 
-  /// The receipt (0x11) for [identifier] to [sender]; see [receiptLater].
-  void receiptSend(Uint8List identifier, Address sender, [CardAddress? origin]) {
+  /// The receipt (0x11) for [identifier] to [sender]; see [receiptLater]. [form]: `null` the ordinary one (§4.6);
+  /// the answer to a `0x23` passes stage 3 (§4.6, §8.1, D-203: `where_are_you_answer.dart`).
+  /// [withheld]: the display mark (§21.5.5) — never to a peer that has not shown it reads one (§9.2).
+  void receiptSend(Uint8List identifier, Address sender,
+      [CardAddress? origin, EnvelopeForm? form, bool? withheld]) {
+    if (!(display?.readBy(sender) ?? false)) withheld = null;
     // The receipt is sealed: otherwise a third party could forge it
     // and fake a tick to the sender that does not exist.
     final pk = messagePrekeysOf(me), batch = pk?.batchTo(sender, null); // §4.6, §9.2
     final receipt = Envelope.seal(
-      plaintext: _head(identifier, const [], sender, batch),
+      plaintext: _head(identifier, const [], sender, batch, withheld),
       recipient: sender,
-      sender: me, pairTag: true, keyFields: batch,
+      sender: me, pairTag: true, keyFields: batch, form: form,
     );
     pk?.sealed(null);
     // Via the LADDER to the sender's IDENTITY, not to `origin` — for collected
     // post `origin` is the holder, who cannot unseal it. A held-back one
     // takes the way its message came ([heldBack], §9.2).
-    final p = withKind(kKindReceipt, receipt);
+    // §20.2: a message may go before it, and one per message waits. One of a
+    // [form] of its own is read elsewhere, one with another display mark says
+    // something else: none of them speaks for another.
+    final p = receiptNoted(acknowledgementMark(withKind(kKindReceipt, receipt),
+        answers: form != null
+            ? null
+            : '${[me.address.identifier, sender.identifier, identifier].map(identifierKey).join('|')}|$withheld'), display, identifier, sender, withheld);
     final held = heldBack;
     if (held == null) return back(p, sender, origin);
     held(identifier, (o) => back(p, sender, o ?? origin));
@@ -356,10 +376,10 @@ class Messages {
   void openEnd(Uint8List identifier) => _open.remove(identifierKey(identifier));
 
   /// identifier ‖ own fixed neighbours [‖ [batch]] ‖ [rest] — see the file header.
-  Uint8List _head(Uint8List identifier, List<int> rest, Address to, [Uint8List? batch]) {
+  Uint8List _head(Uint8List identifier, List<int> rest, Address to, [Uint8List? batch, bool? withheld]) {
     final n = ownNeighbours(to);
-    return messagePlaintext(identifier, n.list, rest,
-        keys: n.keys, stamp: n.stamp, batch: batch, part: ownPart?.call(to, identifier));
+    return messagePlaintext(identifier, n.list, rest, keys: n.keys, stamp: n.stamp,
+        batch: batch, part: ownPart?.call(to, identifier), withheld: withheld);
   }
 
   /// The list read by [messagePlaintextRead] goes to [onNeighbours] (only

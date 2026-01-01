@@ -267,6 +267,57 @@ extension CleonaServiceCoSign on CleonaService {
     return ed == null ? null : HdWallet.computeDeviceNodeId(hexToBytes(ed));
   }
 
+  /// Runs [body] as the only key change of the identities [of] names. THE
+  /// PROPERTY THIS RESTS ON: between the last check and the claim there is no
+  /// await. Every way out of [body], a throw included, releases the claim.
+  ///
+  /// [waits] `true` — a lock-out (§14.4, §13.6): a key change in progress is
+  /// awaited and [body] runs after it. A lock-out is never refused because
+  /// another key change has not ended. `false` — the user's plain key
+  /// rotation: returns `false` without running [body].
+  Future<bool> _keyChangeOnly(List<CleonaService> Function() of, String what,
+      Future<bool> Function() body,
+      {required bool waits}) async {
+    var claimed = of();
+    for (;;) {
+      final busy = claimed.where((s) => s._keyChangesRunning > 0).firstOrNull;
+      if (busy == null) break;
+      if (!waits) {
+        _log.warn('§14.4 $what: a key change is already in progress on this '
+            'device — nothing started');
+        return false;
+      }
+      _log.info('§14.4 $what: a key change is in progress on this device — '
+          'it starts when that one has ended');
+      await (busy._keyChangesIdle ??= Completer<void>()).future;
+      claimed = of();
+    }
+    if (_enrolEnded) {
+      _log.warn('§14.4 $what: this identity was removed from this device '
+          'meanwhile — nothing started');
+      return false;
+    }
+    for (final s in claimed) {
+      s._keyChangesRunning++;
+    }
+    try {
+      return await body();
+    } finally {
+      for (final s in claimed) {
+        s._keyChangeRelease();
+      }
+    }
+  }
+
+  /// One key change of this identity has ended; the last one lets a waiting
+  /// lock-out in.
+  void _keyChangeRelease() {
+    if (--_keyChangesRunning > 0) return;
+    final idle = _keyChangesIdle;
+    _keyChangesIdle = null;
+    idle?.complete();
+  }
+
   /// Starts a co-signing round (§14.4, §14.8): an Emergency Key Rotation
   /// ([lockOutDeviceId] `null`) or a lock-out of [lockOutDeviceId] (the
   /// DeviceID in this identity's set). Returns `true` when the keys changed
@@ -279,6 +330,12 @@ extension CleonaServiceCoSign on CleonaService {
       KeyPackageReason reason = KeyPackageReason.emergency,
       bool askPreviousDayValues = true,
       Uint8List? roundId}) async {
+    // The new keys FIRST — nothing else waits before the round is stored.
+    // From here to [_coSignPut] there is no await: the open round is checked,
+    // the remaining devices are read and the round is stored in one turn
+    // (S472-NEU-14).
+    final keys = await _emergencyKeysNew();
+    if (keys == null) return false;
     final open = coSignRound;
     if (open != null) {
       _log.warn('§14.5 co-signing: a round (${open.roundId.substring(0, 8)}, '
@@ -297,8 +354,6 @@ extension CleonaServiceCoSign on CleonaService {
     }
     final required = coSignRequired(
         lockOut: lockOutDeviceId != null, remaining: remaining.length);
-    final keys = await _emergencyKeysNew();
-    if (keys == null) return false;
     final rotHash = _emergencyRotationHash(keys);
 
     final nodeIds = <Uint8List>[];
@@ -557,8 +612,18 @@ extension CleonaServiceCoSign on CleonaService {
   }
 
   /// The quorum is reached: the lock-out takes effect and the keys change
-  /// with every countersignature collected (§14.4, §14.5).
+  /// with every countersignature collected (§14.4, §14.5). Counted as a key
+  /// change in progress and never refused — the quorum stands.
   Future<bool> _coSignFinish(CoSignRound round) async {
+    _keyChangesRunning++;
+    try {
+      return await _coSignFinishRun(round);
+    } finally {
+      _keyChangeRelease();
+    }
+  }
+
+  Future<bool> _coSignFinishRun(CoSignRound round) async {
     _coSignPut(null);
     final reason = KeyPackageReason.values
             .where((r) => r.name == round.reason)
@@ -568,11 +633,13 @@ extension CleonaServiceCoSign on CleonaService {
         '${round.roundId.substring(0, 8)} (${round.approvals.length} of '
         '${round.required}) — ${round.lockOut ? "the lock-out takes effect" : "the keys change"}');
     if (!round.lockOut) {
+      // §14.4 freezes the device set for a lock-out only (D-109). A key
+      // rotation gives every device of the set as it stands now its key
+      // package — also one added while the round waited (S472-NEU-25).
       return _emergencyApply(round.keys,
           askPreviousDayValues: round.askPreviousDayValues,
           reason: reason,
-          tokens: round.tokens('t'),
-          packagesOnlyTo: round.remaining);
+          tokens: round.tokens('t'));
     }
     final out = round.lockOutDeviceId!;
     final device = _devices[out];
@@ -581,17 +648,22 @@ extension CleonaServiceCoSign on CleonaService {
     // bundles, beginning with the one the rotation below lays at once — a
     // device off longer than Type 11 lives learns it there (§13.3.4).
     _recoveryLockedOutEnter(out);
+    final seq = round.changeSeq, approvals = round.tokens('c');
+    // The device set goes with the announcement of the keys: the round is
+    // gone from the store, so only the note of the key change keeps its
+    // number and countersignatures over an end of the process (S477 L-2).
     final ok = await _emergencyApply(round.keys,
         askPreviousDayValues: round.askPreviousDayValues,
         reason: KeyPackageReason.lockout,
         tokens: round.tokens('t'),
         remainingNodeIds: [for (final h in round.remainingNodeIds) hexToBytes(h)],
         packagesOnlyTo: round.remaining,
-        announceSet: false);
-    _announceDeviceSetToContacts(
-        occasion: 'device lock-out',
-        seq: round.changeSeq,
-        approvals: round.tokens('c'));
+        setChange: (seq: seq, approvals: approvals));
+    if (!ok) {
+      // No key change, but the device is out of the set all the same.
+      _announceDeviceSetToContacts(
+          occasion: 'device lock-out', seq: seq, approvals: approvals);
+    }
     return ok;
   }
 

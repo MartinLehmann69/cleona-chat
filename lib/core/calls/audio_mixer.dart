@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/calls/jitter_buffer.dart';
 import 'package:cleona/core/calls/peer_hearing.dart';
+import 'package:cleona/core/calls/sender_keyring.dart';
 import 'package:cleona/core/calls/voice_codec.dart';
 import 'package:cleona/core/calls/voice_session.dart';
 import 'package:cleona/core/log/clogger.dart';
@@ -17,7 +18,8 @@ import 'package:cleona/core/log/clogger.dart';
 class AudioMixer {
   Uint8List _ownSendKey;
   int _ownSendKeyVersion;
-  final Map<String, Uint8List> _peerSendKeys = {};
+  late final SenderKeyring _keyring = SenderKeyring(log: _log.debug)
+    ..onKeyMissing = (senderHex) => onSenderKeyMissing?.call(senderHex);
   final CLogger _log;
   final SodiumFFI _sodium = SodiumFFI();
 
@@ -39,6 +41,11 @@ class AudioMixer {
 
   Map<String, double> get peerAudioLevels => Map.unmodifiable(_peerAudioLevels);
 
+  double _ownAudioLevel = 0.0;
+
+  /// The level of the last captured frame, 0 while muted or not running.
+  double get ownAudioLevel => _running ? _ownAudioLevel : 0.0;
+
   /// Per sender: frames heard, frames heard twice, tone (`peer_hearing.dart`).
   Map<String, PeerHearing> get peerHearing => Map.unmodifiable(_peerHearing);
 
@@ -49,14 +56,18 @@ class AudioMixer {
   void Function(Uint8List encryptedFrame)? onAudioFrame;
   void Function(bool speaker)? onSpeakerToggle;
 
+  /// Frames of this sender arrive, but no held key opens them (§17.2,
+  /// [SenderKeyring.onKeyMissing]).
+  void Function(String senderHex)? onSenderKeyMissing;
+
   AudioMixer({
     required this._ownSendKey,
     required String profileDir,
     this._ownSendKeyVersion = 1,
   }) : _log = CLogger.get('group-audio', profileDir: profileDir);
 
-  void setPeerSendKey(String senderUserHex, Uint8List key) {
-    _peerSendKeys[senderUserHex] = key;
+  void setPeerSendKey(String senderUserHex, Uint8List key, {int version = 1}) {
+    _keyring.setKey(senderUserHex, key, version);
   }
 
   Future<bool> start() async {
@@ -102,7 +113,19 @@ class AudioMixer {
 
     final status = vs.readCaptureFrameInto(_captureBuf!, timeoutMs: 0);
     if (status != VoiceCaptureStatus.frame) return;
-    if (_muted) return;
+    if (_muted) {
+      _ownAudioLevel = 0.0;
+      return;
+    }
+    // The own speech level, measured as the peers' are (peak of the frame):
+    // a leaf of the control star reports it to the root (§17.1.1).
+    var peak = 0;
+    final buf = _captureBuf!;
+    for (var i = 0; i < buf.length; i++) {
+      final abs = buf[i].abs();
+      if (abs > peak) peak = abs;
+    }
+    _ownAudioLevel = (peak / 32768.0).clamp(0.0, 1.0);
 
     try {
       final pcmBytes = _captureBuf!.buffer.asUint8List(
@@ -128,7 +151,7 @@ class AudioMixer {
   void addFrame(String senderNodeIdHex, Uint8List encryptedAudio) {
     if (!_running) return;
 
-    final opusData = _decryptFrame(encryptedAudio, senderNodeIdHex);
+    final opusData = _keyring.open(senderNodeIdHex, encryptedAudio);
     if (opusData == null) return;
 
     final seqNum =
@@ -142,25 +165,6 @@ class AudioMixer {
     );
 
     buffer.push(AudioFrame(seqNum: seqNum, data: opusData));
-  }
-
-  Uint8List? _decryptFrame(Uint8List packet, String senderUserHex) {
-    if (packet.length < 16 + cryptoAeadAes256GcmABytes) return null;
-
-    final key = _peerSendKeys[senderUserHex];
-    if (key == null) {
-      _log.debug(
-          'Audio drop: no send_key yet for ${senderUserHex.substring(0, 8)}');
-      return null;
-    }
-    try {
-      final nonce = Uint8List.sublistView(packet, 4, 16);
-      final ciphertext = Uint8List.sublistView(packet, 16);
-      return _sodium.aesGcmDecrypt(ciphertext, key, nonce);
-    } catch (e) {
-      _log.debug('Audio decrypt failed: $e');
-      return null;
-    }
   }
 
   VoiceCodec _getOrCreateDecoder(String peerHex) {
@@ -260,6 +264,7 @@ class AudioMixer {
     _peerBuffers.remove(nodeIdHex);
     _peerAudioLevels.remove(nodeIdHex);
     _peerHearing.remove(nodeIdHex);
+    _keyring.forgetCounts(nodeIdHex);
     _peerDecoders.remove(nodeIdHex)?.dispose();
   }
 

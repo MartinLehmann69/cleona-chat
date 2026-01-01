@@ -134,6 +134,16 @@ class DirectoryService {
   /// (no false-content verdict held) is stage 0.
   final int? Function(String channelIdHex) badgeOf;
 
+  /// Whether the CSAM procedure hides the channel from search (§16.6 stages
+  /// 2 and 3). Read by [search] alone: a hidden channel keeps its entry and
+  /// its name. Default: none.
+  final bool Function(String channelIdHex) hidden;
+
+  /// Whether a verdict reclassifies the channel as NSFW (§16.4 "Not safe for
+  /// minors", `ConsequenceView.nsfw`), whatever rating its entry carries.
+  /// Read by [search] alone. Default: none.
+  final bool Function(String channelIdHex) nsfw;
+
   final Map<String, DirectoryRecord> _byChannel = {};
 
   DirectoryService({
@@ -141,9 +151,13 @@ class DirectoryService {
     DirectoryAgeUnit? unit,
     bool Function(String channelIdHex)? tombstoned,
     int? Function(String channelIdHex)? badgeOf,
+    bool Function(String channelIdHex)? hidden,
+    bool Function(String channelIdHex)? nsfw,
   })  : unit = unit ?? DirectoryAgeUnit.active,
         tombstoned = tombstoned ?? _never,
-        badgeOf = badgeOf ?? _noBadge;
+        badgeOf = badgeOf ?? _noBadge,
+        hidden = hidden ?? _never,
+        nsfw = nsfw ?? _never;
 
   static bool _never(String _) => false;
   static int? _noBadge(String _) => null;
@@ -337,8 +351,9 @@ class DirectoryService {
   /// Search over the entries this device holds (§16.3): [query] matches name
   /// or description case-insensitively, [language] the channel language;
   /// NSFW entries only for an identity with the over-18 self-declaration
-  /// ([adultDeclared], §16.3, §16.8); tombstoned channels and channels whose
-  /// name another channel holds are not listed. Order: badge stage ascending
+  /// ([adultDeclared], §16.3, §16.8); tombstoned channels, channels [hidden]
+  /// by the CSAM procedure (§16.6) and channels whose name another channel
+  /// holds are not listed. Order: badge stage ascending
   /// (stages 1–2 sort down, stage 3 to the end — never hidden, §16.4), then
   /// "last updated" newest first (no age yet at the end), then the name
   /// normalized, then the `channelId` — a total order.
@@ -352,8 +367,8 @@ class DirectoryService {
     final hits = <String>[];
     for (final e in _byChannel.entries) {
       final entry = e.value.entry;
-      if (tombstoned(e.key)) continue;
-      if (entry.nsfw && !adultDeclared) continue;
+      if (tombstoned(e.key) || hidden(e.key)) continue;
+      if ((entry.nsfw || nsfw(e.key)) && !adultDeclared) continue;
       if (lang != null && entry.language != lang) continue;
       if (q != null &&
           !entry.normalizedName.contains(q) &&

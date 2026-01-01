@@ -155,6 +155,31 @@ String? _openBar(Neighbour o, CardAddress? reach, bool Function(Neighbour n) nam
                     ? 'named'
                     : null;
 
+/// The addresses of the neighbours that can be a hop (§8.1 "No node may be
+/// both hops"), in order: the own fixed ones, then the open ones; never a
+/// node [named] by the recipient, never the [recipient]. Step 3 and the post
+/// box (§8.2, `node_box_way.dart`) choose from the same lists.
+({List<CardAddress> viaFixed, List<CardAddress> viaOpen}) possibleHops({
+  required List<Neighbour> fixed,
+  required List<Neighbour> open,
+  required CardAddress? Function(Neighbour n) reach,
+  required bool Function(Neighbour n) named,
+  required bool Function(Neighbour n) recipient,
+  required bool Function(Neighbour n) contact,
+}) =>
+    (
+      viaFixed: [
+        for (final f in fixed)
+          if (!named(f) && !recipient(f))
+            if (reach(f) case final a?) a,
+      ],
+      viaOpen: [
+        for (final o in open)
+          if (!recipient(o) && _openBar(o, reach(o), named, contact) == null)
+            reach(o)!,
+      ],
+    );
+
 /// At most this many candidates are listed in the step-3 report.
 const int _kNoteMax = 8;
 
@@ -315,15 +340,13 @@ StepThreePlan? stepThreePlan({
     }
     resort ??= reach(f);
   }
-  final viaFixed = [
-    for (final f in fixed)
-      if (clear(f) && !isRecipient(f) && reach(f) != null) reach(f)!,
-  ];
-  final viaOpen = [
-    for (final o in open)
-      if (!isRecipient(o) && _openBar(o, reach(o), isNamed, contact) == null)
-        reach(o)!,
-  ];
+  final (:viaFixed, :viaOpen) = possibleHops(
+      fixed: fixed,
+      open: open,
+      reach: reach,
+      named: isNamed,
+      recipient: isRecipient,
+      contact: contact);
   final hops = [...viaFixed, ...viaOpen];
   if (hops.isNotEmpty) {
     final note = viaFixed.isNotEmpty || live == null

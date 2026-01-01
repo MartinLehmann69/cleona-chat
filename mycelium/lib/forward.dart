@@ -118,6 +118,8 @@ class Forwarder {
   int detours = 0;
   int unknown = 0;
   int refused = 0; // 0x21 because the row to the next hop is full (§20.2)
+  /// `0x22` handed on to at least one next hop — with [passed], §25.6 "Forwarded".
+  int detoursHanded = 0;
   int searchFurther = 0;
   int searchThrottled = 0;
 
@@ -283,6 +285,7 @@ class Forwarder {
       handed++;
       send(p, on.target.address, on.target.port);
     }
+    if (handed > 0) detoursHanded++;
     if (handed == 0 && !here && noRoom > 0) _refuse('0x22', code, from, fromPort);
   }
 

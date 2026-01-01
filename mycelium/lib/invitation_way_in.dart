@@ -63,6 +63,12 @@ import 'package:mycelium/bundle.dart' show lineBundleBuild;
 import 'package:mycelium/card.dart';
 import 'package:mycelium/card_text.dart';
 import 'package:mycelium/card_text_key.dart' show cardShowingPrekeys;
+import 'package:mycelium/card_stable.dart' show cardShowingStable;
+import 'package:mycelium/card_door.dart' show cardShowingDoors;
+import 'package:mycelium/card_webrtc_door.dart' show cardShowingWebrtcDoors;
+import 'package:mycelium/host_door.dart' show HostDoor;
+import 'package:mycelium/host_door_webrtc.dart' show HostWebrtcDoor;
+import 'package:mycelium/host_stable.dart' show stableForLine;
 import 'package:mycelium/host_media.dart' show bulkFamilyOpen;
 import 'package:mycelium/invitation.dart' as inv;
 import 'package:mycelium/mailbox.dart';
@@ -176,8 +182,18 @@ extension MailboxWayIn on Mailbox {
     final me = identity.postBox;
     final pkInv = e.box!.pk; // random per invitation (E-A4)
     final bundle = lineBundleBuild(me.address, e.kem!.mlKemPk);
-    // §15.6 (U-0 P7): `.p` only while this identity shows the capability.
-    return asInvitationLine(cardShowingPrekeys(card, prekeysOwn), pkInv, bundle,
+    // §15.6 (U-0 P7): `.p` only while this identity shows the capability;
+    // S457 stage 1: `.a`, the stable neighbours of this host NOW; S457 A: `.d`,
+    // its own door and the doors it learned (`host_door.dart`); S461: `.w`,
+    // the WebRTC doors the same way (`host_door_webrtc.dart`).
+    return asInvitationLine(
+        cardShowingWebrtcDoors(
+            cardShowingDoors(
+                cardShowingStable(
+                    cardShowingPrekeys(card, prekeysOwn), stableForLine(host)),
+                HostDoor.of(host)?.forLine() ?? const []),
+            HostWebrtcDoor.of(host)?.forLine() ?? const []),
+        pkInv, bundle,
         me.signEd25519(lineSignedData(card, pkInv, bundle)),
         chain: me.address.chain.toWire());
   }

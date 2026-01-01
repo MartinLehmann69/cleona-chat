@@ -1,8 +1,9 @@
 /// The collection of a member from its keepers (V4.2 §16.2.5 step 4).
 ///
 /// At start, on a network change and when the user opens the group or
-/// channel — never on a clock (§5.4) — the application asks the first keeper
-/// of its newest list that answers (`0x62`): the channel values of the days
+/// channel — never on a clock (§5.4) — the application takes from its own
+/// keeper store first and then asks the keepers of its newest list in the
+/// order of `channel_collect_order.dart` (`0x62`): the channel values of the days
 /// it still lacks, its state root over the hashes of the entries it holds or
 /// has refused under those values (the formula of §16.0), and per value the
 /// collect public key with a signature. Roots that agree: one packet back,
@@ -20,8 +21,8 @@
 /// not relay" — and the next fixed neighbour is tried. When none relays the
 /// device does NOT collect and never asks a keeper directly: the end says so
 /// ([CollectEnd] `noRelay`), and the next occasion of step 4 tries again —
-/// never a clock. A keeper that is this node itself ([local]) is asked here:
-/// nothing leaves the node.
+/// never a clock. A keeper that is this node itself ([local]) is not asked:
+/// its store is read here ([ownStore]), nothing leaves the node.
 ///
 /// Silence is the transport's (§11.3a): a question to a neighbour that has
 /// relayed before goes through [Silence.ask]; a fetch that brings nothing
@@ -36,6 +37,7 @@ import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/channel_chain.dart';
+import 'package:mycelium/channel_collect_order.dart';
 import 'package:mycelium/channel_keeper.dart' show ChannelSend;
 import 'package:mycelium/channel_relay_wire.dart';
 import 'package:mycelium/channel_wire.dart' as w;
@@ -80,10 +82,6 @@ class _Pass {
   bool keeperSilent = false; // a 0x27 without an answer arrived
 }
 
-/// One keeper at one way: answered ([end]), the keeper did not answer
-/// (neither), or the fixed neighbour did not relay ([relaySilent]).
-typedef _Outcome = ({CollectEnd? end, bool relaySilent});
-
 class ChannelCollector {
   final ChannelSend send;
   final Silence silence;
@@ -95,6 +93,9 @@ class ChannelCollector {
 
   /// Whether [keeper] is this node itself.
   final bool Function(CardAddress keeper) local;
+
+  /// This node's own keeper store, read where it is on the list.
+  final OwnKeeperStore ownStore;
 
   final void Function(String)? report;
   final Random _random = Random.secure();
@@ -109,7 +110,9 @@ class ChannelCollector {
       required this.relays,
       required this.registered,
       required this.local,
-      this.report});
+      OwnKeeperStore? ownStore,
+      this.report})
+      : ownStore = ownStore ?? ((_) => const []);
 
   /// Whether [relay] has answered a `0x26` of this device — for probes.
   bool relayed(CardAddress relay) => _relaying.contains('$relay');
@@ -191,8 +194,10 @@ class ChannelCollector {
     }
   }
 
-  /// Asks [keepers] in order until one answers, through this device's fixed
-  /// neighbours; [onEntry] gets every entry handed out, as it arrives.
+  /// One collection (§16.2.5 step 4, `channel_collect_order.dart`): the own
+  /// keeper store first where this node is on [keepers], then the other
+  /// keepers in order through this device's fixed neighbours; [onEntry] gets
+  /// every entry taken, as it arrives.
   Future<CollectEnd> collect(CollectAsk ask, List<CardAddress> keepers,
       void Function(Uint8List value, Uint8List entry) onEntry) async {
     // Those that relayed before first, otherwise in their order.
@@ -205,31 +210,26 @@ class ChannelCollector {
     report?.call('channel collection: generation key '
         '${hexOf(ask.generationPk).substring(0, 8)}, ${keepers.length} keeper(s), '
         'fixed neighbours in order [${order.map((r) => _relaying.contains('$r') ? '$r*' : '$r').join(', ')}]');
-    var i = 0;
-    for (final k in keepers) {
-      if (local(k)) {
-        final o = await _at(k, null, ask, onEntry);
-        if (o.end != null) return o.end!;
-        continue;
-      }
-      while (true) {
-        if (i >= order.length) {
-          report?.call('channel collection: none of the ${order.length} fixed '
-              'neighbour(s) relays — not collected, never asked directly; '
-              'again at the next occasion (§8.1, §16.2.5 step 4)');
-          return (same: false, keeper: null, got: 0, noRelay: true);
-        }
-        final o = await registered(order[i]) // a 0x26 only where the codes stand
-            ? await _at(k, order[i], ask, onEntry) : (end: null, relaySilent: true);
-        if (o.end != null) return o.end!;
-        if (!o.relaySilent) break; // the keeper did not answer: the next one
-        i++;
-      }
+    final own = keepers.where(local).firstOrNull;
+    final taken = own == null ? null : collectOwnStore(ask, ownStore, onEntry);
+    if (taken != null) {
+      report?.call('channel collection: own keeper store — ${taken.got} '
+          'entr(ies) taken, nothing sent (§16.2.5 step 4)');
     }
-    return (same: false, keeper: null, got: 0, noRelay: false);
+    final others = [for (final k in keepers) if (!local(k)) k];
+    if (own != null && others.isEmpty) {
+      return (same: taken!.same, keeper: own, got: taken.got, noRelay: false);
+    }
+    return collectAskKeepers(
+        keepers: others,
+        relays: order,
+        registered: registered,
+        at: (k, relay) => _at(k, relay, taken?.ask ?? ask, onEntry),
+        ownGot: taken?.got ?? 0,
+        report: report);
   }
 
-  Future<_Outcome> _at(CardAddress k, CardAddress? relay, CollectAsk ask,
+  Future<KeeperOutcome> _at(CardAddress k, CardAddress? relay, CollectAsk ask,
       void Function(Uint8List value, Uint8List entry) onEntry) async {
     final request = Uint8List.fromList(List<int>.generate(
         w.kChannelRequestLength, (_) => _random.nextInt(256)));

@@ -287,6 +287,7 @@ class Registrant {
     if (fingerprint == _sent) return null;
     if (fingerprint != _planned) {
       _planned = fingerprint;
+      _unheard = false; // what stayed unanswered is replaced by this list
       listenBuilt++;
       _pieces
         ..clear()
@@ -309,6 +310,17 @@ class Registrant {
     _sent = null;
     _planned = null;
     _pieces.clear();
+  }
+
+  /// A piece of the list that went out last stayed without its `0x25`: the
+  /// list does not count as delivered (§8.1, D-198). Nothing is sent here.
+  bool _unheard = false;
+  void unheard() => _unheard = true;
+
+  /// The neighbour answered: a list left [unheard] is due once more — once,
+  /// because building it anew ([next]) clears the mark.
+  void heard() {
+    if (_unheard) forget();
   }
 
   static String _fingerprint(

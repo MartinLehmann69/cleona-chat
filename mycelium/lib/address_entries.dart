@@ -70,7 +70,7 @@ class AddressEntry {
   /// local segment ([outTheSegment]) gets the neighbour's segment address,
   /// which it reaches directly; a reader on the open network gets an open
   /// one, because a segment address is of no use to it. Lab 16.11.2026: a
-  /// node knew node1 under its LAN address and named it to a LAN reader
+  /// node knew a test node under its LAN address and named it to a LAN reader
   /// under the router's public address, which answered nobody but itself.
   factory AddressEntry.fromNeighbour(Neighbour n, DateTime now,
       [InternetAddress? reader]) {
@@ -101,7 +101,7 @@ class AddressEntry {
 /// §5.5: an entry says the device "answers under exactly that address". A
 /// loopback address answers only on the machine of whoever reads it, so it
 /// travels only between loopback partners. Lab S398 (OP-21): a smoke node
-/// on the workstation passed on its neighbours under 127.0.0.1, node1 took
+/// on the workstation passed on its neighbours under 127.0.0.1, a test node took
 /// them as hints and sent handshakes and post-box collections to its own
 /// loopback interface. Both sides go through [asAddressKind], so that
 /// `::ffff:127.0.0.1` counts as loopback like `127.0.0.1`. Probes on

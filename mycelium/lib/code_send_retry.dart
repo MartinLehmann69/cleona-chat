@@ -36,32 +36,44 @@ import 'package:mycelium/split.dart' show SendEnd;
 final Duration kStepThreeHandOnAtMost =
     kAnswerDeadline * (kAttempts * kOpenSetAtMost);
 
-/// How long a sending waits for its hop's handshake verdict. Above the
-/// shell's four answer deadlines (4 × 800 ms, `shell_link.dart`); after it the
-/// entry is forgotten — the hop answered, or its link stood.
-const Duration kHopVerdictAtMost = Duration(seconds: 5);
+/// How long a sending waits for its hop's handshake verdict, counted from the
+/// END of its transmission. Above the shell's four answer deadlines
+/// (4 × 800 ms, `shell_link.dart`) and the one each of up to three other
+/// addresses of the hop may take first (`shell_one_start.dart`, S469): 5.6 s;
+/// after it the entry is forgotten — the hop answered, or its link stood.
+/// While the transmission runs or waits in the hop's queue nothing is
+/// forgotten: §11.3 sets no time limit for "the sending goes to the next
+/// possible hop" (S473 BG-1: the verdict came after 8.8 s, no hop followed).
+const Duration kHopVerdictAtMost = Duration(seconds: 6);
 
 /// At most this many sendings wait for a verdict — the count is bounded
 /// like everything a node holds for others' answers (§20.2).
 const int kWaitingSendingsAtMost = 64;
 
-class _Waiting {
+/// One sending of step 3 that waits for its first hop's verdict.
+class WaitingSending {
   final Uint8List inside;
   final List<CardAddress> next;
   final List<CardAddress> later;
   final CardAddress? resort;
   final String code;
   final String open; // S429 measurement (45a.A01 M-1): the open set at planning
-  final DateTime since;
-  _Waiting(this.inside, this.next, this.later, this.resort, this.code, this.open, this.since);
+  DateTime since; // from the end of its transmission on ([StepThreeRetry.watch])
+  bool running = false; // its transmission has not ended: no verdict yet, never forgotten
+
+  /// Whether the sending has ended (`endedOf`): then it is handed on to nobody
+  /// (§7.1, S473 W3-Q). `null`: it belongs to none that can end.
+  final bool Function()? ended;
+  WaitingSending._(this.inside, this.next, this.later, this.resort, this.code, this.open, this.since, this.ended);
 }
 
 /// The sendings of step 3 that wait for their first hop's verdict.
 class StepThreeRetry {
-  final Future<SendEnd> Function(Uint8List packet, CardAddress destination) _out;
+  final Future<SendEnd> Function(Uint8List packet, CardAddress destination, {bool Function()? ended}) _out;
   final void Function(String) _report;
   final DateTime Function() _now;
-  final Map<String, List<_Waiting>> _byHop = {};
+  final Map<String, List<WaitingSending>> _byHop = {};
+  bool _stopped = false, _full = false;
 
   /// Sendings handed on to a next hop or to the last resort — read only.
   int handedOn = 0;
@@ -74,42 +86,74 @@ class StepThreeRetry {
       InternetAddress.fromRawAddress(Uint8List.fromList(c.address)), c.port);
 
   /// [inside] (the `0x20`) went to [hop] inside a `0x22` naming [next];
-  /// [later] and [resort] are what follows if [hop] does not answer.
-  void sent(CardAddress hop, Uint8List inside, List<CardAddress> next,
-      List<CardAddress> later, CardAddress? resort, String code, {String open = ''}) {
+  /// [later] and [resort] are what follows if [hop] does not answer. The
+  /// entry goes to [watch] with the transmission; `null`: nothing is kept.
+  WaitingSending? sent(CardAddress hop, Uint8List inside, List<CardAddress> next,
+      List<CardAddress> later, CardAddress? resort, String code,
+      {String open = '', bool Function()? ended}) {
     _forgetOld();
-    if (later.isEmpty && resort == null) return;
-    if (_byHop.values.fold<int>(0, (n, l) => n + l.length) >= kWaitingSendingsAtMost) {
-      return; // the bound: this sending keeps only its first hop
+    if (later.isEmpty && resort == null) return null;
+    final full = _byHop.values.fold<int>(0, (n, l) => n + l.length) >= kWaitingSendingsAtMost;
+    if (full && !_full) { // once per filling, not once per sending
+      _report('Step 3: $kWaitingSendingsAtMost sendings wait for their first '
+          'hop — further ones keep only their first hop (§20.2)');
     }
-    _byHop
-        .putIfAbsent(_keyOf(hop), () => [])
-        .add(_Waiting(inside, next, later, resort, code, open, _now()));
+    _full = full;
+    if (full) return null; // the bound: this sending keeps only its first hop
+    final w = WaitingSending._(inside, next, later, resort, code, open, _now(), ended);
+    _byHop.putIfAbsent(_keyOf(hop), () => []).add(w);
+    return w;
   }
 
   /// [end] is how the `0x22` to [hop] ended: without the hop's end mark the
-  /// hop did not answer — as [silent] (§11.3, fix B). `sent` (one part) and
-  /// `delivered` give no verdict. A hop whose handshake failed was told by
-  /// the shell first; then nothing waits here for it any more.
-  void watch(Future<SendEnd> end, CardAddress hop) => end.then((e) {
-        if (e != SendEnd.unconfirmed && e != SendEnd.unreachable) return;
-        silent(InternetAddress.fromRawAddress(Uint8List.fromList(hop.address)), hop.port);
-      });
+  /// hop did not answer — as [silent] (§11.3, fix B). `sent` (one part) gives
+  /// no verdict; after `delivered` [w] waits no longer, the hop holds it, nor
+  /// after `withdrawn`: its sending ended before a part of it left (§7.1). A
+  /// hop whose handshake failed was told by the shell first; then nothing
+  /// waits here for it any more. [w]: the entry [sent] made for it.
+  void watch(Future<SendEnd> end, CardAddress hop, WaitingSending? w) {
+    w?.running = true;
+    end.then((e) {
+      if (_stopped) return;
+      // A handshake verdict may still come: [kHopVerdictAtMost] from here.
+      w
+        ?..running = false
+        ..since = _now();
+      if (e == SendEnd.delivered || e == SendEnd.withdrawn) {
+        _byHop[_keyOf(hop)]?.remove(w);
+        return;
+      }
+      if (e != SendEnd.unconfirmed && e != SendEnd.unreachable) return;
+      silent(InternetAddress.fromRawAddress(Uint8List.fromList(hop.address)), hop.port);
+    });
+  }
+
+  /// The node stops: nothing waits, and no end of a transmission hands on
+  /// any more — it would begin a new one after the close (§20.3).
+  void stop() {
+    _stopped = true;
+    _byHop.clear();
+  }
 
   /// [target]:[port] did not answer: a handshake (the shell) or the end
   /// mark of a transmission ([watch]).
   void silent(InternetAddress target, int port) {
+    if (_stopped) return;
     _forgetOld();
     final waiting = _byHop.remove(_key(target, port));
     if (waiting == null) return;
     for (final w in waiting) {
+      if (w.ended?.call() ?? false) {
+        _report('Step 3: hop ${target.address}:$port did not answer — the sending under code ${w.code} has ended, nothing is handed on (§7.1)');
+        continue;
+      }
       final gone = '${target.address}:$port';
       handedOn++;
       if (w.later.isNotEmpty) {
         final hop = w.later.first;
         final rest = w.later.skip(1).toList();
-        sent(hop, w.inside, w.next, rest, w.resort, w.code, open: w.open);
-        watch(_out(Forwarder.buildDetour(w.next, w.inside), hop), hop);
+        final n = sent(hop, w.inside, w.next, rest, w.resort, w.code, open: w.open, ended: w.ended);
+        watch(_out(Forwarder.buildDetour(w.next, w.inside), hop, ended: w.ended), hop, n);
         // S429 measurement (45a.A01 M-1): what is left after this hop —
         // "nothing" with no last resort means a silent [hop] ends step 3 for
         // this sending, and only the post box carries it (§8.2).
@@ -118,7 +162,7 @@ class StepThreeRetry {
             ' — after it ${rest.isEmpty ? "nothing" : rest.join(", ")}, '
             'last resort ${w.resort ?? "none"}${w.open}');
       } else {
-        _out(w.inside, w.resort!);
+        _out(w.inside, w.resort!, ended: w.ended);
         _report('Step 3: hop $gone did not answer — no other hop: 0x20 to the '
             'own fixed neighbour ${w.resort}, which the recipient named too — '
             'LAST RESORT, that node sees both ends, under code ${w.code}');
@@ -129,7 +173,7 @@ class StepThreeRetry {
   void _forgetOld() {
     final limit = _now().subtract(kHopVerdictAtMost);
     _byHop.removeWhere((_, l) {
-      l.removeWhere((w) => w.since.isBefore(limit));
+      l.removeWhere((w) => !w.running && w.since.isBefore(limit));
       return l.isEmpty;
     });
   }

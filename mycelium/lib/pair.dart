@@ -110,9 +110,19 @@ Uint8List pairSecretWith(PostBox me, Uint8List otherPk, Uint8List sAB,
     }
   }
   final ownPk = foundingPk(me.address);
+  final sk = me.secretParts().foundingEd25519Sk;
+  final f = _formed[sAB];
+  // Own secrets and public keys only: no foreign input is compared here.
+  if (f != null &&
+      _same(f.sk, sk) &&
+      _same(f.ownPk, ownPk) &&
+      _same(f.otherPk, otherPk) &&
+      _same(f.ownPart, ownPart) &&
+      _same(f.peerPart, peerPart)) {
+    return f.kAB;
+  }
   final dh = _na.x25519ScalarMult(
-      _na.ed25519SkToX25519(me.secretParts().foundingEd25519Sk),
-      _na.ed25519PkToX25519(otherPk));
+      _na.ed25519SkToX25519(sk), _na.ed25519PkToX25519(otherPk));
   final first = _comparison(ownPk, otherPk) <= 0;
   final info = (BytesBuilder()
         ..add(first ? ownPk : otherPk)
@@ -125,8 +135,54 @@ Uint8List pairSecretWith(PostBox me, Uint8List otherPk, Uint8List sAB,
       ..add((first ? ownPart : peerPart) ?? zero) // r_1: the side sorting first
       ..add((first ? peerPart : ownPart) ?? zero);
   }
-  return _na.hkdfSha256(input.toBytes(), salt: _salt, info: info, length: 32);
+  final kAB =
+      _na.hkdfSha256(input.toBytes(), salt: _salt, info: info, length: 32);
+  pairSecretsFormed++;
+  _formed[sAB] = (
+    sk: sk,
+    ownPk: ownPk,
+    otherPk: otherPk,
+    ownPart: ownPart,
+    peerPart: peerPart,
+    kAB: kAB,
+  );
+  return kAB;
 }
+
+/// What [pairSecretWith] formed last under one seed object. `K_AB` follows
+/// from its inputs alone (§4.3), so it is kept AT THE SEED OBJECT together
+/// with them, and every use compares all of them: no caller has to report a
+/// change, and a renewal part that took effect gives another `K_AB` at the
+/// next use. It lives as long as the seed it follows from — a contact or
+/// group pair that ended takes it along — and in memory only. Callers must
+/// not change the bytes they are given (S477: every confirming answer of a
+/// neighbour asks for the codes of all pairs, `node_codes.dart`).
+typedef _Formed = ({
+  Uint8List sk,
+  Uint8List ownPk,
+  Uint8List otherPk,
+  Uint8List? ownPart,
+  Uint8List? peerPart,
+  Uint8List kAB,
+});
+final Expando<_Formed> _formed = Expando('pair secret formed');
+
+/// The codes formed under one `K_AB` object, the latest [_kCodesKept]
+/// (yesterday, today and tomorrow in both directions are six).
+final Expando<
+        List<({int day, Uint8List fromPk, Uint8List toPk, Uint8List code})>>
+    _codes = Expando('pair codes formed');
+const int _kCodesKept = 8;
+
+/// The first-contact code formed from one invitation code object.
+final Expando<Uint8List> _firstContact = Expando('first-contact code formed');
+
+/// Derivations since the process started — for probes, read only.
+int pairSecretsFormed = 0, pairCodesFormed = 0, firstContactCodesFormed = 0;
+
+bool _same(Uint8List? a, Uint8List? b) =>
+    identical(a, b) ||
+    a != null && b != null && a.length == b.length && _comparison(a, b) == 0;
 
 /// Length of a renewal part and of a renewal root (§4.3).
 const int kRenewalPartBytes = 32;
@@ -154,20 +210,35 @@ Uint8List newRenewalRoot() => _na.randomBytes(kRenewalPartBytes);
 /// FOUNDING Ed25519 keys ([foundingPk], §4.3 "Codes").
 Uint8List pairCode(Uint8List kAB,
     {required Uint8List fromPk, required Uint8List toPk, required int day}) {
+  final kept = _codes[kAB] ??= [];
+  for (final c in kept) {
+    if (c.day == day && _same(c.fromPk, fromPk) && _same(c.toPk, toPk)) {
+      return c.code;
+    }
+  }
   final info = (BytesBuilder()
         ..add(utf8.encode('code'))
         ..add(fromPk)
         ..add(toPk)
         ..add(_dayBytes(day)))
       .toBytes();
-  return _na.hkdfSha256(kAB, info: info, length: kCodeLength);
+  final code = _na.hkdfSha256(kAB, info: info, length: kCodeLength);
+  pairCodesFormed++;
+  if (kept.length >= _kCodesKept) kept.removeAt(0);
+  kept.add((day: day, fromPk: fromPk, toPk: toPk, code: code));
+  return code;
 }
 
 /// The first-contact code of a card (§15.2): from its 16-B invitation code.
-Uint8List firstContactCode(Uint8List invitationCode) => _na.hkdfSha256(
-    invitationCode,
-    info: Uint8List.fromList(utf8.encode('first-contact')),
-    length: kCodeLength);
+Uint8List firstContactCode(Uint8List invitationCode) =>
+    _firstContact[invitationCode] ??= _firstContactForm(invitationCode);
+
+Uint8List _firstContactForm(Uint8List invitationCode) {
+  firstContactCodesFormed++;
+  return _na.hkdfSha256(invitationCode,
+      info: Uint8List.fromList(utf8.encode('first-contact')),
+      length: kCodeLength);
+}
 
 /// The key under which the content of a `0x23` is sealed (§8.1:
 /// „one part, no message inside, only its own fixed neighbour sealed to the

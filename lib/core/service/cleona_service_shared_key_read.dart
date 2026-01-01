@@ -37,7 +37,7 @@ extension CleonaServiceSharedKeyRead on CleonaService {
     return (_capabilities[hex]?.$1 ?? 0) & kCapPublicChannel != 0;
   }
 
-  /// Whether a public channel a reader collects is tombstoned now.
+  /// Whether the public channel [gid] is tombstoned now.
   bool _skTombstoned(String gid) =>
       sharedKeyTombstoned?.call(gid) ?? _moderation.tombstonedNow(gid);
 
@@ -123,23 +123,28 @@ extension CleonaServiceSharedKeyRead on CleonaService {
     return true;
   }
 
-  /// At an edge of the collection of [gid]: a reader ends on a tombstone and
-  /// takes a newer directory entry; a member served on the shared key takes
-  /// a newer generation from the held entry. Returns whether it collects on.
+  /// At an edge of the collection of [gid]: on a tombstone reader and member
+  /// stop collecting (§16.4 "Verdict") — a reader drops its state and does
+  /// not take the reading material of the held entry again, a member keeps
+  /// its keys. Otherwise a reader takes a newer directory entry, a member
+  /// served on the shared key a newer generation from the held entry.
+  /// Returns whether it collects on.
   bool _skReaderEdge(String gid) {
     final counter = _sk(gid)?.directoryCounter;
+    if (_skPublic(gid) && _skTombstoned(gid)) {
+      if (counter != null) {
+        _skForget(gid);
+        _log.info('shared key ${_skShort(gid)}: tombstoned — collecting ends '
+            '(§16.4)');
+      }
+      return false;
+    }
     if (counter == null) {
       if (_skPublic(gid)) {
         final e = _moderation.directory.entryOf(gid);
         if (e != null) _skReadFrom(gid, e);
       }
       return true;
-    }
-    if (_skTombstoned(gid)) {
-      _skForget(gid);
-      _log.info('shared key ${_skShort(gid)}: tombstoned — collecting ends '
-          '(§16.4)');
-      return false;
     }
     final e = _moderation.directory.entryOf(gid);
     if (e != null && e.counter > counter) _skReadFrom(gid, e);

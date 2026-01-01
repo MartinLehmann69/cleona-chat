@@ -339,7 +339,7 @@ void main() {
       }
 
       // ── NEGATIVE: NO EDIT ON A FOREIGN MESSAGE ──────────────────
-      // Foreign messages (from Node1/Alice) should not have "Bearbeiten" in their popup.
+      // Foreign messages (from a test node/Alice) should not have "Bearbeiten" in their popup.
       // The first message in the chat is likely from the other node (Alice).
       final foreignMoreVert = find.byIcon(Icons.more_vert);
       if (foreignMoreVert.evaluate().length >= 2) {

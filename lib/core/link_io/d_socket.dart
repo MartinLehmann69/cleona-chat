@@ -198,8 +198,82 @@ final class DSession {
   /// follows. Whoever wants to displace needs an authenticated
   /// frame with a higher sequence number anyway — i.e. a suppressed original,
   /// not a free choice.
-  ({Uint8List bytes, InternetAddress address, int port, int sent})?
-      _openChallenge;
+  ({
+    Uint8List bytes,
+    InternetAddress address,
+    int port,
+    int sent,
+    String reason
+  })? _openChallenge;
+
+  /// Called when an ESTABLISHED path changed (§17.4): the old path, the new
+  /// one, and which frame asked for the change. Not called for the first
+  /// entry — that one is [onPathConfirmed] alone.
+  void Function(
+      ({InternetAddress address, int port}) from,
+      ({InternetAddress address, int port}) to,
+      String reason)? onPathMoved;
+
+  /// The peer's named candidates in its own order (§17.3: local first) and
+  /// the interval of its punch rounds — set by [expectWindowProbes].
+  List<({InternetAddress address, int port})> _windowCandidates = const [];
+  Duration _windowRound = Duration.zero;
+
+  /// The peer's punch window is over: a frame that is no probe has arrived.
+  ///
+  /// The peer sends anything else only after its own window ended (media,
+  /// control) or after its path was confirmed, which ends the window too
+  /// (path validation). All its frames share one sequence counter
+  /// ([sendTo]), so a window probe that arrives after this point carries a
+  /// LOWER number and stops at [highestSeqSeen]. A probe that gets past it
+  /// from here on belongs to a network change (§17.4).
+  var _peerWindowOver = false;
+
+  /// Tells the session that the peer is running a punch window right now and
+  /// probes from all of [candidates] at once, one round per [round] (§17.3).
+  ///
+  /// Called by the punch window, which owns both values.
+  void expectWindowProbes(
+      List<({InternetAddress address, int port})> candidates, Duration round) {
+    _windowCandidates = List.unmodifiable(candidates);
+    _windowRound = round;
+  }
+
+  int _rankOf(InternetAddress address, int port) => _windowCandidates
+      .indexWhere((c) => c.address == address && c.port == port);
+
+  /// Is [frame] a late probe of the peer's punch window rather than a
+  /// network change (S469)?
+  ///
+  /// Both sides probe ALL candidates in every round, so after the first pair
+  /// carried, the other probes of the same round still arrive from the
+  /// peer's other addresses. §17.3 has already decided: "The first address
+  /// pair … carries the session." Until S469 such a probe was challenged
+  /// like a network change, and its answer moved the media from the local
+  /// path to the public address, through the router (RCA14-1).
+  ///
+  /// Every condition keeps a real change working as before:
+  ///  * only a probe, and only while the peer's window runs
+  ///    ([_peerWindowOver]) — a running call has long left that phase;
+  ///  * only from an address the peer NAMED, ranked BEHIND the named one
+  ///    that carries — an unknown address, a new port at the router and a
+  ///    better candidate are challenged;
+  ///  * only while the path carries. The measure is the window's own round
+  ///    (§17.3 "1 packet/s"): the peer addresses every candidate once per
+  ///    round, so a path that brought nothing for a whole round has fallen
+  ///    silent. A network change in the moment of the setup is thus taken up
+  ///    with the second round of its burst.
+  bool _isLateWindowProbe(
+      DFrame frame, InternetAddress from, int fromPort, DateTime now) {
+    if (_peerWindowOver || frame.kind != DFrameKind.punch) return false;
+    final here = confirmedPath;
+    final last = lastCarryingFrameAt;
+    if (here == null || last == null) return false;
+    final silent = now.difference(last);
+    if (silent.isNegative || silent >= _windowRound) return false;
+    final current = _rankOf(here.address, here.port);
+    return current >= 0 && _rankOf(from, fromPort) > current;
+  }
 
   /// The address currently being challenged — for guards and
   /// diagnostics. `null` when no challenge is open.
@@ -349,7 +423,8 @@ final class DSession {
   /// 3. **A CHANGE challenges instead of swinging.** Two stages:
   ///    the sequence number ([highestSeqSeen], RFC 9000 §9.3) decides whether
   ///    at all, and the authenticated response decides whether
-  ///    to swing (RFC 9000 §8.2).
+  ///    to swing (RFC 9000 §8.2). A late probe of the peer's punch window
+  ///    is no change ([_isLateWindowProbe]).
   /// 4. **A challenge is answered**, to its origin.
   ///
   /// The running call meanwhile stays on the OLD path:
@@ -364,6 +439,7 @@ final class DSession {
       return false;
     }
     lastFrameAt = now;
+    if (frame.kind != DFrameKind.punch) _peerWindowOver = true;
 
     // 1. The response to an open challenge — the only way in
     //    which an EXISTING path still changes since S377.
@@ -377,9 +453,10 @@ final class DSession {
       //    responses arrive carries the session").
       _pivot(from, fromPort);
     } else if ((soFar.address != from || soFar.port != fromPort) &&
-        frame.seq > highestSeqSeen) {
+        frame.seq > highestSeqSeen &&
+        !_isLateWindowProbe(frame, from, fromPort, now)) {
       // 3. Change: stage 1 passed, now trigger stage 2.
-      _requestOut(from, fromPort);
+      _requestOut(from, fromPort, frame, now);
     }
     if (frame.seq > highestSeqSeen) highestSeqSeen = frame.seq;
 
@@ -419,7 +496,8 @@ final class DSession {
   /// never sees them, so a repetition reveals nothing — and a
   /// single open value makes the check in [_checkAnswer]
   /// unambiguous.
-  void _requestOut(InternetAddress address, int port) {
+  void _requestOut(
+      InternetAddress address, int port, DFrame trigger, DateTime now) {
     final open = _openChallenge;
     if (open != null && open.address == address && open.port == port) {
       if (open.sent >= kMaxPathChallenges) return; // Silence.
@@ -427,16 +505,42 @@ final class DSession {
         bytes: open.bytes,
         address: address,
         port: port,
-        sent: open.sent + 1
+        sent: open.sent + 1,
+        reason: open.reason
       );
       _send(DFrameKind.pathChallenge, open.bytes, address, port,
           answer: false);
       return;
     }
     final bytes = newPathChallenge();
-    _openChallenge =
-        (bytes: bytes, address: address, port: port, sent: 1);
+    _openChallenge = (
+      bytes: bytes,
+      address: address,
+      port: port,
+      sent: 1,
+      reason: _changeReason(address, port, trigger, now)
+    );
     _send(DFrameKind.pathChallenge, bytes, address, port, answer: false);
+  }
+
+  /// What asked for a path change, for the log line of [onPathMoved]: the
+  /// frame, where the two addresses stand among the peer's candidates, and
+  /// for how long the old path had been silent.
+  String _changeReason(
+      InternetAddress address, int port, DFrame trigger, DateTime now) {
+    String place(InternetAddress a, int p) {
+      final rank = _rankOf(a, p);
+      return rank < 0
+          ? 'not a named candidate'
+          : 'candidate ${rank + 1} of ${_windowCandidates.length}';
+    }
+
+    final here = confirmedPath;
+    final last = lastCarryingFrameAt;
+    return '${trigger.kind.name} frame ${trigger.seq} from the new address '
+        '(${place(address, port)}; the old one: '
+        '${here == null ? 'none' : place(here.address, here.port)}, '
+        'last frame ${last == null ? 'never' : '${now.difference(last).inMilliseconds} ms before'})';
   }
 
   /// Checks a response against the open challenge. If it matches, the path is
@@ -460,7 +564,11 @@ final class DSession {
     }
     if (diff != 0) return;
     _openChallenge = null;
+    final old = confirmedPath;
     _pivot(from, fromPort);
+    if (old != null && (old.address != from || old.port != fromPort)) {
+      onPathMoved?.call(old, (address: from, port: fromPort), open.reason);
+    }
   }
 
   /// A path-validation frame onto the line. Counts along.

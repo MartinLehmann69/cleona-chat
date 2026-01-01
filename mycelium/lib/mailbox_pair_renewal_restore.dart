@@ -303,16 +303,24 @@ extension MailboxPairRenewalRestore on Mailbox {
     if (a == null) return;
     final held = pairRenewalOf(id);
     if (held == null) {
+      // The first part of a pair changes `K_AB` like every later one.
+      final peerCame = got.peerPart != null;
+      if (peerCame) placingsGo(only: a); // §9.3: before the part is stored
       _keep(id, got);
+      if (peerCame) giveUpAgain(only: a, reseal: true); // §4.3, §9.3
       return;
     }
-    var changed = false, peerTaken = false;
-    if (got.peerPart != null && got.peerNumber > held.peerNumber) {
+    var changed = false;
+    final peerTaken = got.peerPart != null && got.peerNumber > held.peerNumber;
+    if (peerTaken) {
+      // §9.3: before the part is stored — and before [held], which is the
+      // stored record itself, changes: any save in between would write it.
+      placingsGo(only: a);
       held
         ..previousAdd(_keysNow(id))
         ..peerNumber = got.peerNumber
         ..peerPart = got.peerPart;
-      changed = peerTaken = true;
+      changed = true;
     }
     if (got.ownPart != null && got.ownNumber > held.ownNumber) {
       held

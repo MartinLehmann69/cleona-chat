@@ -33,7 +33,22 @@ class CrashReporter {
       peerCount = _service.independentSyncPartners; // §22.7.1, S411
     } catch (_) {}
     return buildCrashReport(error, stackTrace,
-        startedAt: _service.serviceStartedAt, peerCount: peerCount);
+        startedAt: _service.serviceStartedAt,
+        peerCount: peerCount,
+        metrics: _metrics());
+  }
+
+  /// v4_2 §25.10: the metrics from the ONE serialization point
+  /// (`NetworkStats.reportMetrics`); `null` if the statistics cannot be read
+  /// in this state (a crash may come from there).
+  Map<String, dynamic>? _metrics() {
+    try {
+      return _service.getNetworkStats().reportMetrics(
+          readiness: _service.readinessState,
+          answering: _service.independentSyncPartners);
+    } catch (_) {
+      return null;
+    }
   }
 
   // ── Manual log report ──────────────────────────────────────────────
@@ -166,6 +181,7 @@ class CrashReporter {
       routeCount: routeCount,
       contactSummary: contactSummary,
       eventTail: events.isEmpty ? null : events.join('\n'),
+      metrics: _metrics(),
     );
   }
 }

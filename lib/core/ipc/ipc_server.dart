@@ -6,12 +6,13 @@ import 'package:meta/meta.dart';
 import 'package:cleona/core/identity/identity_manager.dart';
 import 'package:cleona/core/ipc/ipc_channel.dart';
 import 'package:cleona/core/ipc/ipc_messages.dart';
+import 'package:cleona/core/ipc/ipc_video_relay.dart';
 import 'package:cleona/core/moderation/moderation_config.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/link/data_port.dart';
 import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/service/service_interface.dart'
-    show kDataSaverOk;
+    show KeyRotationOutcome, kDataSaverOk;
 // The refusal identifier travels as a value across the process boundary
 // (S381). The getter `wireCode` lies in an extension — that does not come
 // in via the `show` list above, hence a separate import here.
@@ -52,6 +53,10 @@ class _ClientState {
   bool visible = false;
   /// The service this client reported an open conversation to, if any.
   CleonaService? activeConversationService;
+  /// This client is a window that carries camera, codec and picture of a
+  /// call (S461 V-1, `video_host_register`). A tray, a probe or a test
+  /// client never says so.
+  bool videoHost = false;
   /// Request id -> command of requests not answered yet, so that a refusal
   /// can be logged with the command it refuses (S407-E2E-ZUSTELLFAELLE §3:
   /// `send_text`/`leave_group` were refused without any trace).
@@ -98,7 +103,11 @@ String ipcParentDir(String socketPath) {
 class IpcServer {
   final Map<String, CleonaService> _services; // nodeIdHex → service
   final String socketPath;
-  final String _defaultIdentityId;
+  /// The identity a new connection starts on and whose service carries the
+  /// device-wide commands (update, seeding, open invitations). Set by the
+  /// daemon to its first identity at start; moves with [removeService]
+  /// when that identity is removed (S466 L-IDGONE).
+  String _defaultIdentityId;
   final CLogger _log;
 
   ServerSocket? _server;
@@ -180,7 +189,55 @@ class IpcServer {
     required this._connectionSecret,
     String? profileDir,
   })  : _services = Map.of(services),
-        _log = CLogger.get('ipc-server', profileDir: profileDir);
+        _log = CLogger.get('ipc-server', profileDir: profileDir),
+        _videoRelay = IpcVideoRelay(profileDir: profileDir) {
+    _videoRelay.sendToHost = _sendToVideoHost;
+  }
+
+  // ── Video in a desktop call (S461 V-1, N-1) ────────────────────────
+
+  /// The frame way to the window that carries camera, codec and picture.
+  final IpcVideoRelay _videoRelay;
+  bool _videoRelayOn = false;
+
+  /// The window currently carrying video: the last one that registered and
+  /// is still connected.
+  _ClientState? get _videoHostClient {
+    for (final c in _clients.reversed) {
+      if (c.videoHost && !c.removed) return c;
+    }
+    return null;
+  }
+
+  /// Hands every service (and every one added later) the relay's engine and
+  /// receiver factories, so that a desktop call has video in the window
+  /// process. Called by the daemon (`service_daemon.dart`); a test server
+  /// that does not call it keeps its services as they are.
+  void enableVideoRelay() {
+    _videoRelayOn = true;
+    for (final service in _services.values) {
+      _installVideoRelay(service);
+    }
+  }
+
+  void _installVideoRelay(CleonaService service) {
+    if (!_videoRelayOn) return;
+    service.createVideoEngine = _videoRelay.createEngine;
+    service.createGroupVideoReceiver = _videoRelay.createGroupReceiver;
+  }
+
+  bool _sendToVideoHost(String event, Map<String, dynamic> data) {
+    final client = _videoHostClient;
+    if (client == null) return false;
+    try {
+      _writeSealed(client, IpcEvent(event: event, data: data).toJsonLine());
+      return true;
+    } catch (e) {
+      _log.debug('video: write to the window failed: $e');
+      _removeClient(client);
+      return false;
+    }
+  }
 
   Future<void> start() async {
     // Ensure parent directory exists with owner-only permissions.
@@ -256,12 +313,55 @@ class IpcServer {
   /// Add a service at runtime (new identity created).
   void addService(String identityId, CleonaService service) {
     _services[identityId] = service;
+    _installVideoRelay(service);
     _hookServiceCallbacks(identityId, service);
   }
 
   /// Remove a service at runtime (identity deleted).
+  ///
+  /// ── EVERY CLIENT, NOT ONLY THE ONE THAT DELETED (S466 L-IDGONE) ───────
+  ///
+  /// Until S466 only the client that sent `delete_identity` moved to another
+  /// identity. A client that showed the removed identity without deleting
+  /// it — the window, when another IPC client deleted it or when the
+  /// identity was deleted on another own device (Type 17, §14.7, via
+  /// `removeIdentity`) — kept the removed id as its active identity: every
+  /// request without its own identity was refused with "No active service",
+  /// and the window was not told (measured on a test node, 15.12.2026,
+  /// `IPC get_state refused: No active service` on the window's connection).
+  ///
+  /// Every client that showed it now moves to the first remaining identity,
+  /// and every client hears `identity_removed` (no `identityId` on the
+  /// event: it concerns the device, not one identity, so no client filters
+  /// it as "another identity's"). A client of an earlier 4.2 version has no
+  /// case for the event and ignores it (`IpcClient._handleEvent`, a switch
+  /// without a default). The last identity sends nothing: the daemon stops
+  /// its services and this server (`stopAll`), and the window notices the
+  /// falling connection.
+  ///
+  /// The same holds for [_defaultIdentityId]: a connection opened after the
+  /// start identity was removed began on it and was refused like the window
+  /// above, and the device-wide commands found no service. It moves to the
+  /// same first remaining identity — the one the daemon hands the update
+  /// to as well (`_updateCarrierLeft`, `_services.values.firstOrNull`; this
+  /// table is a copy of the daemon's in the same insertion order).
   void removeService(String identityId) {
-    _services.remove(identityId);
+    final removed = _services.remove(identityId);
+    final next = _services.keys.firstOrNull;
+    if (next == null) return;
+    if (_defaultIdentityId == identityId) _defaultIdentityId = next;
+    for (final c in _clients) {
+      if (c.activeIdentityId == identityId) c.activeIdentityId = next;
+      if (removed != null && identical(c.activeConversationService, removed)) {
+        c.activeConversationService = null;
+      }
+    }
+    _log.info('Identity ${identityId.length >= 8 ? identityId.substring(0, 8) : identityId} '
+        'removed — clients that showed it now show ${next.substring(0, 8)}');
+    _broadcastEvent(IpcEvent(
+      event: 'identity_removed',
+      data: {'removedIdentityId': identityId, 'activeIdentityId': next},
+    ));
   }
 
   void _hookServiceCallbacks(String identityId, CleonaService service) {
@@ -311,6 +411,17 @@ class IpcServer {
           'coverReduceEnabled': service.coverReduceEnabled,
           'coverReduceActive': service.coverReduceActive,
           'portMappingEnabled': service.portMappingEnabled,
+          // S457 A: the door's consent and whether it listens — the same reasoning.
+          'doorConsentEnabled': service.doorConsentEnabled,
+          'doorActive': service.doorActive,
+          // D-176 (1): public or private, and the identity's chosen contacts.
+          'doorPrivateEnabled': service.doorPrivateEnabled,
+          'doorPrivateContacts': service.doorPrivateContacts,
+          // S461: the WebRTC door — consent, effect, stack, own UDP port.
+          'webrtcDoorConsentEnabled': service.webrtcDoorConsentEnabled,
+          'webrtcDoorActive': service.webrtcDoorActive,
+          'webrtcDoorAvailable': service.webrtcDoorAvailable,
+          'webrtcDoorPort': service.webrtcDoorPort,
           // §21.3.3 item 3 (S407-MASSENCACHE): the bulk-cache size — the
           // same reasoning.
           'bulkCacheMb': service.bulkCacheMb,
@@ -394,6 +505,19 @@ class IpcServer {
       originalOnTranscriptionStatus?.call(status);
       _broadcastEvent(IpcEvent(
         event: 'transcription_status',
+        data: status.toJson(),
+        identityId: identityId,
+      ));
+    };
+
+    // §21.7a translation models: the answer to `translation_model_download`
+    // only says that it runs; the state follows here (the service throttles
+    // to a whole percent).
+    final originalOnTranslationStatus = service.onTranslationStatusChanged;
+    service.onTranslationStatusChanged = (status) {
+      originalOnTranslationStatus?.call(status);
+      _broadcastEvent(IpcEvent(
+        event: 'translation_status',
         data: status.toJson(),
         identityId: identityId,
       ));
@@ -540,6 +664,20 @@ class IpcServer {
       _broadcastEvent(IpcEvent(
         event: 'call_unavailable',
         data: {'reason': reason.name},
+        identityId: identityId,
+      ));
+    };
+
+    // §17.5 `CALL_MEDIA_STATE`: what a peer says about its own video, so the
+    // desktop call screen shows "video off" with the reason instead of a
+    // frozen picture (S461 V-2). One event per change (the service fires on
+    // a change or a fresher sequence only).
+    final originalOnPeerMediaState = service.onPeerCallMediaStateChanged;
+    service.onPeerCallMediaStateChanged = (state) {
+      originalOnPeerMediaState?.call(state);
+      _broadcastEvent(IpcEvent(
+        event: 'peer_call_media_state',
+        data: state.toJson(),
         identityId: identityId,
       ));
     };
@@ -892,6 +1030,7 @@ class IpcServer {
 
   void _removeClient(_ClientState client) {
     if (client.removed) return;
+    final wasVideoHost = identical(_videoHostClient, client);
     client.removed = true;
     _clients.remove(client);
     client.subscription?.cancel();
@@ -899,6 +1038,13 @@ class IpcServer {
     try {
       client.socket.destroy();
     } catch (_) {}
+    // S461 V-1: the window carrying the picture is gone — its sessions end
+    // (userDisabled, the voice runs on). Another window that registered
+    // takes over the group pictures.
+    if (wasVideoHost) {
+      _videoRelay.hostLost();
+      if (_videoHostClient != null) _videoRelay.hostAttached();
+    }
     // A user interface that is gone shows no chat and is not in front.
     client.inForeground = false;
     client.visible = false;
@@ -1023,6 +1169,15 @@ class IpcServer {
   }
 
   Future<void> _dispatchCommand(_ClientState client, IpcRequest req) async {
+    // S461 V-1: the frame way of a desktop call. Up to one line per video
+    // frame — no answer, no command log line, no entry in the pending map;
+    // taken only from the window that carries the video.
+    if (VideoRelayWire.fromHost.contains(req.command)) {
+      if (identical(_videoHostClient, client)) {
+        _videoRelay.fromHost(req.command, req.params);
+      }
+      return;
+    }
     onCommandDispatched?.call(req.command);
     // Bounded: a command that is never answered must not grow the map
     // for the lifetime of a long-lived GUI connection.
@@ -1122,7 +1277,15 @@ class IpcServer {
             // Switch to first remaining identity
             client.activeIdentityId = _services.keys.first;
           }
-          _sendResponse(client, IpcResponse(id: req.id, success: deleted));
+          // `IpcClient.deleteIdentity` reads the identity it now shows from
+          // here; until S466 the answer carried no data.
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: deleted,
+            data: deleted
+                ? {'activeIdentityId': client.activeIdentityId}
+                : const {},
+          ));
           break;
 
         case 'set_reduced_mode_session':
@@ -1740,23 +1903,25 @@ class IpcServer {
           _sendResponse(client, IpcResponse(id: req.id, success: withholdOk));
           break;
 
-        // §9.4 "Loading images in a group or channel": local, at any time.
-        case 'set_always_load_images':
+        // §9.4 "Automatic loading" of one chat: local, at any time.
+        case 'set_chat_auto_load':
           final service = _resolveService(client, req);
           if (service == null) {
             _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
             break;
           }
-          final loadEntityId = req.params['entityIdHex'] as String?;
-          final loadOn = req.params['on'] as bool?;
-          if (loadEntityId == null || loadOn == null) {
+          final loadConvId = req.params['conversationId'] as String?;
+          final loadSettings = req.params['settings'] as Map<String, dynamic>?;
+          if (loadConvId == null || loadSettings == null) {
             _sendResponse(client, IpcResponse(
                 id: req.id, success: false,
-                error: 'Missing param: entityIdHex or on'));
+                error: 'Missing param: conversationId or settings'));
             break;
           }
           _sendResponse(client, IpcResponse(
-              id: req.id, success: service.setAlwaysLoadImages(loadEntityId, loadOn)));
+              id: req.id,
+              success: service.setChatAutoLoad(
+                  loadConvId, ChatAutoLoad.fromJson(loadSettings))));
           break;
 
         // NO VERB FOR A SEND MODE (S389). Here stood `set_secure_mode`.
@@ -1855,6 +2020,77 @@ class IpcServer {
               id: req.id,
               success: mappingOk,
               data: {'enabled': service.portMappingEnabled}));
+          break;
+
+        // S457 A (E-17 A-F2): the consent to be a quiet door on TCP 443 over
+        // W/LAN. The answer carries the consent and whether the door listens.
+        case 'set_door_consent':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final doorOn = req.params['enabled'] as bool?;
+          if (doorOn == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: enabled'));
+            break;
+          }
+          final doorOk = await service.setDoorConsent(doorOn);
+          _sendResponse(client, IpcResponse(
+              id: req.id,
+              success: doorOk,
+              data: {
+                'enabled': service.doorConsentEnabled,
+                'active': service.doorActive,
+              }));
+          break;
+
+        // S461 (D-176 (2), E-24): the consent to be a WebRTC door. The answer
+        // carries the consent and whether it listens.
+        case 'set_webrtc_door_consent':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final webrtcOn = req.params['enabled'] as bool?;
+          if (webrtcOn == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: enabled'));
+            break;
+          }
+          final webrtcOk = await service.setWebrtcDoorConsent(webrtcOn);
+          _sendResponse(client, IpcResponse(
+              id: req.id,
+              success: webrtcOk,
+              data: {
+                'enabled': service.webrtcDoorConsentEnabled,
+                'active': service.webrtcDoorActive,
+              }));
+          break;
+
+        // D-176 (1), S457 E-34: public or private, and the chosen contacts of
+        // the identity the request names. The answer carries what is stored.
+        case 'set_door_private':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final privateOn = req.params['private'] as bool?;
+          final chosen = req.params['contacts'];
+          if (privateOn == null || chosen is! List) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: private/contacts'));
+            break;
+          }
+          final privateOk = await service.setDoorPrivate(
+              privateOn, [for (final c in chosen) if (c is String) c]);
+          _sendResponse(client, IpcResponse(
+              id: req.id,
+              success: privateOk,
+              data: {
+                'private': service.doorPrivateEnabled,
+                'contacts': service.doorPrivateContacts,
+              }));
           break;
 
         // §21.3.3 item 3 (S407-MASSENCACHE): the size of the bulk cache, one
@@ -2310,7 +2546,22 @@ class IpcServer {
         case 'reject_group_call':
         case 'leave_group_call':
         case 'get_group_call_state':
+        case 'toggle_group_video':
           await _handleCalls(client, req);
+          break;
+
+        // S461 V-1: this window carries camera, codec and picture of a call.
+        // The last window that says so is the one the frames go to.
+        case VideoRelayWire.hostRegister:
+          final previousHost = _videoHostClient;
+          client.videoHost = true;
+          _log.info('IPC client registered as the video host');
+          if (!identical(previousHost, client)) {
+            // The sessions of the window before end there (userDisabled).
+            if (previousHost != null) _videoRelay.hostLost();
+            _videoRelay.hostAttached();
+          }
+          _sendResponse(client, IpcResponse(id: req.id, success: true));
           break;
 
         case 'get_network_stats':
@@ -3114,6 +3365,127 @@ class IpcServer {
           ));
           break;
 
+        // ── Translation of incoming posts (§21.7a, D-64) ───────────────
+        //
+        // The engine runs in the daemon beside the identity's store; the
+        // window asks through these six. The translated text crosses only
+        // in the answer to the window of the same user (the socket is the
+        // user's own, §22.1) — as the message text itself does.
+        case 'translation_translate':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final trConv = req.params['conversationId'];
+          final trMsg = req.params['messageId'];
+          final trTarget = req.params['targetLanguage'];
+          if (trConv is! String || trMsg is! String || trTarget is! String) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: conversationId, messageId, targetLanguage'));
+            break;
+          }
+          final trResult =
+              await service.translateMessage(trConv, trMsg, trTarget);
+          _sendResponse(client, IpcResponse(
+              id: req.id, success: true, data: trResult.toJson()));
+          break;
+
+        case 'translation_set_shown':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final tsMsg = req.params['messageId'];
+          final tsShown = req.params['shown'];
+          if (tsMsg is! String || tsShown is! bool) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: messageId, shown'));
+            break;
+          }
+          final tsOk = await service.setMessageTranslationShown(tsMsg, tsShown);
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: tsOk,
+            error: tsOk ? null : 'No translation stored for this message',
+          ));
+          break;
+
+        case 'translation_shown_list':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final tlConv = req.params['conversationId'];
+          final tlTarget = req.params['targetLanguage'];
+          if (tlConv is! String || tlTarget is! String) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: conversationId, targetLanguage'));
+            break;
+          }
+          final tlShown = await service.shownTranslations(tlConv, tlTarget);
+          _sendResponse(client, IpcResponse(id: req.id, success: true, data: {
+            'items': [for (final v in tlShown.values) v.toJson()],
+          }));
+          break;
+
+        case 'translation_model_status':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final tmStatus = await service.getTranslationModelStatus();
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: tmStatus != null,
+            data: tmStatus?.toJson() ?? const {},
+            error: tmStatus == null ? 'Translation status not available' : null,
+          ));
+          break;
+
+        // THE ANSWER IS NOT THE RESULT: progress and end travel as the
+        // event `translation_status`.
+        case 'translation_model_download':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final tdFrom = req.params['sourceLanguage'];
+          final tdTo = req.params['targetLanguage'];
+          if (tdFrom is! String || tdTo is! String) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: sourceLanguage, targetLanguage'));
+            break;
+          }
+          final tdStarted =
+              await service.downloadTranslationModels(tdFrom, tdTo);
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: tdStarted,
+            error: tdStarted ? null : 'Model download not started',
+          ));
+          break;
+
+        case 'translation_model_delete':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final tdelFrom = req.params['from'];
+          final tdelTo = req.params['to'];
+          if (tdelFrom is! String || tdelTo is! String) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: from, to'));
+            break;
+          }
+          final tdelOk = await service.deleteTranslationModel(tdelFrom, tdelTo);
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: tdelOk,
+            error: tdelOk ? null : 'Model not deleted',
+          ));
+          break;
+
         // ── Multi-Device (§26) ─────────────────────────────────────────
 
         case 'list_devices':
@@ -3315,10 +3687,25 @@ class IpcServer {
             _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
             break;
           }
-          // Fire-and-forget: PQ keygen runs in background isolate.
-          // Respond immediately — rotation completes asynchronously.
-          service.rotateIdentityKeys();
-          _sendResponse(client, IpcResponse(id: req.id, success: true));
+          // Answered when the outcome is known (S472-N29); other commands of
+          // this client are not held up, `_dispatchCommand` is not awaited.
+          try {
+            final r = await service.rotateIdentityKeys();
+            _sendResponse(client, IpcResponse(
+              id: req.id,
+              success: r.outcome != KeyRotationOutcome.notStarted,
+              data: {'outcome': r.outcome.name, 'need': r.need, 'have': r.have},
+            ));
+          } catch (e) {
+            // The keys may have changed before it threw: nothing is claimed.
+            _log.error('rotate_identity_keys failed: $e');
+            _sendResponse(client, IpcResponse(
+              id: req.id,
+              success: false,
+              error: '$e',
+              data: {'outcome': KeyRotationOutcome.unknown.name},
+            ));
+          }
           break;
 
         case 'test_key_rotation_state':
@@ -3500,7 +3887,7 @@ class IpcServer {
         // the same process, the UI calls `CleonaService` directly and does
         // not pass this dispatcher at all.
         //
-        // Measured on 17.09.2026 on Node2 against the current build
+        // Measured on 17.09.2026 on a test node against the current build
         // (SHA f2bc46f4, identical to the local one):
         //   {"success": false, "error": "Unknown command: invitation_card_issue"}
         case 'invitation_card_issue':
@@ -4033,6 +4420,27 @@ class IpcServer {
           }
           await service.leaveGroupCall();
           _sendResponse(client, IpcResponse(id: req.id, success: true));
+          break;
+
+        // S461 V-2: the own-video button of the group call (owner S442
+        // E-22). Thin like `toggle_video_mute`: the logic stays in
+        // `CallService.toggleGroupVideo`; the camera opens in the window
+        // process through the video relay.
+        case 'toggle_group_video':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          await service.toggleGroupVideo();
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: true,
+            data: {
+              'isGroupVideoSending': service.isGroupVideoSending,
+              'currentGroupCall': service.currentGroupCall?.toJson(),
+            },
+          ));
           break;
 
         case 'get_group_call_state':

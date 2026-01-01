@@ -8,11 +8,13 @@
 /// it as the payload of the twin-sync envelope:
 /// ```
 /// {"s": ["<DeviceID hex>", …],           the device set the sender holds
+///  "r": bits,                             the later formats the sender reads
 ///  "b": 1,                                back after more than 7 days
 ///  "o": {"<pair>": ["<own batch, stored form with secrets, base64>", …]},
 ///  "c": [{"p": "<pair>", "r": round, "f": first index,
 ///         "k": "<capsule 1,088 B, base64>"}, …],
 ///  "x": {"<pair>": [[round, first index, positions (bit j)], …]},
+///  "e": {"<pair>": [[round, first index, "<hashes of the envelopes, base64>"], …]},
 ///  "h": {"<pair>": ["<batch of the peer, public part 1,712 B, base64>", …]}}
 /// ```
 /// Every field but `s` stands only when it is not empty. `o` carries the
@@ -20,7 +22,9 @@
 /// the secrets and the `ss_n` of the capsules taken in for them — the
 /// deposit is sealed like every own-line deposit, in the identity form with
 /// a fresh ML-KEM capsule (§4.3, §14.3 "Own batches"). `h` carries public
-/// parts only: no secret of a peer's batch travels between own devices.
+/// parts only: no secret of a peer's batch travels between own devices. `e`
+/// names the envelopes the keys in `x` opened (`prekey_shared_opened.dart`)
+/// and never stands without `x`.
 ///
 /// ── PIECES ─────────────────────────────────────────────────────────────
 /// A document longer than [kPrekeyStockPieceMax] is cut into pieces, each a
@@ -37,17 +41,13 @@ import 'package:cleona/core/crypto/secure_memory.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/prekey_batch.dart';
 import 'package:mycelium/prekey_pool.dart';
+import 'package:mycelium/prekey_shared_opened.dart';
+import 'package:mycelium/prekey_shared_port.dart' show kStockReads;
 import 'package:mycelium/prekey_store.dart' show PrekeyRecord;
+export 'package:mycelium/prekey_shared_opened.dart';
 
 /// A piece of a Type 15 is at most 32 KB (§14.3 "Return").
 const int kPrekeyStockPieceMax = 32 * 1024;
-
-/// A capsule taken in for an own batch (§4.3): the pair, the batch, the
-/// capsule's bytes.
-typedef PrekeyStockCapsule = ({String pair, PrekeyBatchId batch, Uint8List capsule});
-
-/// Own keys consumed: the positions (bit j) of one batch of one pair.
-typedef PrekeyStockConsumed = ({String pair, PrekeyBatchId batch, int positions});
 
 /// One Type 15 as it is read or built.
 final class PrekeyStockDoc {
@@ -57,10 +57,16 @@ final class PrekeyStockDoc {
   /// The sender has collected nothing for more than 7 days (§14.3 "Return").
   final bool back;
 
+  /// The later formats the sender reads (`prekey_shared_port.dart`).
+  final int reads;
+
   /// Own batches with their secrets, per pair (stored form).
   final Map<String, List<Uint8List>> own;
   final List<PrekeyStockCapsule> capsules;
   final List<PrekeyStockConsumed> consumed;
+
+  /// The envelopes the [consumed] keys opened.
+  final List<PrekeyStockOpened> opened;
 
   /// Batches of peers, public parts, per pair.
   final Map<String, List<Uint8List>> peers;
@@ -68,15 +74,25 @@ final class PrekeyStockDoc {
   PrekeyStockDoc(
       {required List<String> set,
       this.back = false,
+      this.reads = kStockReads,
       Map<String, List<Uint8List>>? own,
       List<PrekeyStockCapsule>? capsules,
       List<PrekeyStockConsumed>? consumed,
+      List<PrekeyStockOpened>? opened,
       Map<String, List<Uint8List>>? peers})
       : set = (List.of(set)..sort()),
         own = own ?? {},
         capsules = capsules ?? [],
         consumed = consumed ?? [],
+        opened = opened ?? [],
         peers = peers ?? {};
+
+  /// The hashes named for the consumed keys [x] (§14.3 "Consumption"). A
+  /// hash without a row in `x` for its batch is not taken (§20.2).
+  List<Uint8List> hashesOf(PrekeyStockConsumed x) => [
+        for (final o in opened)
+          if (o.pair == x.pair && o.batch == x.batch) ...o.hashes
+      ];
 
   /// Nothing but the set (and the flag): the notice alone.
   bool get isNotice =>
@@ -84,6 +100,7 @@ final class PrekeyStockDoc {
 
   Map<String, Object> toJson() => {
         's': set,
+        if (reads != 0) 'r': reads,
         if (back) 'b': 1,
         if (own.isNotEmpty) 'o': _bytesMap(own),
         if (capsules.isNotEmpty)
@@ -104,6 +121,7 @@ final class PrekeyStockDoc {
                   if (c.pair == p) [c.batch.round, c.batch.first, c.positions]
               ]
           },
+        if (opened.isNotEmpty) 'e': prekeyOpenedWrite(opened),
         if (peers.isNotEmpty) 'h': _bytesMap(peers),
       };
 
@@ -147,9 +165,11 @@ final class PrekeyStockDoc {
     return PrekeyStockDoc(
         set: [for (final d in s) d as String],
         back: j['b'] == 1,
+        reads: switch (j['r']) { final int r => r, _ => 0 },
         own: _readBytesMap(j['o']),
         capsules: caps,
         consumed: used,
+        opened: prekeyOpenedRead(j['e']),
         peers: _readBytesMap(j['h']));
   }
 }
@@ -159,8 +179,20 @@ final class PrekeyStockDoc {
 /// calls these).
 extension PrekeyStockApply on PrekeyPool {
   /// Deletes the consumed keys [x] names, each with every `ss_n` derived for
-  /// it, and the batch's ML-KEM secret with its last key. Returns how many.
-  int stockConsumed(PrekeyStockConsumed x, {DateTime? now}) {
+  /// it, and the batch's ML-KEM secret with its last key, and keeps [hashes]
+  /// — the envelopes the other device opened against them — against a second
+  /// copy (§4.6 item 3), all in ONE write. Returns how many keys went.
+  int stockConsumed(PrekeyStockConsumed x,
+      {List<Uint8List> hashes = const [], DateTime? now}) {
+    final at = now ?? DateTime.now();
+    final seen = <String>{};
+    final marks = [
+      for (final h in hashes)
+        // Not twice, and not beside the mark of an own opening of the same
+        // bytes: that one carries the identifier and is acknowledged again.
+        if (seen.add(base64Encode(h)) && copyOf(h, pair: x.pair, now: at) == null)
+          prekeyMarkOfOwnDevice(h, at)
+    ];
     var n = 0;
     ownApply(x.pair, (o) {
       if (o.batch.id != x.batch) return false;
@@ -173,7 +205,11 @@ extension PrekeyStockApply on PrekeyPool {
         }
       }
       return any;
-    }, now: now);
+    }, now: at, marks: marks);
+    if (marks.isNotEmpty) {
+      report?.call('prekeys: ${marks.length} envelope(s) another own device '
+          'opened kept against a second copy (§4.6 item 3, §14.3)');
+    }
     return n;
   }
 
@@ -284,15 +320,20 @@ typedef PrekeyStockPiece = ({PrekeyStockDoc doc, List<String> keys});
 /// [items] packed into documents of at most [kPrekeyStockPieceMax] bytes,
 /// each naming [set]; [back] rides on the first. [notice]: one document even
 /// when there is nothing to carry. Empty when there is nothing to place.
+/// [values]: the entries by their key — a consumed one names its envelopes
+/// there ([prekeyUsedHashes]), and they stand in the piece of their keys.
 List<PrekeyStockPiece> prekeyStockPieces(List<String> set, List<PrekeyStockItem> items,
-    {bool notice = false, bool back = false}) {
+    {bool notice = false, bool back = false, Map<String, String> values = const {}}) {
   final out = <PrekeyStockPiece>[];
   PrekeyStockDoc fresh() => PrekeyStockDoc(set: set, back: back && out.isEmpty);
   var doc = fresh();
   var keys = <String>[];
   var size = doc.encode().length;
   for (final i in items) {
-    final add = _sizeOf(i);
+    final hashes = i.consumed == null ? const <Uint8List>[] : prekeyUsedHashes(values[i.key]);
+    // 44 characters per hash, the pair and the JSON around them.
+    final add = _sizeOf(i) +
+        (hashes.isEmpty ? 0 : hashes.length * 44 + i.consumed!.pair.length + 96);
     if (keys.isNotEmpty && size + add > kPrekeyStockPieceMax) {
       out.add((doc: doc, keys: keys));
       doc = fresh();
@@ -302,7 +343,10 @@ List<PrekeyStockPiece> prekeyStockPieces(List<String> set, List<PrekeyStockItem>
     if (i.own case final o?) (doc.own[i.pair!] ??= []).add(o);
     if (i.peer case final h?) (doc.peers[i.pair!] ??= []).add(h);
     if (i.capsule case final c?) doc.capsules.add(c);
-    if (i.consumed case final x?) doc.consumed.add(x);
+    if (i.consumed case final x?) {
+      doc.consumed.add(x);
+      if (hashes.isNotEmpty) doc.opened.add((pair: x.pair, batch: x.batch, hashes: hashes));
+    }
     keys.add(i.key);
     size += add;
   }

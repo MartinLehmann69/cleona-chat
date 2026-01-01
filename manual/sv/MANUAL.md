@@ -587,9 +587,11 @@ den tillbaka till enskild sändning.
 
 ### Bilder i grupper och kanaler
 
-I inställningarna för en grupp eller en kanal ställer du in med "Ladda
-alltid bilder" om bilder ska laddas direkt eller först när du trycker
-på en.
+I inställningarna för varje chatt, grupp och kanal hittar du under
+"Auto-nedladdningsgränser" samma rader som i "Nedladdningsinställningar".
+Varje rad följer först enheten; ändrar du den gäller ditt val bara i den
+chatten. Ställer du "Bilder" på "Av" där laddas bilder först när du trycker på
+en.
 
 ### Bjud in medlemmar
 
@@ -652,6 +654,15 @@ du är över 18.
 
 För offentliga kanaler kan du bestämma om innehållet klassas som
 "Ej för unga".
+
+**Väntetid före den första offentliga kanalen:** För att skapa en offentlig
+kanal, anmäla innehåll eller vara med och avgöra i en jury behöver Cleona en
+anonym registrering. Den skapas så snart du slår på "Jag är över 18" i
+inställningarna, och träder i kraft först när andra enheter i nätverket har
+bekräftat den. Det tar oftast några minuter, ibland upp till en halvtimme.
+Slå därför helst på inställningen tidigt. Så länge registreringen ännu inte
+har trätt i kraft visar inställningarna under "Registrering för att anmäla och
+delta i juryn" meddelandet "Registrerad, åldern är ännu inte bekräftad".
 
 ### Rapportera innehåll
 
@@ -1118,9 +1129,12 @@ för enheten; språket (automatiskt eller fast) per identitet.
 
 ### Automatisk hämtning
 
-Du kan ställa in från vilken storlek media ska hämtas
-automatiskt. Så kan du till exempel låta bilder laddas automatiskt, men
-själv bestämma vid stora videos.
+I "Nedladdningsinställningar" ställer du in per typ -- bilder, videor, filer,
+röstmeddelanden -- upp till vilken storlek Cleona laddar av sig själv. Större
+media laddas först när du trycker på dem. "Bilder utan storleksgräns" tar bort
+gränsen bara för bilder. På mobilnätet laddas bara små bilder under 256 KB av
+sig själva, om du inte slår på "Mobildata". Står "Bilder" på "Av" laddas ingen
+bild av sig själv. I varje chatt kan du avvika från detta.
 
 ### Enheter
 

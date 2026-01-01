@@ -15,6 +15,7 @@
 // the statements below ran there unchanged until S403.
 
 import 'dart:convert';
+import 'dart:io' show pid;
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -22,6 +23,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'package:cleona/core/codec/compression.dart';
 import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/core/storage/store_syncer.dart';
 
 /// Lower bound of the SQLite version. **Normative** (§21.4): CVE-2026-11822
 /// and CVE-2026-11824 are memory errors in FTS5, fixed in
@@ -45,7 +47,21 @@ abstract class EncryptedStore {
   @protected
   final CLogger log;
 
-  EncryptedStore(this.db, this.log);
+  /// Makes this file durable off the main loop (S468 ST-1,
+  /// `store_syncer.dart`); `null` when the store was not opened from a path.
+  final StoreSyncer? _syncer;
+
+  /// [path] and [key]: the file and its key, for the isolate that makes it
+  /// durable ([StoreSyncer]). The connection itself does not wait for the
+  /// disk ([openDatabase]).
+  EncryptedStore(this.db, this.log, {String? path, Uint8List? key})
+      : _syncer = path != null && key != null
+            ? StoreSyncer(path, key, log, path.split(RegExp(r'[/\\]')).last,
+                () => db.select('SELECT total_changes() c;').first['c'] as int)
+            : null;
+
+  /// Completes once everything this connection committed is on the disk.
+  Future<void> durable() => _syncer?.durable() ?? Future<void>.value();
 
   // ── Slow statements (S451, a MEASUREMENT) ─────────────────────────
   //
@@ -63,8 +79,13 @@ abstract class EncryptedStore {
 
   /// Runs [statement] of [kind] on [area] and warns if it was slow.
   @protected
-  T timed<T>(String kind, String area, T Function() statement) =>
-      timedOn(log, '$runtimeType', kind, area, statement);
+  T timed<T>(String kind, String area, T Function() statement) {
+    final result = timedOn(log, '$runtimeType', kind, area, statement);
+    if (_kWrites.contains(kind)) _syncer?.wrote(); // bounds the log (S468 ST-1)
+    return result;
+  }
+
+  static const Set<String> _kWrites = {'put', 'remove', 'remove prefix', 'commit'};
 
   /// [timed] for a moment without a store instance (opening the file).
   @protected
@@ -76,14 +97,18 @@ abstract class EncryptedStore {
     } finally {
       final ms = watch.elapsedMilliseconds;
       if (ms > kSlowStatementMs) {
-        log.warn('slow store statement: $store $kind (area $area) took $ms ms');
+        // S466 P-B-IPC measurement: daemon, GUI and cleona-ipc write into
+        // the same log file; the process id tells whose statement waited.
+        log.warn('slow store statement: $store $kind (area $area) took $ms ms '
+            '(pid $pid)');
       }
     }
   }
 
   /// Opens (or creates) the database file under [path] and returns the
-  /// handle — keyed, in WAL mode, with `synchronous = FULL`. The schema is
-  /// the caller's.
+  /// handle — keyed, in WAL mode, with `synchronous = NORMAL` and no
+  /// automatic checkpoint: durability and checkpoints are the job of the
+  /// store's [StoreSyncer] (S468 ST-1). The schema is the caller's.
   ///
   /// [key] are the **raw 32 bytes** of a seed-derived key. It is passed
   /// as `PRAGMA hexkey`, not as `PRAGMA key`: `key` expects a
@@ -128,7 +153,12 @@ abstract class EncryptedStore {
 
       db.execute('PRAGMA journal_mode = WAL;');
       db.execute('PRAGMA foreign_keys = ON;');
-      db.execute('PRAGMA synchronous = FULL;');
+      // S468 ST-1: a commit appends to the write-ahead log and does not wait
+      // for the disk; the isolate of [StoreSyncer] makes it durable and runs
+      // the checkpoints. With FULL a stalled disk stopped the main loop for
+      // up to 30.6 s (S468-RCA-F23.md, ST-1).
+      db.execute('PRAGMA synchronous = NORMAL;');
+      db.execute('PRAGMA wal_autocheckpoint = 0;');
       return db;
     } catch (e) {
       db.close();
@@ -327,7 +357,7 @@ abstract class EncryptedStore {
       if (ms > kSlowStatementMs) {
         log.warn('slow store statement: $runtimeType keys (area $area) took '
             '$ms ms, first row after ${firstMs ?? ms} ms, '
-            '${out.length} row(s)');
+            '${out.length} row(s) (pid $pid)');
       }
     }
   }
@@ -485,5 +515,13 @@ abstract class EncryptedStore {
       .map((r) => r.values.first.toString())
       .join('; ');
 
-  void close() => db.close();
+  void close() => closeConnection();
+
+  /// Ends the isolate first, then the connection — the last one on the file
+  /// checkpoints and removes the log (SQLite).
+  @protected
+  void closeConnection() {
+    _syncer?.close();
+    db.close();
+  }
 }

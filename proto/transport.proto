@@ -543,6 +543,23 @@ enum MessageType {
   // `event.unknownType`); they hold no directory entry it could go into.
   MT_CHANNEL_ADMIN_PSEUDONYM    = 217;
 
+  // ── The private door (§11.6a; D-176 (1), S457 E-34) ─────────
+  // The door list of a private door to a chosen contact — the codec of
+  // `mycelium/lib/door_for_contacts.dart` (count 0–3, count 0 revokes). Sent only
+  // to a contact that showed `kCapPrivateDoor` (256). 4.2.8, 4.2.9 and
+  // 4.2.10 would discard the type as unknown (`handleApplicationFrame`,
+  // `event.unknownType`) — and never show the bit, so none is sent to them.
+  MT_PRIVATE_DOOR               = 218;
+
+  // ── The private WebRTC door (§11.6a; D-176 (2), S461 E-20/E-24) ──
+  // The WebRTC door list of a private door to a chosen contact — the codec
+  // of `mycelium/lib/webrtc_door_for_contacts.dart` (count 0–3, count 0 revokes).
+  // A type of its own because a 4.2.11 reader of 218 reads the whole payload
+  // as a 0x07 list and would drop it — TLS doors included. Sent only to a
+  // contact that showed `kCapPrivateWebrtcDoor` (1024); 4.2.8–4.2.11 never
+  // show it and would discard the type as unknown.
+  MT_PRIVATE_WEBRTC_DOOR        = 219;
+
   // Deferred Key Exchange + First-CR-Mailbox — S368 RESERVED
   // The first-CR post box lived on DHT peers; V4.1 has the
   // secure store for that. ZERO occurrences each in `lib/`+`bin/` on both branches.

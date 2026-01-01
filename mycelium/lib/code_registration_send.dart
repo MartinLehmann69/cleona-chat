@@ -36,6 +36,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/code_registration.dart';
+import 'package:mycelium/code_registration_order.dart';
 import 'package:mycelium/neighbour.dart';
 import 'package:mycelium/spoken_address.dart';
 import 'package:mycelium/trace.dart' show traceOn;
@@ -50,10 +51,6 @@ class _Round {
 
   /// `day/piece` -> the answer its request waits for (`silence.dart`).
   final Map<String, Completer<void>> answers = {};
-
-  /// `address:port` each sending of this round went to — a `0x25` from any
-  /// of them answers it.
-  final Set<String> sentTo = {};
 
   /// Who waits for the piece carrying a code ([RegistrationSend.whenRegistered]).
   final List<_Waiter> waiters = [];
@@ -91,6 +88,7 @@ class RegistrationSend {
   /// if it is gone.
   final Neighbour? Function(int id) _neighbour;
   final bool Function(InternetAddress a) _speaks;
+  final bool Function(int id) _stands; // still a neighbour, seated or not
 
   /// Where a piece is repeated and given up (§11.3a).
   final Silence _silence;
@@ -109,8 +107,14 @@ class RegistrationSend {
   /// the byte showed the keeper capability (§16.2.5, R-1 a).
   void Function(int id, CardAddress by, bool? evidenced, bool keeper)? onEvidence;
 
+  /// A piece to the neighbour with [Neighbour.id] [id] ended without `0x25`
+  /// at every address: that neighbour's next answer is the edge for the list
+  /// once more (§8.1, D-198; `Registrants.unheard`).
+  void Function(int id)? onUnanswered;
+
   /// By [Neighbour.id].
   final Map<int, _Round> _rounds = {};
+  final AnswerOrder _order = AnswerOrder(); // which sending a `0x25` answers
 
   /// The one address this device speaks to each neighbour under (S448 FE-P2-3):
   /// `0x24`, keep-alive and `0x48` go there (`spoken_address.dart`).
@@ -146,11 +150,12 @@ class RegistrationSend {
   RegistrationSend(this._out,
       {required Neighbour? Function(int id) neighbour,
       required bool Function(InternetAddress a) speaks,
+      required bool Function(int id) stands,
       required Silence silence,
       required void Function(InternetAddress a, int port) confirm,
       required void Function(String) report})
       : _neighbour = neighbour,
-        _speaks = speaks,
+        _speaks = speaks, _stands = stands,
         _silence = silence,
         _confirm = confirm,
         _report = report;
@@ -194,7 +199,8 @@ class RegistrationSend {
             port: to.port,
             send: (ip, port) {
               final at = '${ip.address}:$port';
-              r.sentTo.add(at);
+              _order.sent(at, key, r);
+              spoken.asked(id, ip, port); // S469 RCA25-1
               if (traceOn) {
                 _report('TRACE open 0x24 to $at (neighbour id $id, last '
                     '0x25 from ${answeredByText(id)})');
@@ -205,7 +211,9 @@ class RegistrationSend {
               return _out(registrationPacket(p),
                   CardAddress(Uint8List.fromList(ip.rawAddress), port));
             },
-            cancelled: () => !identical(_rounds[id], r),
+            // Not repeated for an entry that is gone or joined into another:
+            // the node would move the device to this old address (RCA25-5).
+            cancelled: () => !identical(_rounds[id], r) || !_stands(id) || _order.spared(key, r),
             what: '0x24 registration $what')
         .then((_) => _askEnded(r, id, key)));
   }
@@ -217,6 +225,7 @@ class RegistrationSend {
     final piece = r.open.remove(key);
     if (piece != null) {
       unanswered++;
+      onUnanswered?.call(id); // before the waiters: one may start a new list
       final n = _neighbour(id);
       if (n == null) _held.remove(id);
       _report('0x24 registration: a piece without 0x25 at every address'
@@ -230,6 +239,8 @@ class RegistrationSend {
     }
     if (r.open.isEmpty) {
       _rounds.remove(id);
+      _order.forgetUnless((x) => _rounds.values.any((r) => identical(r, x)));
+      spoken.ended(id);
       for (final then in r.ended) {
         then(r.anyAnswered);
       }
@@ -311,37 +322,37 @@ class RegistrationSend {
       return false;
     }
     final key = _keyOf(a.day, a.piece);
-    for (final e in _rounds.entries) {
-      final r = e.value;
-      if (!r.sentTo.contains(at)) continue;
-      final piece = r.open.remove(key);
-      if (piece == null) continue;
-      answered++;
-      r.anyAnswered = true;
-      final by = CardAddress(Uint8List.fromList(from.rawAddress), port);
-      _answeredBy[e.key] = by;
-      spoken.answered(e.key, from, port);
-      _answeredAt[e.key] = DateTime.now();
-      _hold(e.key, piece); // before [_confirm]: its listeners read [holds]
-      final done = [for (final w in r.waiters) if (_holds(piece, w.$1)) w];
-      r.waiters.removeWhere(done.contains);
-      final wait = r.answers[key];
-      if (wait != null && !wait.isCompleted) wait.complete();
-      _report('0x25 registered from $at: day ${a.day} piece ${a.piece + 1}, '
-          '${r.open.length} piece(s) still open');
-      // D-113: before [_confirm], so a seat edge it starts sees the statement.
-      onEvidence?.call(e.key, by, a.evidenced, a.keeper);
-      _confirm(from, port); // its listeners may start the next edge
-      final rk = a.recordKey;
-      if (rk != null) onRecordKey?.call(by, rk);
-      for (final w in done) {
-        w.$2(by);
-      }
-      return true;
+    final first = _order.answered(at, key);
+    final e = _rounds.entries.where((x) => identical(x.value, first)).firstOrNull;
+    final piece = e?.value.open.remove(key);
+    if (e == null || piece == null) {
+      _report('0x25 from $at for day ${a.day} piece ${a.piece + 1} answers '
+          '${first == null ? "no open piece" : "an earlier sending"} — discarded');
+      return false;
     }
-    _report('0x25 from $at for day ${a.day} piece ${a.piece + 1} answers no '
-        'open piece — discarded');
-    return false;
+    final r = e.value;
+    answered++;
+    r.anyAnswered = true;
+    final by = CardAddress(Uint8List.fromList(from.rawAddress), port);
+    _answeredBy[e.key] = by;
+    spoken.answered(e.key, from, port);
+    _answeredAt[e.key] = DateTime.now();
+    _hold(e.key, piece); // before [_confirm]: its listeners read [holds]
+    final done = [for (final w in r.waiters) if (_holds(piece, w.$1)) w];
+    r.waiters.removeWhere(done.contains);
+    final wait = r.answers[key];
+    if (wait != null && !wait.isCompleted) wait.complete();
+    _report('0x25 registered from $at: day ${a.day} piece ${a.piece + 1}, '
+        '${r.open.length} piece(s) still open');
+    // D-113: before [_confirm], so a seat edge it starts sees the statement.
+    onEvidence?.call(e.key, by, a.evidenced, a.keeper);
+    _confirm(from, port); // its listeners may start the next edge
+    final rk = a.recordKey;
+    if (rk != null) onRecordKey?.call(by, rk);
+    for (final w in done) {
+      w.$2(by);
+    }
+    return true;
   }
 
   void stop() {
@@ -350,6 +361,7 @@ class RegistrationSend {
     }
     final ended = [for (final r in _rounds.values) ...r.ended];
     _rounds.clear();
+    _order.forgetUnless((_) => false);
     for (final then in ended) {
       then(false);
     }

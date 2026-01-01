@@ -37,6 +37,7 @@ import 'dart:typed_data';
 
 import 'package:mycelium/prekey_pool.dart'; // exports prekey_own_batch.dart
 import 'package:mycelium/prekey_store.dart';
+import 'package:mycelium/prekey_take_after.dart';
 
 /// The key of the round in the handover document.
 const String kPrekeyHandoverRound = 'r';
@@ -97,6 +98,7 @@ extension PrekeyHandover on PrekeyPool {
         }
       }
     }
+    takeAfterBegin(); // §14.3: the set this device joins is not settled yet
     store.roundKeep(round);
     var count = 0;
     for (final e in taken.entries) {
@@ -128,6 +130,7 @@ extension PrekeyHandover on PrekeyPool {
   bool prekeyRoundTake(int round, {DateTime? now}) {
     final before = store.round();
     if (round <= before) return false;
+    takeAfterRound(now ?? DateTime.now()); // BEFORE the round is kept (§4.6)
     store.roundKeep(round);
     sweep(now: now); // §14.3: the own stock of the old round goes at once
     report?.call('prekeys: round $before → $round taken from the key packet, '

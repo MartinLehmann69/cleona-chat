@@ -17,6 +17,7 @@ import 'package:mycelium/bulk_disk.dart';
 import 'package:mycelium/bulk_hold.dart';
 import 'package:mycelium/bulk_piece.dart';
 import 'package:mycelium/bulk_place.dart';
+import 'package:mycelium/bulk_rate.dart' show bulkRateIsMark;
 import 'package:mycelium/board_node.dart' show NodeAnswer;
 import 'package:mycelium/card.dart' show CardAddress;
 import 'package:mycelium/host_network.dart' show HostNetwork;
@@ -32,8 +33,10 @@ import 'package:mycelium/host_stream.dart' show streamDispatch;
 class HostMedia {
   final Node node;
 
-  /// `R_bulk` for everything this node sends on lane 3 — placed pieces and
-  /// pieces handed out alike.
+  /// `R_bulk` for the pieces this node hands out as a holder to a collector
+  /// without the sign, and the start of every pass with marks, which then
+  /// runs at its own rate (`bulk_hand_out.dart`, S457 F-6 stage 2). Placing
+  /// runs at its own rate per holder (`bulk_place_run.dart`, stage 1).
   final BulkPace pace = BulkPace();
   late final BulkHolder holder;
   late final BulkPlacer placer;
@@ -91,13 +94,17 @@ class HostMedia {
         disk: disk,
         pace: pace,
         report: report);
-    placer = BulkPlacer(
-        send: send, pace: pace, report: report, silence: node.silence);
+    placer = BulkPlacer(send: send, report: report, silence: node.silence);
     _send = send;
     node.mediaReception = receive;
-    node.addCollectEdge((_, __) {
+    node.addCollectEdge((only, __) {
+      // The edge "a new neighbour" asks that neighbour alone (§8.2): it is
+      // a moment of a collection only where the neighbour is a named holder.
+      final fresh = only == null
+          ? null
+          : [for (final (a, port) in only) CardAddress(a.rawAddress, port)];
       for (final c in List.of(_collectors.values)) {
-        c.ask();
+        c.ask(fresh);
       }
       onEdge?.call();
     });
@@ -153,11 +160,14 @@ class HostMedia {
     if (p.isEmpty) return;
     final k = p[0];
     if (kinds.isStream(k)) return streamDispatch(node, p, a); // lane 2, §17.6
-    if (k == kinds.kBulkHold || k == kinds.kBulkCollect) {
+    // 0x5B (S457 F-6 stage 2): the collector's mark goes to the holder, the
+    // holder's head to the collectors (`bulk_rate.dart`).
+    if (k == kinds.kBulkHold || k == kinds.kBulkCollect || bulkRateIsMark(p)) {
       holder.receive(p, a);
     } else if (k == kinds.kBulkHeld) {
       placer.receive(p, a);
-    } else if (k == kinds.kMediaPiece || k == kinds.kBulkNothingHere) {
+    } else if (k == kinds.kMediaPiece || k == kinds.kBulkNothingHere ||
+        k == kinds.kBulkRate) {
       // A packet names its transfer, not an identity: every collector that
       // has this transfer open takes it, the others ignore it.
       for (final c in List.of(_collectors.values)) {

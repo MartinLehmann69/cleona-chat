@@ -82,7 +82,7 @@ extension CleonaServiceSharedSettings on CleonaService {
   /// registration goes out now (§16.3 "registers the role pseudonym
   /// proactively when 'I am over 18' is activated"); a change of an existing
   /// one waits for the next edge (§16.5, owner E-22 "a"). A switch taken
-  /// over from another own device ([_sharedApply]) feeds nothing here: the
+  /// over from another own device ([_sharedApply]) sends nothing here: the
   /// device that switched registers, and every own device derives the same
   /// pseudonym and the same object.
   void _registrationAfterFlags() {

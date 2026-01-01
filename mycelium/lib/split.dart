@@ -144,6 +144,7 @@ class Splitter {
 
   /// End marks sent as recipient — for probes and §25, read only.
   int endMarksSent = 0;
+  int transmissionsSent = 0, transmissionsReceived = 0; // §25.5, §11.2
 
   /// Whether the shell still holds packets for a hop (set by [attach]).
   bool Function(InternetAddress, int) _held = (_, __) => false;
@@ -220,9 +221,11 @@ class Splitter {
   /// transmission (forwarding, a holder handing out), bounded per target
   /// (§20.2) — beyond the bound it ends [SendEnd.refused] at once. The
   /// future tells how it ended. After [finish] nothing new is accepted.
+  /// [ended]: whether its sending has ended — then one still waiting is withdrawn (§7.1).
   Future<SendEnd> send(Uint8List data, InternetAddress target, int targetPort,
-      {bool foreign = false}) {
+      {bool foreign = false, bool Function()? ended}) {
     if (_ending) return Future.value(SendEnd.unreachable);
+    transmissionsSent++;
     final parts = splitUp(data);
     if (parts.length == 1) {
       _wire.send(parts.single, target, targetPort);
@@ -230,7 +233,7 @@ class Splitter {
           ? flow.heldSingle(target, targetPort)
           : Future.value(SendEnd.sent);
     }
-    final end = flow.offer(parts, target, targetPort, data.length, foreign: foreign);
+    final end = flow.offer(parts, target, targetPort, data.length, foreign: foreign, ended: ended, acknowledges: isAcknowledgement(ended) || isAcknowledgement(data), same: sameAcknowledgement(data, ended));
     traceTransmissionTag(end, parts.first, parts.length); // the forwarder's line
     return end;
   }
@@ -305,6 +308,7 @@ class Splitter {
     // The end mark (§11.3), once for 2+ parts, AFTER the hand-on: a holder's
     // `0x31` leaves before it (§8.2, S399 step 4).
     traceSplitWhole(_say, s.identifier, s.count, result, s.from, s.fromPort); // TEMPORARY S427
+    transmissionsReceived++;
     try {
       onShipment(result, s.from, s.fromPort);
     } finally {

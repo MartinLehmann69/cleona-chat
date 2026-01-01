@@ -178,6 +178,8 @@ class MessageType extends $pb.ProtobufEnum {
   static const MessageType MT_CALL_CHAT = MessageType._(215, _omitEnumNames ? '' : 'MT_CALL_CHAT');
   static const MessageType MT_REMOTE_CONTROL_INPUT = MessageType._(216, _omitEnumNames ? '' : 'MT_REMOTE_CONTROL_INPUT');
   static const MessageType MT_CHANNEL_ADMIN_PSEUDONYM = MessageType._(217, _omitEnumNames ? '' : 'MT_CHANNEL_ADMIN_PSEUDONYM');
+  static const MessageType MT_PRIVATE_DOOR = MessageType._(218, _omitEnumNames ? '' : 'MT_PRIVATE_DOOR');
+  static const MessageType MT_PRIVATE_WEBRTC_DOOR = MessageType._(219, _omitEnumNames ? '' : 'MT_PRIVATE_WEBRTC_DOOR');
 
   static const $core.List<MessageType> values = <MessageType> [
     MT_TEXT,
@@ -272,6 +274,8 @@ class MessageType extends $pb.ProtobufEnum {
     MT_CALL_CHAT,
     MT_REMOTE_CONTROL_INPUT,
     MT_CHANNEL_ADMIN_PSEUDONYM,
+    MT_PRIVATE_DOOR,
+    MT_PRIVATE_WEBRTC_DOOR,
   ];
 
   static final $core.Map<$core.int, MessageType> _byValue = $pb.ProtobufEnum.initByValue(values);

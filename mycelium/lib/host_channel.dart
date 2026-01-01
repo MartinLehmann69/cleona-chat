@@ -10,8 +10,13 @@
 ///
 /// Who keeps (§16.2.5 "Keepers"): an always-on desktop installation with
 /// evidenced reachability (§11.8a) — the same test as the lane-2 volunteer
-/// (`host_stream.dart`, D-31) and the desktop holder of lane 3; a
-/// retention-bounded node never keeps.
+/// (`host_stream.dart`, D-31) and the desktop holder of lane 3. S459 E-11:
+/// a phone keeps too, while an address family of it is found open from
+/// outside (§8.1, §7.3 — the board's proof alone does not do) and it is not
+/// in data-saving mode on a metered link — the test of a phone holder of
+/// lane 3 (D-30, D-32, `bulk_hold.dart`); a phone that does not keep stays
+/// silent to a question and a fetch, so that the member goes on to the next
+/// keeper (§16.2.5 step 4).
 ///
 /// A nudge names no identity, only a pair code: it is offered to every
 /// mailbox until one opens it, and that mailbox's application gets it
@@ -25,13 +30,15 @@ import 'dart:typed_data';
 import 'package:mycelium/board_node.dart' show NodeAnswer;
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/channel_collect.dart';
+import 'package:mycelium/channel_count.dart';
 import 'package:mycelium/channel_deposit.dart';
 import 'package:mycelium/channel_keeper.dart';
 import 'package:mycelium/channel_relay.dart';
 import 'package:mycelium/device_records.dart';
 import 'package:mycelium/host.dart';
-import 'package:mycelium/host_media.dart' show bulkOwnAddresses;
-import 'package:mycelium/node_helpers.dart' show ownTarget;
+import 'package:mycelium/host_media.dart' show bulkFamilyOpen, bulkOwnAddresses;
+import 'package:mycelium/node_helpers.dart' show isPrivate, ownTarget;
+import 'package:mycelium/node_hop.dart';
 import 'package:mycelium/split_flow.dart' show SendEnd;
 import 'package:mycelium/host_stream.dart';
 import 'package:mycelium/kinds.dart' as kinds;
@@ -59,14 +66,49 @@ class HostChannel {
   /// for probes.
   late Object? Function(Uint8List packet, CardAddress to) send = node.rawSend;
 
+  /// S459 E-11: this node is a phone — set by the app seam on the phone
+  /// class (`mycelium_seam.dart`), as it sets the lane-3 class.
+  bool phone = false;
+
+  /// D-32 for a phone: whether it may hold and hand out now (not in
+  /// data-saving mode on a metered link) — set by the app seam.
+  bool Function() serveAllowed = () => true;
+
+  /// Whether [InternetAddressType] is found open from outside (open check of
+  /// §8.1, or a mapping or pinhole the router granted) — wired from the host
+  /// network ([HostChannelWire.channelWireUp]); without one, none is.
+  bool Function(InternetAddressType family) familyOpen = (_) => false;
+
   /// Whether this node keeps; see the library comment. Replaceable for
   /// probes.
   late bool Function() keeps = () {
     final s = HostStream.of(node);
-    final k = s.volunteer && s.reachable();
+    // S459 E-11 (§16.2.5 "Keepers"): a phone keeps while a family is open.
+    final k = phone
+        ? (familyOpen(InternetAddressType.IPv4) ||
+                familyOpen(InternetAddressType.IPv6)) &&
+            serveAllowed()
+        : s.volunteer && s.reachable();
     _keepsNoted(k, s);
     return k;
   };
+
+  /// S459 E-11 (§16.2.5 "Keepers", §11.8a): the address this node names for
+  /// itself on its own keeper list — its public address when that family is
+  /// found open, else a global address of an open family; a phone behind a
+  /// translator with open IPv6 names its IPv6.
+  CardAddress? ownKeeperAddress() {
+    final pub = node.publicAddress;
+    InternetAddressType of(CardAddress a) => a.address.length == 4
+        ? InternetAddressType.IPv4
+        : InternetAddressType.IPv6;
+    if (pub != null && familyOpen(of(pub))) return pub;
+    for (final a in bulkOwnAddresses(node)) {
+      final ip = InternetAddress.fromRawAddress(Uint8List.fromList(a.address));
+      if (!isPrivate(ip) && !ip.isLoopback && familyOpen(ip.type)) return a;
+    }
+    return pub;
+  }
 
   /// Measurement S447 K-1 (no behaviour): the parts of [keeps], written
   /// once at the first evaluation and again whenever they change — at an
@@ -76,7 +118,8 @@ class HostChannel {
   String? _keepsLast;
   void _keepsNoted(bool k, HostStream s) {
     final b = node.board;
-    final line = 'keeps $k — volunteer ${s.volunteer}, '
+    final line = 'keeps $k — ${phone ? 'phone, serve allowed ${serveAllowed()}, ' : ''}'
+        'volunteer ${s.volunteer}, '
         'reachable ${s.reachable()} (${keepsOpen()}, '
         'board mapping proven ${b?.mappingProven ?? 'no board'}, '
         'board passive proof ${b?.passiveProven ?? 'no board'})';
@@ -107,6 +150,7 @@ class HostChannel {
 
   Object? _out(Uint8List p, CardAddress to) {
     if (!ownTarget(node, to)) {
+      count.out(p); // S457 measurement: only what reaches the wire
       return p.isNotEmpty && p[0] == kinds.kChannelEntry
           ? _reported(send(p, to), 'keeper hand-out 0x66', p, to)
           : send(p, to);
@@ -119,27 +163,31 @@ class HostChannel {
   late final ChannelKeeper keeper = ChannelKeeper(
       send: _out,
       allowed: () => keeps(),
+      // S459 E-11: a phone that does not keep is silent (§16.2.5 step 4).
+      silentWhenNot: () => phone,
       ownAddresses: () => bulkOwnAddresses(node),
       records: records,
       report: node.report);
   /// The deposit asks through the silence building block like every request
-  /// (§11.3a); its own instance only so that it learns WHICH keeper address
-  /// the readiness declared failed — the one the owner's next list leaves
-  /// out (§16.2.5 "Keepers").
-  late final ChannelDepositor depositor = ChannelDepositor(
-      send: _out,
-      silence: Silence(
+  /// (§11.3a), through its own instance. It learns WHICH keeper address was
+  /// declared failed — the one the owner's next list leaves out (§16.2.5
+  /// "Keepers") — from both: from its own after the repeats of a hold, from
+  /// the node's after those of the handshake towards the keeper.
+  late final ChannelDepositor depositor = _depositorMade();
+
+  ChannelDepositor _depositorMade() {
+    final own = Silence(
         addressesOf: (a, p) => sameNode(node.neighbourhood, a, p, node.speaks),
-        failed: (a, p, {silentNow = const {}}) {
-          final counted = node.readiness.addressFailed(a, p, silentNow: silentNow);
-          if (counted) depositor.declared.add('${a.address}:$p');
-          return counted;
-        },
+        failed: node.readiness.addressFailed,
         report: node.report,
         // Its answers stamp at the node's one place (§11.8.4, O-3).
-        onAnswered: (a, p) => node.silence.answeredBy(a, p),
-      ),
-      report: node.report);
+        onAnswered: (a, p) => node.silence.answeredBy(a, p));
+    final d = ChannelDepositor(send: _out, silence: own, report: node.report);
+    own.onDeclared.add(d.declaredFailed);
+    node.silence.onDeclared.add(d.declaredFailed);
+    return d;
+  }
+
   /// This node's fixed neighbours (§5.2), through which it collects (§8.1
   /// "Collecting through the own fixed neighbour") — replaceable for probes.
   late List<CardAddress> Function() fixedNeighbours = () => [
@@ -153,6 +201,8 @@ class HostChannel {
       relays: () => fixedNeighbours(),
       registered: _registeredAt,
       local: (k) => ownTarget(node, k),
+      // F-10 a (§16.2.5 step 4): the own keeper store, read without a packet.
+      ownStore: (v) => keeper.heldUnder(v),
       report: node.report);
 
   /// Whether [relay] holds this device's registration (§8.1: it takes a
@@ -176,12 +226,21 @@ class HostChannel {
     });
   }
 
-  /// This node as a fixed neighbour that relays its devices' collection
-  /// (§8.1): only for a device that has registered codes here.
+  /// This node as a hop (`channel_relay.dart`): it relays its devices'
+  /// collection (§8.1) and post-box packets (§8.2, `node_hop.dart`).
   late final ChannelRelay relay = ChannelRelay(
-      toKeeper: (p, to) => send(p, to),
-      toDevice: (p, to) => _reported(node.rawSend(p, to, foreign: true),
-          'relayed answer 0x27', p, to),
+      toKeeper: (p, to) {
+        count.out(p); // S457 measurement
+        return send(p, to);
+      },
+      toHolder: (p, to) => hopToHolder(node, p, to),
+      sameNode: (asked, from) => hopSameNode(node, asked, from),
+      arriving: (holder) => hopArriving(node, holder),
+      toDevice: (p, to) {
+        count.out(p); // S457 measurement
+        return _reported(node.rawSend(p, to, foreign: true),
+            'relayed answer 0x27', p, to);
+      },
       silence: node.silence,
       registered: (a, port) => node.codeRoute.table.deviceAt(a, port) != null,
       isSelf: (k) => ownTarget(node, k) || bulkOwnAddresses(node).any(k.equal),
@@ -197,6 +256,10 @@ class HostChannel {
   /// Nudges opened and handed on — for probes and the statistics (§25).
   int nudgesIn = 0;
 
+  /// S457 measurement: the packets of the shared key at this node
+  /// (`channel_count.dart`, beta network only).
+  final ChannelCount count = ChannelCount();
+
   HostChannel._(this.node);
 
   static HostChannel of(Node node) => _channels[node] ??= HostChannel._(node);
@@ -206,6 +269,12 @@ class HostChannel {
   void receive(Uint8List p, InternetAddress from, int port, bool forwarded,
       List<Mailbox> mailboxes) {
     if (p.isEmpty) return;
+    // S457 measurement: what arrived here off the wire (an own packet comes
+    // through [_out] and was not counted there).
+    if (count.on &&
+        !ownTarget(node, CardAddress(Uint8List.fromList(from.rawAddress), port))) {
+      count.into(p);
+    }
     if (p[0] == kinds.kChannelNudge) {
       for (final m in mailboxes) {
         final opened = m.nudgeOpen(p);
@@ -234,6 +303,9 @@ class HostChannel {
       case kinds.kCollectRelay:
         relay.onRelay(p, at);
       case kinds.kRelayedAnswer:
+        // §8.2: a holder's answer is the post box's; "relays" and "no
+        // answer" carry no identifier and go to both.
+        if (node.postBoxDeposit.ways?.onRelayed(p, (from, port)) ?? false) return;
         collector.onRelayed(p, at);
     }
   }
@@ -246,6 +318,8 @@ extension HostChannelWire on Host {
     // R-1 a: what this node shows its registering devices in the `0x25` —
     // read on call, so a probe's replaced [HostChannel.keeps] counts.
     node.keeperCapableFrom(() => c.keeps());
+    // S459 E-11: a phone keeps while a family is found open (read on call).
+    c.familyOpen = (f) => bulkFamilyOpen(network, f);
     node.groupsReception =
         (p, from, port, forwarded) => c.receive(p, from, port, forwarded, mailboxes);
   }

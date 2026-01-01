@@ -111,6 +111,59 @@ extension CleonaServiceChannelPairs on CleonaService {
     return taken;
   }
 
+  /// The seeds of a LATE leg (§4.3, §16.2.2; S457 LC-9): a seed is a one-time
+  /// secret, not state — an update overtaken in transport may be the only
+  /// copy of this identity's `s_AB` with the members it names. Taken for
+  /// members [members] still holds, never over a seed that waits or a pair
+  /// that already carries the group: both come from a newer update, and an
+  /// older seed over them would give the two sides different `s_AB`.
+  int _lateSeedsTake(List<int> entityId, List<proto.GroupPairSeed> pairSeeds,
+      Set<String> members) {
+    final p = myceliumMailbox;
+    if (p == null) return 0;
+    final gid = Uint8List.fromList(entityId);
+    var n = 0;
+    for (final s in pairSeeds) {
+      final mid = s.memberId.hex;
+      if (mid == identity.userIdHex || !members.contains(mid)) continue;
+      final id = Uint8List.fromList(s.memberId);
+      if (p.groupPairSeedHeld(gid, id)) continue;
+      p.groupPairSeed(gid, id, Uint8List.fromList(s.seed));
+      n++;
+    }
+    return n;
+  }
+
+  /// The members a LATE invitation [invite] names, where its list proves
+  /// itself as the sender's signed state (S462 LCE-1): the canonical hash
+  /// over [members] at its epoch is the one it carries, the sender's Ed25519
+  /// signature [senderEd25519Pk] holds over it, and so does its ML-DSA
+  /// signature where the sender's key is known. Empty otherwise — a list
+  /// without a signature, or with one that does not hold, names nobody.
+  Set<String> _channelLateNamed(proto.ChannelInvite invite,
+      Map<String, ChannelMemberInfo> members, String senderHex,
+      Uint8List? senderEd25519Pk) {
+    final hash = Uint8List.fromList(invite.membershipHash);
+    final sigEd = Uint8List.fromList(invite.membershipSigEd25519);
+    final sigMl = Uint8List.fromList(invite.membershipSigMlDsa);
+    if (hash.isEmpty || sigEd.isEmpty) return const {};
+    if (senderEd25519Pk == null || senderEd25519Pk.isEmpty) return const {};
+    final expected = _computeChannelMembershipHash(
+        invite.membershipEpoch.toInt(), invite.channelId.hex, members);
+    if (!constantTimeEquals(hash, expected)) return const {};
+    if (!SodiumFFI().verifyEd25519(hash, sigEd, senderEd25519Pk)) {
+      return const {};
+    }
+    final mlPk = _contacts[senderHex]?.mlDsaPk;
+    if (sigMl.isNotEmpty &&
+        mlPk != null &&
+        mlPk.isNotEmpty &&
+        !OqsFFI().mlDsaVerify(hash, sigMl, mlPk)) {
+      return const {};
+    }
+    return members.keys.toSet();
+  }
+
   /// The seeds of an invitation for THIS identity wait in the mailbox until
   /// the pair can be formed.
   void _channelPairSeedsTake(proto.ChannelInvite invite, ChannelInfo c) {
@@ -138,13 +191,27 @@ extension CleonaServiceChannelPairs on CleonaService {
       p.groupPairLeave(cid);
       return;
     }
-    final ended = p.groupPairLeave(cid, keep: c.members.keys.toSet());
+    // A short list names owner and admins only (§16.2.2): it cannot tell a
+    // stale waiting seed from one a late leg left for a subscriber it does
+    // not name (S462 LCE-1). Pairs end as before; waiting seeds stay until
+    // the complete list or the leaving.
+    final ended = p.groupPairLeave(cid,
+        keep: c.members.keys.toSet(), seedsToo: !c.roleView);
     if (ended > 0) {
       _log.info('channel pairs: $ended ended with the member state');
     }
     if (!me.hasSignedEntry) return;
     for (final m in c.members.values) {
-      if (m.nodeIdHex == identity.userIdHex || !m.hasSignedEntry) continue;
+      if (m.nodeIdHex == identity.userIdHex) continue;
+      if (!m.hasSignedEntry) {
+        // S457 LC-1 part b: does a subscriber ever hold the entry of a new
+        // owner or admin? Measured for role holders only.
+        if (_channelIsRole(m)) {
+          _log.info('channel pairs ${c.channelIdHex.substring(0, 8)}: '
+              '${m.nodeIdHex.substring(0, 8)} (${m.role}) without a signed entry — no pair yet');
+        }
+        continue;
+      }
       if (_contacts[m.nodeIdHex]?.status == 'accepted' ||
           p.contactOrNull(m.nodeIdHex) != null) {
         continue;
@@ -176,7 +243,15 @@ extension CleonaServiceChannelPairs on CleonaService {
       payload: Uint8List.fromList(join.writeToBuffer()),
       groupId: hexToBytes(c.channelIdHex),
     );
-    _channelPairsSync(c);
+    // An update of this channel may have arrived while the join was being
+    // sent: it replaced [c] in `_channels`. The pairs follow the state held
+    // now, never the one the join started from (S462 LCE-2); a channel left
+    // meanwhile has ended its pairs on the way out.
+    final now = _channels[c.channelIdHex];
+    if (now != null) {
+      _channelPairsSync(now);
+      _sendTwinChannelJoined(now); // §14.7 Type 22: joined on this device
+    }
     _log.info('Joined channel ${c.channelIdHex.substring(0, 8)} — own entry to '
         '${toHex.substring(0, 8)} (${sent ? 'handed over' : 'not sent'})');
   }
@@ -184,6 +259,12 @@ extension CleonaServiceChannelPairs on CleonaService {
   /// `GROUP_JOIN` naming a channel, at the inviter: the subscriber's
   /// self-signed entry is checked, kept, and goes to every member in the
   /// next update.
+  ///
+  /// The same joining can reach every device of this identity (one directly,
+  /// another from the post box, §14.2). The device that already holds the
+  /// entry — from the state of the one that took it first (§14.7 Type 22) —
+  /// neither counts nor passes it on again: one joining is one step of the
+  /// epoch (§16.2.2).
   void _channelJoinReceived(String senderHex, proto.GroupJoin join) {
     final cid = join.groupId.hex;
     final c = _channels[cid];
@@ -193,8 +274,12 @@ extension CleonaServiceChannelPairs on CleonaService {
           'such member or no owner/admin here — discarded');
       return;
     }
+    final repeated = _signedEntryRepeated(join.member, senderHex,
+        address: member.address,
+        ed: member.addressSigEd25519,
+        mlDsa: member.addressSigMlDsa);
     if (join.member.nodeId.hex != senderHex ||
-        !_channelEntryTake(cid, join.member, member)) {
+        (!repeated && !_channelEntryTake(cid, join.member, member))) {
       _log.warn('GROUP_JOIN (channel) from ${senderHex.substring(0, 8)}: the '
           'entry does not prove itself — discarded (E3)');
       return;
@@ -205,6 +290,67 @@ extension CleonaServiceChannelPairs on CleonaService {
     // §16.2.2, D-21: what the subscriber's version builds — from its
     // capability notice (§16.2.5), which goes ahead of the acceptance.
     member.capabilities = _capabilities[senderHex]?.$1 ?? member.capabilities;
+    if (repeated) {
+      _saveChannels();
+      _log.info('GROUP_JOIN: ${senderHex.substring(0, 8)} in channel '
+          '${cid.substring(0, 8)} — this entry is already held, epoch stays '
+          '${c.membershipEpoch}');
+      // Admits only where no own device has yet (§16.2.5 "Joining").
+      unawaited(_skAdmit(cid, senderHex));
+      _channelPairsSync(c);
+      return;
+    }
+    _channelJoinPassOn(c, member);
+    // §16.2.2, §21.5.4: the settings in force — one 1:1 delivery, none on
+    // the defaults.
+    _settingsToNewcomer(cid, senderHex);
+  }
+
+  /// Whether [m], an entry [senderHex] sent about itself, is byte for byte
+  /// the signed entry already held ([address], [ed], [mlDsa]). Every held
+  /// entry was checked when it was taken. A joining after a leaving meets a
+  /// member without an entry, changed keys other bytes: neither is repeated.
+  bool _signedEntryRepeated(proto.GroupMember m, String senderHex,
+      {required Uint8List? address,
+      required Uint8List? ed,
+      required Uint8List? mlDsa}) {
+    if (address == null || ed == null || mlDsa == null) return false;
+    return m.nodeId.hex == senderHex &&
+        constantTimeEquals(address, Uint8List.fromList(m.address)) &&
+        constantTimeEquals(ed, Uint8List.fromList(m.addressSigEd25519)) &&
+        constantTimeEquals(mlDsa, Uint8List.fromList(m.addressSigMlDsa));
+  }
+
+  /// [taken], the state of another own device at the epoch of [held], is
+  /// about to replace it (§14.7 Type 22). Each device counted something the
+  /// other had not seen, so [taken] may lack the signed entry of a member it
+  /// names: the entry is kept — it proves itself, as in a late update
+  /// (§16.2.2). Returns the members whose joining THIS device counted; that
+  /// step is made again on [taken] ([_channelJoinPassOn]).
+  List<ChannelMemberInfo> _channelEntriesKeep(
+      ChannelInfo held, ChannelInfo taken) {
+    final again = <ChannelMemberInfo>[];
+    if (held.membershipEpoch != taken.membershipEpoch) return again;
+    for (final m in taken.members.values) {
+      final had = held.members[m.nodeIdHex];
+      if (had == null || !had.hasSignedEntry || m.hasSignedEntry) continue;
+      m
+        ..address = had.address
+        ..addressSigEd25519 = had.addressSigEd25519
+        ..addressSigMlDsa = had.addressSigMlDsa
+        ..neighbours = had.neighbours;
+      if (m.capabilities == 0) m.capabilities = had.capabilities;
+      if (had.joinTakenHere) again.add(m);
+    }
+    return again;
+  }
+
+  /// The joining of [member], whose checked entry [c] holds, as one step of
+  /// the epoch: counted, stored and passed on (§16.2.2).
+  void _channelJoinPassOn(ChannelInfo c, ChannelMemberInfo member) {
+    final cid = c.channelIdHex;
+    final senderHex = member.nodeIdHex;
+    member.joinTakenHere = true;
     c.membershipEpoch++;
     _saveChannels();
     _log.info('GROUP_JOIN: ${senderHex.substring(0, 8)} joined channel '
@@ -222,8 +368,5 @@ extension CleonaServiceChannelPairs on CleonaService {
     }
     unawaited(_skSizeCheck(cid));
     _channelPairsSync(c);
-    // §16.2.2, §21.5.4: the settings in force — one 1:1 delivery, none on
-    // the defaults.
-    _settingsToNewcomer(cid, senderHex);
   }
 }

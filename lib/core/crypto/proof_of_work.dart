@@ -1,92 +1,17 @@
-import 'dart:ffi' as ffi;
-import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
-import 'package:ffi/ffi.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
-import 'package:cleona/core/platform/app_paths.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:cleona/generated/proto/transport.pb.dart' as proto;
 
 // ---------------------------------------------------------------------------
-// Native PoW FFI (libcleona_pow) — optional, graceful fallback to Dart loop
-// ---------------------------------------------------------------------------
-
-typedef _PowFindNonceNative = ffi.Uint64 Function(
-  ffi.Pointer<ffi.Uint8> digest,
-  ffi.Int32 difficulty,
-  ffi.Pointer<ffi.Uint8> resultHash,
-);
-typedef _PowFindNonceDart = int Function(
-  ffi.Pointer<ffi.Uint8> digest,
-  int difficulty,
-  ffi.Pointer<ffi.Uint8> resultHash,
-);
-
-_PowFindNonceDart? _nativePowFindNonce;
-bool _nativePowTried = false;
-
-_PowFindNonceDart? _loadNativePow() {
-  if (_nativePowTried) return _nativePowFindNonce;
-  _nativePowTried = true;
-
-  // `AppPaths.bundleDir` instead of `File(exe).parent.path` (S367) — the
-  // daemon lies in `<bundleDir>/bin/`, its own directory is no longer
-  // the bundle root. For the GUI both are the same.
-  final candidates = <String>[];
-  if (Platform.isLinux) {
-    candidates.add('libcleona_pow.so');
-    try {
-      candidates.add('${AppPaths.bundleDir}/lib/libcleona_pow.so');
-    } catch (_) {}
-    final home = Platform.environment['HOME'] ?? '';
-    if (home.isNotEmpty) {
-      candidates.add('$home/cleona-app/lib/libcleona_pow.so');
-    }
-    candidates.add('${Directory.current.path}/native/cleona_pow/build/libcleona_pow.so');
-  } else if (Platform.isWindows) {
-    candidates.add('cleona_pow.dll');
-    try {
-      candidates.add('${AppPaths.bundleDir}\\cleona_pow.dll');
-    } catch (_) {}
-  } else if (Platform.isMacOS) {
-    candidates.add('libcleona_pow.dylib');
-    try {
-      candidates.add('${AppPaths.macFrameworksDir}/libcleona_pow.dylib');
-    } catch (_) {}
-    candidates.add('@executable_path/../Frameworks/libcleona_pow.dylib');
-  } else if (Platform.isIOS) {
-    try {
-      final lib = ffi.DynamicLibrary.process();
-      _nativePowFindNonce = lib.lookupFunction<_PowFindNonceNative,
-          _PowFindNonceDart>('cleona_pow_find_nonce');
-      return _nativePowFindNonce;
-    } catch (_) {}
-    return null;
-  } else if (Platform.isAndroid) {
-    try {
-      final lib = ffi.DynamicLibrary.open('libcleona_pow.so');
-      _nativePowFindNonce = lib.lookupFunction<_PowFindNonceNative,
-          _PowFindNonceDart>('cleona_pow_find_nonce');
-      return _nativePowFindNonce;
-    } catch (_) {}
-    return null;
-  }
-
-  for (final c in candidates) {
-    try {
-      final lib = ffi.DynamicLibrary.open(c);
-      _nativePowFindNonce = lib.lookupFunction<_PowFindNonceNative,
-          _PowFindNonceDart>('cleona_pow_find_nonce');
-      return _nativePowFindNonce;
-    } catch (_) {}
-  }
-  return null;
-}
-
-// ---------------------------------------------------------------------------
 // ProofOfWork
 // ---------------------------------------------------------------------------
+//
+// The native loop `libcleona_pow` is gone (v4_2 §27-O-7, owner S461 E-12):
+// the proofs of work of §8.2 and §15.5.1 run in Dart
+// (`mycelium/lib/post_box_proof_of_work.dart`, `admission_pow.dart`), and no
+// protocol path called [ProofOfWork.compute].
 
 /// Proof of Work: SHA-256 hashcash-style with leading zero bits.
 ///
@@ -97,54 +22,15 @@ _PowFindNonceDart? _loadNativePow() {
 class ProofOfWork {
   static const int defaultDifficulty = 20;
 
-  /// True when the native `cleona_pow_find_nonce` loop is available on this
-  /// platform. Exposed so startup can log which path is active: the Dart
-  /// fallback is ~2-4 s per message on mobile versus <10 ms native, and a
-  /// missing library is otherwise silent (V3.1.156 shipped the Android APK
-  /// without `libcleona_pow.so` and nothing surfaced it).
-  static bool get nativeLoopAvailable => _loadNativePow() != null;
-
   /// Minimum difficulty accepted during verification (transition period).
   static const int minAcceptedDifficulty = 16;
 
   /// Compute PoW for [data]. Returns proto with nonce, difficulty, hash.
-  /// Uses native C loop (libcleona_pow) when available, otherwise falls back
-  /// to Dart loop with per-iteration SHA-256 FFI calls.
+  /// Dart loop with per-iteration SHA-256 FFI calls.
   static proto.ProofOfWork compute(Uint8List data, {int difficulty = defaultDifficulty}) {
     final sodium = SodiumFFI();
     final dataDigest = sodium.sha256(data);
-
-    final native = _loadNativePow();
-    if (native != null) {
-      return _computeNative(native, dataDigest, difficulty);
-    }
     return _computeDart(sodium, dataDigest, difficulty);
-  }
-
-  static proto.ProofOfWork _computeNative(
-    _PowFindNonceDart native,
-    Uint8List dataDigest,
-    int difficulty,
-  ) {
-    final digestPtr = calloc<ffi.Uint8>(32);
-    final hashPtr = calloc<ffi.Uint8>(32);
-    try {
-      for (int i = 0; i < 32; i++) {
-        digestPtr[i] = dataDigest[i];
-      }
-      final nonce = native(digestPtr, difficulty, hashPtr);
-      final hash = Uint8List(32);
-      for (int i = 0; i < 32; i++) {
-        hash[i] = hashPtr[i];
-      }
-      return proto.ProofOfWork()
-        ..nonce = Int64(nonce)
-        ..difficulty = difficulty
-        ..hash = hash;
-    } finally {
-      calloc.free(digestPtr);
-      calloc.free(hashPtr);
-    }
   }
 
   static proto.ProofOfWork _computeDart(

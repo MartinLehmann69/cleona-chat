@@ -72,7 +72,7 @@ class MessageStoreException implements Exception {
 /// [EncryptedStore] (S403); the tables for messages and conversations and
 /// their full-text index exist only here.
 class MessageStore extends EncryptedStore {
-  MessageStore._(super.db, super.log);
+  MessageStore._(super.db, super.log, {super.path, super.key});
 
   /// Opens (or creates) the store under [path].
   ///
@@ -93,8 +93,10 @@ class MessageStore extends EncryptedStore {
         () => EncryptedStore.openDatabase(path, key,
             fail: MessageStoreException.new));
     try {
-      final store = MessageStore._(db, log);
+      // S468 ST-1: path and key for the isolate that makes the file durable.
+      final store = MessageStore._(db, log, path: path, key: key);
       store._migrate();
+      store._ensureTranslationTable();
       return store;
     } catch (e) {
       db.close();
@@ -650,6 +652,132 @@ class MessageStore extends EncryptedStore {
   // `loadArea`, `loadAreaPrefix`, `removeAreaPrefix`, `replaceArea`,
   // `countArea` — are [EncryptedStore]'s: the device database keeps its
   // state in the same table by the same statements (S403).
+
+  // ── Translations of incoming posts (§21.7a, D-64) ─────────────────
+  //
+  // A translation is message content: it lives here, beside its message,
+  // under the identity's key — never as a file, never in `device.db`
+  // (§21.4.2). One row per message; `shown` is the switch "original —
+  // translated" of that post (owner S457 E-17).
+  //
+  // NO SCHEMA VERSION FOR IT, on purpose. A store of schema 4 opened by
+  // 4.2.8, 4.2.9 or 4.2.10 must still open after this build added the
+  // table (CLAUDE.md "Lines": each version stays compatible with the three
+  // before it) — and those builds refuse any `user_version` above 4
+  // ([_migrate]). An additional table and trigger change nothing they read
+  // or write; so the table is created here, idempotently, outside the
+  // version, and a later schema step may take it over unchanged.
+  //
+  // WHAT REMOVES A TRANSLATION, in the schema, so no code path can forget
+  // it (§21.5 "deleted is deleted"):
+  //   * the message row goes (`deleteMessage`, `deleteConversation` and its
+  //     cascade) — `ON DELETE CASCADE`;
+  //   * the message's text changes — an edit, or the deletion mark that
+  //     keeps the row with an empty text — the trigger below. The trigger
+  //     also runs in an older build that edits or deletes the message.
+
+  void _ensureTranslationTable() {
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS message_translations(
+        message_id   BLOB NOT NULL PRIMARY KEY
+                     REFERENCES messages(id) ON DELETE CASCADE,
+        source_lang  TEXT NOT NULL,
+        target_lang  TEXT NOT NULL,
+        text         TEXT NOT NULL,
+        shown        INTEGER NOT NULL DEFAULT 1,
+        ts           INTEGER NOT NULL
+      ) WITHOUT ROWID;
+    ''');
+    db.execute('''
+      CREATE TRIGGER IF NOT EXISTS message_translations_text_changed
+        AFTER UPDATE OF text ON messages
+        WHEN new.text IS NOT old.text
+      BEGIN
+        DELETE FROM message_translations WHERE message_id = new.id;
+      END;
+    ''');
+  }
+
+  /// Stores the translation of [messageId] and switches it on. Replaces an
+  /// earlier one (another target language). `false` when the message row
+  /// does not exist (the foreign key refuses it).
+  bool putTranslation({
+    required Uint8List messageId,
+    required String sourceLanguage,
+    required String targetLanguage,
+    required String text,
+    bool shown = true,
+  }) {
+    try {
+      db.execute('''
+        INSERT INTO message_translations(message_id, source_lang, target_lang,
+                                         text, shown, ts)
+        VALUES(?,?,?,?,?,?)
+        ON CONFLICT(message_id) DO UPDATE SET
+          source_lang = excluded.source_lang,
+          target_lang = excluded.target_lang,
+          text        = excluded.text,
+          shown       = excluded.shown,
+          ts          = excluded.ts;
+      ''', [
+        messageId, sourceLanguage, targetLanguage, text, shown ? 1 : 0,
+        DateTime.now().millisecondsSinceEpoch,
+      ]);
+      return true;
+    } on SqliteException catch (e) {
+      // 787 = SQLITE_CONSTRAINT_FOREIGNKEY: no such message.
+      if (e.extendedResultCode == 787) return false;
+      rethrow;
+    }
+  }
+
+  /// The stored translation of [messageId], or `null`.
+  ({String sourceLanguage, String targetLanguage, String text, bool shown})?
+      translationOf(Uint8List messageId) {
+    final rows = db.select(
+        'SELECT source_lang, target_lang, text, shown '
+        'FROM message_translations WHERE message_id = ?;',
+        [messageId]);
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    return (
+      sourceLanguage: r['source_lang'] as String,
+      targetLanguage: r['target_lang'] as String,
+      text: r['text'] as String,
+      shown: (r['shown'] as int) == 1,
+    );
+  }
+
+  /// Flips the switch of [messageId]. `false` when no translation is stored.
+  bool setTranslationShown(Uint8List messageId, bool shown) {
+    db.execute(
+        'UPDATE message_translations SET shown = ? WHERE message_id = ?;',
+        [shown ? 1 : 0, messageId]);
+    return db.updatedRows == 1;
+  }
+
+  /// The translations into [targetLanguage] switched on in a conversation —
+  /// what the chat view shows instead of the original.
+  List<({Uint8List messageId, String sourceLanguage, String text})>
+      shownTranslationsOf(Uint8List convId, String targetLanguage) {
+    final rows = db.select('''
+      SELECT t.message_id, t.source_lang, t.text
+        FROM message_translations t JOIN messages m ON m.id = t.message_id
+       WHERE m.conv_id = ? AND t.shown = 1 AND t.target_lang = ?;
+    ''', [convId, targetLanguage]);
+    return [
+      for (final r in rows)
+        (
+          messageId: r['message_id'] as Uint8List,
+          sourceLanguage: r['source_lang'] as String,
+          text: r['text'] as String,
+        )
+    ];
+  }
+
+  int get translationCount => db
+      .select('SELECT count(*) c FROM message_translations;')
+      .first['c'] as int;
 
   int get messageCount =>
       db.select('SELECT count(*) c FROM messages;').first['c'] as int;

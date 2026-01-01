@@ -31,6 +31,8 @@ import 'dart:typed_data';
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/durable_fetch.dart' show nodeKey;
 import 'package:mycelium/durable_id.dart';
+import 'package:mycelium/durable_serve.dart' show stateRootOf;
+import 'package:mycelium/durable_stock.dart' show DurableStock;
 import 'package:mycelium/neighbourhood.dart' show Neighbourhood;
 import 'package:mycelium/trace.dart' show traceOn;
 
@@ -116,7 +118,7 @@ void durableTraceDepositGone(void Function(String)? report, Uint8List hash,
 
 /// Asker: an edge of §16.0 reached the stock questions, or the first capable
 /// node became known and released an edge kept back (S429 VL2-4 measurement:
-/// in run 20261119-000447 node1 asked for the stock for the first time 38 min
+/// in run 20261119-000447 a test node asked for the stock for the first time 38 min
 /// after its start, with no line naming why). Not in [kDurableTraceSteps]: a
 /// diagnosis line, written at an edge or once per run, never in idle.
 void durableTraceEdge(void Function(String)? report, String what) =>
@@ -131,11 +133,85 @@ void durableTraceStockAsk(void Function(String)? report, int channel,
             ? 'ch=$channel pending — no capable node known'
             : 'ch=$channel since=${since ?? '-'} to ${nodeKey(to)} fetch=$fetch');
 
+/// S469 BL-1 measurement M-1 (`S469-RCA-BUGLOG.md` BL-1): ONE line per open
+/// neighbour address (§11.8.8, [open] as [nodeKey]) a stock question of
+/// [channel] did not go to at [where] (`ask` or `spread`), with its reason:
+/// `not capable` (not among [capable] — never named the channel, answered a
+/// `0x96` or acknowledged a `0x91`, or locked out for it), `unreached`
+/// (failed since the last edge or opening), `question runs` (one to it
+/// runs already, [runs]), and for what is left `not first` at `ask` (it asks
+/// one; the further ones are the spread) or `cap` at `spread`. [now]: asked
+/// in this call, no line. [silent]: of the not capable ones, those asked once
+/// in this run without an answer so far (`durable_opening.dart`). Written
+/// only where a question is decided — an edge, an opening, a failed question
+/// — never in idle (§16.7).
+void durableTraceOpenSkip(void Function(String)? report, int channel,
+    String where, Set<String> open, Iterable<CardAddress> capable,
+    Set<String> unreached, {required Set<String> runs,
+    Set<String> now = const {}, Set<String> silent = const {}}) {
+  if (!traceOn || report == null) return;
+  final can = {for (final c in capable) nodeKey(c)};
+  for (final k in open) {
+    if (now.contains(k)) continue;
+    final why = !can.contains(k)
+        ? (silent.contains(k) ? 'asked once, no answer' : 'not capable')
+        : unreached.contains(k)
+            ? 'unreached'
+            : runs.contains(k)
+                ? 'question runs'
+                : where == 'ask' ? 'not first' : 'cap';
+    _line(report, 'open-skip', 'ch=$channel $k ($where): $why');
+  }
+}
+
 /// Asker: the `0x96` of [from] for [channel] — "same" or [ids] identifiers.
+/// With [stock] (S462 VR-6 measurement): the own root and, of the [named]
+/// identifiers, how many this node holds, has rejected and holds not.
 void durableTraceStockAnswer(void Function(String)? report, int channel,
-        CardAddress from, {required bool same, int ids = 0}) =>
-    _line(report, 'stock-answer',
-        'ch=$channel from ${nodeKey(from)} — ${same ? 'same' : '$ids id(s)'}');
+    CardAddress from,
+    {required bool same,
+    int ids = 0,
+    List<DurableId> named = const [],
+    DurableStock? stock}) {
+  if (!traceOn || report == null) return;
+  _line(report, 'stock-answer',
+      'ch=$channel from ${nodeKey(from)} — ${same ? 'same' : '$ids id(s)'}'
+      '${stock == null ? '' : _rootAndCounts(stock, channel, named)}');
+}
+
+/// Holder: a `0x95` of [from] for [channel] was answered (S462 VR-6
+/// measurement) — both roots (§16.0: over held and rejected identifiers)
+/// and how many identifiers this node holds. Not in [kDurableTraceSteps]: a
+/// diagnosis line, written only at a question, never in idle.
+void durableTraceStockServe(void Function(String)? report, int channel,
+    CardAddress from, Uint8List ownRoot, Uint8List askedRoot,
+    {required bool same, required DurableStock stock}) {
+  if (!traceOn || report == null) return;
+  _line(report, 'stock-serve',
+      'ch=$channel from ${nodeKey(from)} — own root ${_short(ownRoot)}, '
+      'asked root ${_short(askedRoot)}, ${same ? 'same' : 'differ'}, '
+      'held ${stock.held(channel).length}');
+}
+
+/// S462 VR-6 measurement (`S462-RCA-VERKEHR-RUHEFENSTER-2.md`): the root
+/// (§16.0) covers held AND rejected identifiers — which part differs, the
+/// line names: the own root, the own held count, and of the identifiers the
+/// neighbour named how many are held here, rejected here, not held here.
+String _rootAndCounts(DurableStock s, int channel, List<DurableId> named) {
+  final held = s.held(channel).toSet();
+  var mine = 0, rejected = 0, missing = 0;
+  for (final id in named) {
+    if (held.contains(id)) {
+      mine++;
+    } else if (s.isHeldOrRejected(id)) {
+      rejected++;
+    } else {
+      missing++;
+    }
+  }
+  return ' — own root ${_short(stateRootOf(s, channel))}, own held '
+      '${held.length}; named: held $mine, rejected $rejected, not held $missing';
+}
 
 /// Fetcher: [id] is complete and matches its identifier.
 void durableTraceFetched(void Function(String)? report, DurableId id,
@@ -157,7 +233,7 @@ const int _kMemo = 1024;
 class _Memo {
   final Set<String> heard = {}; // "<namer> <8 hex>" already written
   final Map<String, String> want = {}; // "<namer> <8 hex>" → last result
-  String names = ''; // "<total>/<ch=3>" last written
+  String names = ''; // "<total>/<ch=3 places>" last written (S457 M-1)
 }
 
 final Expando<_Memo> _memos = Expando<_Memo>('durable-trace');
@@ -198,15 +274,23 @@ void durableTraceWant(Object owner, void Function(String)? report, DurableId id,
 
 /// Namer: [named] are the identifiers of the next cover packet, [start] its
 /// place in the round over [all] (youngest first, 57 a packet). Written when
-/// the number of identifiers or of channel-3 ones changed. Returns [named].
+/// the number of identifiers changed or a channel-3 one changed its place or
+/// its age in hours — each channel-3 identifier as `<8 hex>@<place>/<age>h`
+/// (S457 HR-2 M-1, `S457-RCA-HR2.md` section 4: which packet of a round
+/// carries it). Returns [named].
 List<DurableId> durableTraceNames(Object owner, void Function(String)? report,
     List<DurableId> all, int start, List<DurableId> named) {
   if (!traceOn || report == null) return named;
-  final ch3 = all.where((i) => i.channel == kChannelModeration).length;
-  final m = _memoOf(owner), v = '${all.length}/$ch3';
-  if (ch3 == 0 || m.names == v) return named;
+  final at = [
+    for (var i = 0; i < all.length; i++)
+      if (all[i].channel == kChannelModeration)
+        '${_short(all[i].hash)}@$i/${all[i].ageHours}h'
+  ];
+  final m = _memoOf(owner), v = '${all.length}/${at.join(',')}';
+  if (at.isEmpty || m.names == v) return named;
   m.names = v;
-  _line(report, 'names', '${named.length} of ${all.length} from $start — ch=3 $ch3 '
+  _line(report, 'names', '${named.length} of ${all.length} from $start — ch=3 ${at.length} '
+      'at ${at.join(' ')} '
       '(${all.length <= kIdentifiersPerCover ? 'all in every packet' : 'a new round every ${(all.length + kIdentifiersPerCover - 1) ~/ kIdentifiersPerCover} packets'})');
   return named;
 }

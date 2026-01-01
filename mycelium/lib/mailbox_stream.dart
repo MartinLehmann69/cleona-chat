@@ -98,6 +98,9 @@ extension MailboxStream on Mailbox {
               (volunteer: streamVolunteerAddresses(v), cookie: cookie))),
           progress: progress);
 
+  /// Whether the stream of the transfer [tag] is being received here.
+  bool streamReceives(Uint8List tag) => host.stream.receiver.receives(tag);
+
   /// Joins the stream an offer names, for the object the announcement
   /// describes. Returns the transfer identifier, or `null` if the offer is
   /// unreadable or names no address of a family this node speaks. A give-up

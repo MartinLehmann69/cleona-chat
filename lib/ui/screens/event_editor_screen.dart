@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:cleona/main.dart';
 import 'package:cleona/core/calendar/calendar_copy.dart'
     show PeerFreeBusy, PeerFreeBusyBlock;
+import 'package:cleona/core/calendar/calendar_person_name.dart';
 import 'package:cleona/core/calendar/reminder_text.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/identity/identity_manager.dart';
@@ -482,15 +483,18 @@ class _EventEditorScreenState extends State<EventEditorScreen> {
       final group = service.groups[_selectedGroupId];
       return '${locale.get("calendar_group_event")}: ${group?.name ?? "?"}';
     }
-    if (_selectedAttendeeIds.isNotEmpty) {
-      final names = _selectedAttendeeIds.map((id) {
-        final c = service.getContact(id);
-        return c?.effectiveName ?? id.substring(0, 8);
-      }).toList();
-      if (names.length <= 2) return names.join(', ');
-      return '${names[0]}, ${names[1]} +${names.length - 2}';
-    }
-    return locale.get('calendar_personal_event');
+    // S459 KAL-N1: on a received invitation the line names the creator and
+    // never the own identity (`attendeeNodeIds` holds the recipient there).
+    final event = widget.event;
+    final ids = calendarParticipantIds(
+      ownerId: event.identityId,
+      createdBy: event.createdBy,
+      attendeeIds: _selectedAttendeeIds,
+    );
+    final line = calendarParticipantLine([
+      for (final id in ids) _eventPersonName(service, event, id, locale),
+    ]);
+    return line ?? locale.get('calendar_personal_event');
   }
 
   void _showParticipantSelector(
@@ -898,6 +902,29 @@ class _DateTimePicker extends StatelessWidget {
   }
 }
 
+/// The name of person [id] of [event] on this screen — the one rule
+/// [calendarPersonName] fed with this identity, its contacts and the members
+/// of the event's group (S459 KAL-N1/N2). Without a service (not yet
+/// attached) the rule falls back to the beginning of the identifier.
+String _eventPersonName(
+    ICleonaService? service, CalendarEvent event, String id, AppLocale locale) {
+  final groupId = event.groupId;
+  return calendarPersonName(
+    id,
+    ownId: service?.nodeIdHex ?? '',
+    ownName: service?.displayName ?? '',
+    contactName: (id) {
+      final contact = service?.getContact(id);
+      return contact == null
+          ? null
+          : shownContactName(contact.effectiveName, locale);
+    },
+    groupMemberName: (id) => groupId == null
+        ? null
+        : service?.groups[groupId]?.members[id]?.displayName,
+  );
+}
+
 // ── RSVP Section ──────────────────────────────────────────────────────────
 
 class _RsvpSection extends StatelessWidget {
@@ -909,6 +936,9 @@ class _RsvpSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final service = context.watch<CleonaAppState>().service;
+    // S459 KAL-N2: an answer names its person, not the identifier's start.
+    String nameOf(String id) => _eventPersonName(service, event, id, locale);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -951,7 +981,7 @@ class _RsvpSection extends StatelessWidget {
                   },
                 ),
                 const SizedBox(width: 4),
-                Text(e.key.substring(0, 8), style: TextStyle(
+                Text(nameOf(e.key), style: TextStyle(
                   fontSize: 12,
                   color: colorScheme.onSurface.withValues(alpha: 0.6),
                 )),
@@ -1010,10 +1040,13 @@ class _IdentityScopeHeader extends StatelessWidget {
     final identities = mgr.loadIdentities();
     // For an existing event, show the OWNING identity (event.identityId).
     // For a new event, show the currently-active identity.
+    // S459 KAL-N3: `event.identityId` is the user identifier
+    // (`Identity.nodeIdHex`), not the folder name `Identity.id`
+    // ("identity-N"); compared with the folder name the card never showed.
     final shownId = allowSwitch
         ? mgr.getActiveIdentity()?.id
         : identities
-            .where((i) => i.id == event.identityId)
+            .where((i) => i.nodeIdHex == event.identityId)
             .map((i) => i.id)
             .firstOrNull;
     final shown = identities.where((i) => i.id == shownId).firstOrNull;

@@ -82,18 +82,18 @@ class Readiness {
 
   Readiness(this._neighbourhood) {
     // The ONE yardstick for "answered in this run" (§22.7.1) lives here, so
-    // the neighbourhood asks it instead of keeping a second one: it needs it
-    // when a removal empties the fixed seat (W7, `_moveUp`). A remembered
-    // stamp must not count there — it would fill the seat with a node that
-    // never answered and block the next real one from taking it.
+    // the neighbourhood asks it when a removal empties the fixed seat (W7,
+    // `_moveUp`). A remembered stamp must not count there — it would fill the
+    // seat with a node that never answered and block the next real one.
     _neighbourhood.respondingNow = (n) => n.addresses.any((a) => a.answering);
+    _neighbourhood.open.silentAt = (a) => _silent.contains(a.key); // S469 T-2
     _neighbourhood.observe(
       // An address that leaves the list no longer responds (§22.7.1, „the
       // neighbour leaves the list of 32"; G5) — [gone] carries only the
       // addresses that left.
       removed: (gone) {
         final keys = [for (final a in gone.addresses) a.key];
-        report?.call('removed: ${keys.join(', ')} left the list (§11.8.5), node named: ${[for (final k in keys) _node[k] == null ? 'none' : shortFrom(_node[k]!)].join(', ')}'); // S451 OL-1, S452 N-2
+        report?.call('removed: ${keys.join(', ')} left the list (§11.8), node named: ${[for (final k in keys) _node[k] == null ? 'none' : shortFrom(_node[k]!)].join(', ')}'); // S451 OL-1, S452 N-2
         keys.forEach(_node.remove);
         keys.forEach(_silent.remove);
         keys.forEach(_said.remove);
@@ -328,9 +328,9 @@ class Readiness {
       if (_neighbourhood.holding(a, p) != null) _silent.add(k);
       return false;
     }
-    if (_neighbourhood.useFailed(a, p)) {
-      dropped.dropped(a, p, DateTime.now()); // S406: stays out (§11.8)
-    }
+    // §11.8.6, S462 VR-7: remembered BEFORE useFailed runs the refill edge.
+    if (_neighbourhood.holding(a, p) != null) dropped.dropped(a, p, DateTime.now());
+    _neighbourhood.useFailed(a, p); // S406: stays out (§11.8)
     return true;
   }
 

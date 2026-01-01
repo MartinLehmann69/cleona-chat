@@ -739,6 +739,37 @@ class IdentityContext {
   /// costs one row.
   static const String areaRotationChain = 'key_rotation_chain';
 
+  /// What the delivery layer and the contacts still have to learn of the last
+  /// change of the signing keys (§4.5.4) — ONE row, written in one write with
+  /// the keys ([keysAtomic]) and removed when both know. It names the
+  /// day-key seed of the replaced key: never handed to another device, never
+  /// logged.
+  static const String areaKeyTakeover = 'key_takeover';
+  static const String _keyTakeoverRow = 'open';
+
+  /// The open row of [areaKeyTakeover], `null` when nothing is owed.
+  Map<String, dynamic>? get keyTakeoverOpen =>
+      storeOrNull?.loadArea(areaKeyTakeover)[_keyTakeoverRow];
+
+  /// Writes the row of [areaKeyTakeover]; `null` removes it.
+  void keyTakeoverPut(Map<String, dynamic>? row) {
+    final deposit = storeOrNull;
+    if (deposit == null) throw StateError(_noSeedMessage);
+    if (row == null) {
+      deposit.removeEntry(areaKeyTakeover, _keyTakeoverRow);
+    } else {
+      deposit.putEntry(areaKeyTakeover, _keyTakeoverRow, row);
+    }
+  }
+
+  /// Runs [body] as ONE write of the store: the key row, the chain links and
+  /// the row of [areaKeyTakeover] stand together or not at all.
+  T keysAtomic<T>(T Function() body) {
+    final deposit = storeOrNull;
+    if (deposit == null) throw StateError(_noSeedMessage);
+    return deposit.transaction(body);
+  }
+
   /// Loads the key material of this identity — or generates it.
   ///
   /// S366: from the encrypted storage (area [areaKeys], chain in
@@ -916,8 +947,12 @@ class IdentityContext {
     if (deposit == null) {
       throw StateError('keys handed over to an identity without storage');
     }
-    deposit.replaceArea(areaRotationChain, chain);
-    deposit.putEntry(areaKeys, keyKeys, row);
+    deposit.transaction(() {
+      deposit.replaceArea(areaRotationChain, chain);
+      deposit.putEntry(areaKeys, keyKeys, row);
+      // What this device still owed for its own keys fell with them.
+      deposit.replaceArea(areaKeyTakeover, const {});
+    });
     rotationChain.clear();
     _readRotationChainOutDeposit(deposit);
     _keysApply(row);
@@ -1033,15 +1068,16 @@ class IdentityContext {
     final deposit = storeOrNull;
     if (deposit == null) throw StateError(_noSeedMessage);
 
-    deposit.putEntry(areaKeys, keyKeys, data);
-    // ORDER: first the key set, then the chain. If it breaks off in
-    // between, the most recent chain link is missing — the identity keeps
-    // its user ID (that hangs on the FIRST link) and the rotation is
-    // appended again on the next run. The other way round, a link would
-    // lie there whose new key stands nowhere.
-    for (var i = 0; i < rotationChain.length; i++) {
-      deposit.putEntry(areaRotationChain, '$i', rotationChain[i].toJson());
-    }
+    // ONE write for the key set and the chain (S477 L-3): keys without their
+    // last link are keys no contact can connect to the identifier (§4.5.4),
+    // and at the first rotation the user ID itself hangs on that link. No
+    // later run appends a link that is missing.
+    deposit.transaction(() {
+      deposit.putEntry(areaKeys, keyKeys, data);
+      for (var i = 0; i < rotationChain.length; i++) {
+        deposit.putEntry(areaRotationChain, '$i', rotationChain[i].toJson());
+      }
+    });
   }
 
   /// Check if KEM keys need rotation (older than [kKemRotationInterval]).

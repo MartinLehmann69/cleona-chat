@@ -27,7 +27,7 @@
 //     (DS-Lite/464XLAT) and `100.64/10` (CGNAT) expressly among the
 //     PRIVATE ones and thus sorts them to the FRONT, although under them
 //     nobody arrives. On 28.08. in the field: the phone hung in the WLAN under
-//     `192.168.178.34` and announced `192.0.0.4:31811` (B-26).
+//     `192.168.x.y` and announced `192.0.0.4:31811` (B-26).
 //
 // The comment at the old place said "No second determiner, no
 // second truth". The second truth already existed at that point —
@@ -350,8 +350,8 @@ bool isExternallyReachable(String ip) {
 /// left behind (AP-1b).
 ///
 /// **Limit, expressly:** it works on the CLASS (10/8,
-/// 172.16/12, 192.168/16), not on the subnet. `192.168.10.5` and
-/// `192.168.178.20` count as belonging to the same class — in a
+/// 172.16/12, 192.168/16), not on the subnet. `192.168.1.5` and
+/// `192.168.2.20` count as belonging to the same class — in a
 /// routed intranet that is right, it is exactly the case this
 /// probe is meant to hit; two home networks behind different connections
 /// thereby hit each other with at most one failed attempt.

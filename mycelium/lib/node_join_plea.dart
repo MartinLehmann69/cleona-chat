@@ -5,7 +5,7 @@
 /// the bundle, plus the longest step-3 hand-on, plus the registration of the
 /// reply code (`mailbox_invitation.dart`, up to 24.2 s with §11.3a) — a clock
 /// above the transport. Now the bundle plea (`0x01`) is a packet that
-/// expects an answer — the bundle, which moves the join's chain on — and the
+/// expects an answer — the bundle (§15.1; S459 INVR-1, not the request) — and the
 /// transport repeats it and says "answered" or "failed"; the caller waits
 /// for that and for the start of the join (after the reply code's
 /// registration, itself answered or failed), never for a deadline.
@@ -80,7 +80,7 @@ extension NodeJoinPlea on Node {
     if (!o.isCompleted) o.complete(false);
   }
 
-  /// The chain of [b] moved on: its plea is answered. [from]: the address
+  /// The bundle of [b] came: its plea is answered. [from]: the address
   /// the answer arrived from (`null`: a post box, a neighbour, or already
   /// stamped by the ladder). Only when it is the plea's own address does the
   /// answer stamp it (§11.8.4, S407-LB-P1 O-2).

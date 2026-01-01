@@ -76,6 +76,11 @@ class Target {
   /// identity of this node knows (OP-20, S398; §15.1).
   final Uint8List? boxValue;
 
+  /// With [boxValue]: the stable nodes the invitation line names — post box
+  /// holders after the card's neighbour, the meeting points the issuer asks
+  /// too (§8.2, S467 F-19 a). Step 4 only; no other step sends to them.
+  final List<CardAddress> boxHolders;
+
   /// The recipient's public address — NEVER sent to (D-4). It is held only
   /// for §7.2: an address of any kind is a way, and only a send without any
   /// way carries the search call ([noAddress]).
@@ -89,7 +94,8 @@ class Target {
 
   const Target({this.lan, this.neighbour, this.code, this.identifier,
       this.postBoxApplicable = true, this.neighbours = const [], this.boxValue, this.public,
-      this.recipientOwn = const [], this.signal = false, this.callInvitation = false, this.sending});
+      this.recipientOwn = const [], this.signal = false, this.callInvitation = false, this.sending,
+      this.boxHolders = const []});
 
   /// §7.2: "A send has no way when the recipient holds no address at all —
   /// none of their own, neither from the card nor observed, and no neighbour
@@ -116,6 +122,7 @@ class Target {
           Uint8List? identifier,
           bool postBoxApplicable = true,
           Uint8List? boxValue,
+          List<CardAddress> boxHolders = const [],
           List<CardAddress> recipientOwn = const [],
           bool signal = false,
           bool callInvitation = false,
@@ -128,6 +135,7 @@ class Target {
         identifier: identifier,
         postBoxApplicable: postBoxApplicable,
         boxValue: boxValue,
+        boxHolders: boxHolders,
         public: w?.public,
         recipientOwn: recipientOwn,
         signal: signal,

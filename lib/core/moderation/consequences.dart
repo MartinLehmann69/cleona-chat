@@ -108,8 +108,10 @@ class ActionVerdict {
   /// Age of the verdict.
   final int ageMinute;
 
-  /// Age of its case — the start of its procedure.
-  final int caseStartMinute;
+  /// Age of its case — the start of its procedure; `null` when this device
+  /// never learned it. The verdict then counts in full but not as a second
+  /// procedure ([independentProcedures]).
+  final int? caseStartMinute;
 
   /// Record IDs drawn in any round of its case (hex).
   final Set<String> drawnRecordIds;
@@ -185,8 +187,12 @@ class EntryVersion {
   final String description;
   const EntryVersion(this.ageMinute, this.name, this.description);
 
-  factory EntryVersion.of(DirectoryEntry e, int ageMinute) =>
-      EntryVersion(ageMinute, e.name, e.description);
+  /// A version known only by the key of its text ([entryTextKey]): what a
+  /// checked verdict keeps of an entry that was replaced since. Compared only
+  /// with others of its kind.
+  const EntryVersion.keyed(this.ageMinute, String key)
+      : name = key,
+        description = '';
 
   bool sameText(EntryVersion o) =>
       name == o.name && description == o.description;
@@ -352,7 +358,8 @@ bool objectionTimely({
 
 /// Whether [second] is an independent second procedure to [first]: another
 /// case, a jury disjoint from everyone drawn in the first, and its case
-/// starts at least the gap after the first verdict.
+/// starts at least the gap after the first verdict (an unknown start does
+/// not count as one).
 bool independentProcedures(ActionVerdict first, ActionVerdict second,
     {ConsequencePeriods? periods}) {
   final p = periods ?? ConsequencePeriods.active;
@@ -360,7 +367,8 @@ bool independentProcedures(ActionVerdict first, ActionVerdict second,
     return false;
   }
   if (first.channelIdHex != second.channelIdHex) return false;
-  if (second.caseStartMinute < first.ageMinute + p.procedureGapMinutes) {
+  final start = second.caseStartMinute;
+  if (start == null || start < first.ageMinute + p.procedureGapMinutes) {
     return false;
   }
   return first.drawnRecordIds.intersection(second.drawnRecordIds).isEmpty;

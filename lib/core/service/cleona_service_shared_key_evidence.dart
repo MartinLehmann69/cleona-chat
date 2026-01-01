@@ -6,7 +6,8 @@
 // sealed entry (32 B). Its first 16 bytes are the entry hash a keeper lists
 // (`0x64`, `chain.entryHash`), so the juror fetches (`0x65`) exactly the
 // evidence and nothing else. The reporter's device knows the reference of
-// every post it took (`SharedKeyState.postRefs`, `_skTake`).
+// every post it took and of every own post it placed
+// (`SharedKeyState.postRefs`, `_skTake`, `_skOwnRef`).
 //
 // The juror is no subscriber: it takes the reading material of the
 // channel's directory entry — the held one with the highest counter, and
@@ -34,6 +35,16 @@ part of 'cleona_service.dart';
 /// reading: the last 7 UTC days, today included — the days a keeper holds).
 const int kPostingFrequencyDays = 7;
 
+/// §16.4 "Reports", D-151 (3)/(4): the kinds whose entry IS a post of a
+/// public channel — what a report names and a juror reads as it was posted.
+/// An edit, a deletion, reaction totals and a poll are posts of their own
+/// (§16.2.5) that concern another post or are no evidence; their entries
+/// carry no evidence-post reference.
+const Set<proto.MessageType> kEvidencePostKinds = {
+  proto.MessageType.MT_CHANNEL_POST,
+  proto.MessageType.MT_MEDIA_INLINE,
+};
+
 extension CleonaServiceSharedKeyEvidence on CleonaService {
   /// A probe's stand-in for a drawn request (the juror pull of §16.4 forms
   /// it from a held case, `jurorTemplateFormed`).
@@ -59,8 +70,9 @@ extension CleonaServiceSharedKeyEvidence on CleonaService {
   }
 
   /// The evidence-post reference of the post [messageId] in the public
-  /// channel [gid] (§16.4 "Reports"), or `null` when this device did not
-  /// take it from a keeper within the last 7 days.
+  /// channel [gid] (§16.4 "Reports"), or `null` when this device neither
+  /// took it nor, as its author, placed it at the keepers within the last
+  /// 7 days.
   Uint8List? _skEvidenceRef(String gid, String messageId) {
     final ref = _sk(gid)?.postRefs[messageId.toLowerCase()];
     return ref == null ? null : hexToBytes(ref);

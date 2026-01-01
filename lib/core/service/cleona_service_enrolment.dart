@@ -108,6 +108,17 @@ class EnrolmentRuntime {
   /// New device: the request it laid and the reply key pairs.
   Uint8List? requestId;
   List<({Uint8List pk, Uint8List sk})> reply = const [];
+
+  /// New device: the sealed request as laid — laid again at the holders of
+  /// a later copy that counts (`_enrolWaitingCopy`, S457 LG-2). In memory
+  /// only, like the running wait it belongs to.
+  Uint8List? requestSealed;
+
+  /// New device, while the request waits for the outside pass before it is
+  /// sealed (`_enrolRequestSeal`, S459 L3-ENR-1): the copy it was found on
+  /// first, then every later copy kept meanwhile (`_enrolWaitingCopy`) — laid
+  /// at their holders once sealed. `null` when no seal is pending.
+  List<RecoveryBundleContent>? copiesBeforeSeal;
   EnrolAnswerAssembly? assembly;
 
   /// New device: the newest bundle found (sealed) and when it was laid —
@@ -332,6 +343,7 @@ extension CleonaServiceEnrolment on CleonaService {
   /// handed in by a test: each is opened under this identity's words and
   /// taken ([_enrolRequestTake]). Completes when every one is decided.
   Future<void> _enrolRequestsIn(List<Uint8List> sealed, CardAddress? from) async {
+    if (_enrolEnded) return;
     final rk = _enrolRecoveryKey();
     if (rk == null) return;
     _enrolHeldRetry();
@@ -347,12 +359,14 @@ extension CleonaServiceEnrolment on CleonaService {
   }
 
   /// S449 K-1 b — the app side of the mycelium hook `enrolRequestPiece`: a
-  /// piece under this identity's own day value that did not open as post is
+  /// piece under this identity's own day value (or a previous one during the
+  /// 7 days after a key change, §8.2, S459 L10-11) that did not open as post is
   /// offered here before it is parked. `true` when it is an enrolment request
   /// of these words (it is then consumed and taken); `false` otherwise, and
   /// mycelium goes on with it as before. A device that waits for its own
   /// handover takes no request.
   bool enrolRequestPieceIn(Uint8List piece) {
+    if (_enrolEnded) return false;
     final rk = _enrolRecoveryKey();
     if (rk == null) return false;
     final q = openEnrolRequest(rk, piece);
@@ -366,7 +380,7 @@ extension CleonaServiceEnrolment on CleonaService {
   /// own, already taken in this run, or this device itself waits for a
   /// handover; else decided at once ([_enrolAdmit]).
   Future<void> _enrolRequestTake(EnrolRequest q, {required bool lan}) async {
-    if (enrolmentHolds(_enrol.phase)) return;
+    if (_enrolEnded || enrolmentHolds(_enrol.phase)) return;
     final id = q.requestIdHex;
     if (q.deviceIdHex == _localDeviceId || _enrol.pending.containsKey(id)) {
       return;
@@ -393,6 +407,7 @@ extension CleonaServiceEnrolment on CleonaService {
   /// Requests of one device for several identities are one addition: once
   /// one identity added it, the device counts already (D-99, D-106).
   Future<void> _enrolAdmit(EnrolRequest q) async {
+    if (_enrolEnded) return;
     final device = q.deviceIdHex;
     if (_devices.containsKey(device)) {
       _log.info('Enrolment: "${q.deviceName}" is in the set already — '
@@ -412,6 +427,14 @@ extension CleonaServiceEnrolment on CleonaService {
     if (box != null && await box.lockedOutBeforeAdmission()) {
       _log.event('Enrolment: "${q.deviceName}" NOT admitted — a bundle '
           'continues the keys of this device: it was locked out (§13.3.4)');
+      return;
+    }
+    // The reading took a while: meanwhile another path (a lock-out naming
+    // this device, Type 17, a recovery elsewhere) may have wiped the
+    // identity and detached the box — then nothing is admitted.
+    if (_enrolEnded) {
+      _log.info('Enrolment: "${q.deviceName}" NOT admitted — this identity '
+          'was deleted on this device meanwhile (§14.4)');
       return;
     }
     if (_devices.containsKey(device)) return;
@@ -461,9 +484,19 @@ extension CleonaServiceEnrolment on CleonaService {
     onStateChanged?.call();
   }
 
+  /// §14.4, §14.7 Type 17, §21.5.2: this identity was wiped on this device
+  /// (locked out, deleted from another own device, retired) — `_disposed`
+  /// is set by the wipe (`_leaveEveryEdge`), the store is closed for good
+  /// (`storeRetired`). A wiped identity takes no request and builds no
+  /// handover; its box is detached, so the reading before an admission no
+  /// longer stands in the way (S459 test run: handover built on the
+  /// retired store → unhandled `StateError`, exit 255).
+  bool get _enrolEnded => _disposed || identity.storeRetired;
+
   /// §14.4 (D-109): the held requests once no lock-out waits any more — at a
   /// collection edge or when a further request arrives.
   void _enrolHeldRetry() {
+    if (_enrolEnded) return;
     if (_enrol.pending.isEmpty || coSignLockOutPendingOnHost) return;
     final held = [for (final e in _enrol.pending.values) e.q];
     _enrol.pending.clear();
@@ -541,7 +574,17 @@ extension CleonaServiceEnrolment on CleonaService {
     }
     _log.event('Enrolment: new device "$name" ($platform, device '
         '${deviceIdHex.substring(0, 8)}) has joined — shown with "Lock out"');
-    onStateChanged?.call();
+    _enrolHostViewChanged();
+  }
+
+  /// The joined-device notices are ONE view over every identity of this host
+  /// ([_enrolJoinedOfHost]); the interface reloads only on events of the
+  /// identity it shows (`ipc_client.dart` `_handleEvent`). A change in any
+  /// identity is therefore reported through every identity of the host.
+  void _enrolHostViewChanged() {
+    for (final s in _enrolHostServices) {
+      s.onStateChanged?.call();
+    }
   }
 
   void _enrolJoinedDrop(String deviceIdHex) {
@@ -626,6 +669,7 @@ extension CleonaServiceEnrolment on CleonaService {
     if (removed == null) return;
     _enrolApprovedSet(removed.deviceId, false);
     _enrolJoinedDrop(removed.deviceId);
+    _enrolHostViewChanged(); // the notice may have come from this identity
   }
 
   /// The device refused at the cap (§14.8), its name, for the interface —
@@ -640,6 +684,7 @@ extension CleonaServiceEnrolment on CleonaService {
 
   /// §14.6.1 steps 3–5 for ONE request of this identity, without the user.
   Future<void> _enrolHandOver(EnrolRequest q) async {
+    if (_enrolEnded) return;
     // The new device joins the set BEFORE the handover is built: the
     // device list it receives already names it.
     final now = DateTime.now();
@@ -677,6 +722,7 @@ extension CleonaServiceEnrolment on CleonaService {
     final addedId = _ownLineDeviceId(q.deviceIdHex);
     if (addedId != null) _ownWhereHand(addedId, _devices[q.deviceIdHex]!);
     await _enrolPrekeyNoticeFirst(); // §14.3 "Capability", before the handover
+    if (_enrolEnded) return; // wiped meanwhile (§14.4): no handover is built
     final body = enrolBodyOf(_enrolHandoverBuild());
     final placed = await _enrolAnswer(q, EnrolAnswerType.handover, body);
     _enrolAnnounce(q);
@@ -725,6 +771,12 @@ extension CleonaServiceEnrolment on CleonaService {
       'memory': memory,
       'shared': _sharedSnapshot(),
       'prekeys': ?prekeys,
+      // §14.6.2 "display name" (S469 ZG-3): it lies in the list of
+      // identities, not in a storage area. The new device took the name
+      // typed on its setup screen; the identity's name comes from here.
+      // 4.2.8-4.2.10 read `v`, `areas`, `memory`, `shared` (and `prekeys`)
+      // and pass over this key — such a new device keeps its typed name.
+      'displayName': displayName,
     };
   }
 
@@ -741,12 +793,21 @@ extension CleonaServiceEnrolment on CleonaService {
     final p = myceliumMailbox;
     if (p == null) return;
     _skPrekeysOwn(p); // no batch is issued from here on that the bit backs
-    if (_skOwnCaps & kCapPrekeys != 0) return;
+    const both = kCapPrekeys | kCapAckDisplay;
+    if (_skOwnCaps & both == both) return;
     final now = DateTime.now();
-    final holders = [
+    final holders = {
       for (final pair in p.prekeys.store.pairs())
-        if (p.prekeys.recordOf(pair, now)?.own.isNotEmpty ?? false) pair
-    ];
+        if (p.prekeys.recordOf(pair, now)?.own.isNotEmpty ?? false) pair,
+      // The same for bit 2048 (§9.2): the peers that may still acknowledge a
+      // sending of this identity with the display mark, which an own device
+      // of 4.2.8–4.2.10 does not read.
+      for (final k in p.contacts)
+        if (_capabilitySentShows(
+                mycelium.identifierFrom(k.address), kCapAckDisplay) &&
+            p.historyFor(k.address).openOutbounds.isNotEmpty)
+          mycelium.identifierFrom(k.address),
+    };
     if (holders.isEmpty) return;
     // The handover (a twin-sync to the new own device) is the delivery the
     // notice goes before.
@@ -756,7 +817,7 @@ extension CleonaServiceEnrolment on CleonaService {
             hexToBytes(h), proto.MessageType.MT_TWIN_SYNC, null)
     ]);
     _log.info('§14.3: ${holders.length} peer(s) holding a batch of this '
-        'identity told before the handover — bits $_skOwnCaps');
+        'identity or an open sending told before the handover — bits $_skOwnCaps');
   }
 
   /// Sends the answer to the new device: directly to its addresses while
@@ -785,7 +846,8 @@ extension CleonaServiceEnrolment on CleonaService {
     final named = [for (final h in q.holders) CardAddress(h.ip, h.port)];
     var boxed = 0;
     for (final piece in rest) {
-      final (done, _) = await p.node.depositNamed(piece, value, named);
+      final (done, _) = await p.node.depositNamed(piece, value, named,
+          way: const BoxWay.own('enrolment'));
       if (done) boxed++;
     }
     return '${pieces.length - rest.length} of ${pieces.length} piece(s) '
@@ -882,14 +944,31 @@ extension CleonaServiceEnrolment on CleonaService {
   /// smoke_recovery_public_channel_owner 2.2): the waiting device "searches
   /// and waits" — a copy found while it waits that counts more than the one
   /// held is kept for a lock-out (§13.3.2: the copy furthest along the
-  /// chain, among the same keys the newest). Its request stays as laid: it
-  /// asks the living device, whatever copy is held.
+  /// chain, among the same keys the newest). §14.6.1 step 1 lays the request
+  /// "with the holders the bundle names", and the bundle is the copy that
+  /// counts: the same sealed request is laid at the holders this copy names
+  /// too, where it does not lie yet (S457 LG-2: the first copy found was
+  /// that of a device locked out since, whose fixed neighbours no living
+  /// device asks). No second LAN call; only on such a find, never on a clock.
   void _enrolWaitingCopy(RecoveryBundleContent best, Uint8List sealed) {
     if (!_enrolFoundKeep(best, sealed)) return;
     _enrolmentSave();
+    final laid = _enrol.requestSealed;
+    final wait = _enrol.wait;
+    final pending = _enrol.copiesBeforeSeal;
+    if (pending != null) {
+      pending.add(best); // laid at its holders once sealed (L3-ENR-1)
+    } else if (laid != null && wait != null) {
+      unawaited(wait.requestAgain(laid,
+          daySeed: Uint8List.fromList(best.ed25519SecretKey.sublist(0, 32)),
+          named: [
+            for (final n in best.ownNeighbours) CardAddress(n.ip, n.port)
+          ]));
+    }
     _log.info('Enrolment (§13.3.2): while waiting a copy of '
         '${_enrol.foundAt!.toUtc().toIso8601String()} found — kept for a '
-        'lock-out, the request stays as laid');
+        'lock-out; the request goes to the holders it names too '
+        '(§14.6.1 step 1)');
     onStateChanged?.call();
   }
 
@@ -940,7 +1019,6 @@ extension CleonaServiceEnrolment on CleonaService {
       return;
     }
     final na = SodiumFFI();
-    final now = recoveryBundleClock();
     _enrol.requestId = na.randomBytes(16);
     _enrol.reply = [
       for (var i = 0; i < kEnrolReplyKeys; i++)
@@ -950,9 +1028,56 @@ extension CleonaServiceEnrolment on CleonaService {
         })()
     ];
     _enrol.assembly = null;
+    _enrol.phase = EnrolmentPhase.waiting;
+    _enrolWaitAttach(p);
+    final wait = _enrol.wait;
+    if (wait == null) return;
+    _enrol.copiesBeforeSeal = [best];
+    unawaited(_enrolRequestSeal(p, wait));
+  }
+
+  /// §14.6.1 step 3 "directly while both are present": the request names
+  /// the addresses the living device sends the handover to. The own public
+  /// address (§7.3) is learned in the outside pass of the edge
+  /// (`NodeOutside.publicAddressPass`); sealed before that part of the pass
+  /// ended, the request named only interface addresses — private ones that a
+  /// device outside the segment discards (§7.2), so the handover went to the
+  /// post box alone (S459 lab run 3, 00z.07, L3-ENR-1). No clock (§5.4): it
+  /// waits for the pass of the running edge, which ends with or without an
+  /// address. The copies kept meanwhile ([EnrolmentRuntime.copiesBeforeSeal])
+  /// get the request at their holders as `_enrolWaitingCopy` does.
+  Future<void> _enrolRequestSeal(
+      mycelium.Mailbox p, mycelium.EnrolWait wait) async {
+    final waited = Stopwatch()..start();
+    await p.node.publicAddressPass;
+    final copies = _enrol.copiesBeforeSeal;
+    _enrol.copiesBeforeSeal = null;
+    // The wait may have ended meanwhile (a handover, a lock-out, a new wait).
+    if (copies == null ||
+        !identical(_enrol.wait, wait) ||
+        _enrol.phase != EnrolmentPhase.waiting) {
+      return;
+    }
+    final rk = _enrolRecoveryKey();
+    final kem = identity.deviceKeys?.kem;
+    final sig = identity.deviceKeys?.sig;
+    final id = _enrol.requestId;
+    if (rk == null || kem == null || sig == null || id == null) {
+      _log.error('Enrolment: no request — the keys went while the outside '
+          'pass ran');
+      return;
+    }
+    final now = recoveryBundleClock();
     BundleNeighbour held(CardAddress c) => (ip: c.address, port: c.port);
+    final named = cardOwnAddresses(p.node).take(4).toList();
+    // S459 L3-ENR-1 measurement: whether the request names the address seen
+    // from outside, and how long it waited for the pass.
+    _log.info('enrolment: request sealed after ${waited.elapsedMilliseconds} '
+        'ms of the outside pass — ${named.length} address(es), '
+        '${p.node.publicAddress == null ? "no" : "with the"} own public '
+        'address (§14.6.1 step 3, §7.3)');
     final q = EnrolRequest(
-      requestId: _enrol.requestId!,
+      requestId: id,
       deviceId: hexToBytes(_localDeviceId),
       deviceName: _devices[_localDeviceId]?.deviceName ??
           localDeviceName(CleonaService._detectPlatform()),
@@ -963,7 +1088,7 @@ extension CleonaServiceEnrolment on CleonaService {
       deviceEd25519Pk: sig.ed25519PublicKey,
       deviceMlDsaPk: sig.mlDsaPublicKey,
       replyPks: [for (final r in _enrol.reply) r.pk],
-      addresses: [for (final c in cardOwnAddresses(p.node).take(4)) held(c)],
+      addresses: [for (final c in named) held(c)],
       holders: [
         for (final n in p.node.collectNeighbours.take(3))
           (ip: Uint8List.fromList(n.$1.rawAddress), port: n.$2)
@@ -972,9 +1097,17 @@ extension CleonaServiceEnrolment on CleonaService {
     );
     final sealed = sealEnrolRequest(rk, q);
     final valueE = dayValue(enrolBoxKey(rk, utcDay(now)).pk);
-    _enrol.phase = EnrolmentPhase.waiting;
-    _enrolWaitAttach(p);
-    unawaited(_enrolRequestPlace(_enrol.wait!, sealed, valueE, best));
+    _enrol.requestSealed = sealed;
+    // `request` notes its holders before its first await, so a later copy
+    // lays only where the request does not lie yet (`EnrolWait._laidAt`).
+    unawaited(_enrolRequestPlace(wait, sealed, valueE, copies.first));
+    for (final later in copies.skip(1)) {
+      unawaited(wait.requestAgain(sealed,
+          daySeed: Uint8List.fromList(later.ed25519SecretKey.sublist(0, 32)),
+          named: [
+            for (final n in later.ownNeighbours) CardAddress(n.ip, n.port)
+          ]));
+    }
   }
 
   /// S449 K-1 b, §14.6.1 step 1: places the sealed request [sealed] in the
@@ -1130,9 +1263,44 @@ extension CleonaServiceEnrolment on CleonaService {
     _loadGroups();
     _channels.clear();
     _loadChannels();
+    // What a chat loads by itself is this device's own choice (§9.4): the
+    // former switch of the handing device (4.2.10 or older) is not taken
+    // over, as in Type 6 and Type 22.
+    if (_groups.values.any((g) => g.formerImagesOff)) {
+      for (final g in _groups.values) {
+        g.formerImagesOff = false;
+      }
+      _saveGroups();
+    }
+    if (_channels.values.any((c) => c.formerImagesOff)) {
+      for (final c in _channels.values) {
+        c.formerImagesOff = false;
+      }
+      _saveChannels();
+    }
     _loadProfilePicture();
     _loadProfileDescription();
     _loadProfileUpdateState();
+    // §14.6.2 "display name" (S469 ZG-3): the identity's name instead of
+    // the one typed on this device's setup screen — written to the list of
+    // identities as Type 7 does (§14.7). Neither the contacts nor the other
+    // own devices get an update: they carry this name already. A handover
+    // of 4.2.8-4.2.10 carries none; the typed name stays.
+    final handedName = j['displayName'];
+    if (handedName is String &&
+        handedName.trim().isNotEmpty &&
+        handedName != displayName) {
+      displayName = handedName;
+      try {
+        _persistDisplayName(handedName);
+        _log.info('Enrolment: display name taken over from the handover '
+            '(§14.6.2)');
+      } on Object catch (e) {
+        // The rest of the takeover does not hang on the list of identities.
+        _log.warn('Enrolment: display name from the handover not written to '
+            'the list of identities — $e');
+      }
+    }
     _devices.clear();
     _loadDevices();
     if (ownRecord != null && !_devices.containsKey(_localDeviceId)) {
@@ -1153,6 +1321,8 @@ extension CleonaServiceEnrolment on CleonaService {
     _enrol.found = null;
     _enrol.rejectedAtMs = null;
     _enrol.requestId = null;
+    _enrol.requestSealed = null;
+    _enrol.copiesBeforeSeal = null;
     _enrol.reply = const [];
     _enrol.settled = true;
     identity.restoredFromPhrase = false;
@@ -1161,6 +1331,16 @@ extension CleonaServiceEnrolment on CleonaService {
     myceliumDetach();
     final fresh = host.reopen(p, mailboxDetailsFor(this));
     myceliumAttach(fresh);
+    // §8.2 "once when a device has taken over an enrolment handover" (S459
+    // L3-ENR-2): the round of `Host.register` in `reopen` ran before
+    // `myceliumAttach` set the own line (§14.7) and asked no device value —
+    // the mirrors laid for this device since its addition waited for the
+    // next edge. Asked now, once, with the own line set; no clock (§5.4).
+    _log.info('Enrolment: own line set after the takeover — the values of '
+        'this identity asked once more, the device values with them (§8.2, '
+        '§14.7)');
+    unawaited(fresh.node.collectFrom(fresh.node.collectNeighbours,
+        only: fresh.identity));
     _sendTwinAnnounce(withKeys: true);
     _log.event('Enrolment: handover taken over (§14.6.2) — '
         '${_contacts.length} contact(s), ${_groups.length} group(s), '

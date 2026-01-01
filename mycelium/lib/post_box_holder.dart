@@ -100,7 +100,7 @@ class PostBoxHolder {
 
   /// Entries pushed out by the per-value cap [kAtMostProValue] — eviction
   /// under budget pressure, which §21.3.3 item 4 requires to be visible in
-  /// the network statistics (§25). Expiry by age is not counted.
+  /// the network statistics (§25). Expiry by age: [expiredInProcess].
   int evicted = 0;
 
   /// Packets held right now, over every value (§25.6 "post-box packets held").
@@ -108,8 +108,8 @@ class PostBoxHolder {
 
   /// The same, summed over every holder of this process: the app reads it
   /// (one host per device, §4.5.1), because the holder instance sits behind
-  /// the node's deposit and has no outside reader.
-  static int evictedInProcess = 0;
+  /// the node's deposit and has no outside reader; also the expiries (§25.6).
+  static int evictedInProcess = 0, expiredInProcess = 0;
 
   /// What this holder did not take, counted and named ([HolderLog]).
   final HolderLog log;
@@ -384,12 +384,11 @@ class PostBoxHolder {
   void _purge(List<_Entry> list) {
     final limit = now().subtract(kAtMostAge);
     list.removeWhere((e) {
-      final expired = e.inserted.isBefore(limit);
-      if (expired) {
-        _idToValue.remove(_hex(e.id));
-        _drop(e);
-      }
-      return expired;
+      if (!e.inserted.isBefore(limit)) return false;
+      _idToValue.remove(_hex(e.id));
+      _drop(e);
+      expiredInProcess++;
+      return true;
     });
   }
 }

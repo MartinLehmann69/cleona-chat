@@ -66,7 +66,15 @@ class NeighbourAddress {
   /// the clock: a clock set back would hide a real answer. Never on disk.
   final bool answering;
 
-  NeighbourAddress(this.address, this.port, this.last, {this.answering = false}) {
+  /// The first confirmation of this address in its current standing (S457
+  /// B-F1): kept by every later stamp less than [kStandingGap] after the one
+  /// before, survives a restart (`standing_store.dart`); `null` = not known
+  /// ([since] then takes [last]). What a stable node is measured by
+  /// (`stable_node.dart`).
+  final DateTime? first;
+
+  NeighbourAddress(this.address, this.port, this.last,
+      {this.answering = false, this.first}) {
     if (port < 1 || port > 0xFFFF) {
       throw ArgumentError('Port must be between 1 and 65535, was $port — '
           'port 0 means "not bound" and is not an address');
@@ -79,7 +87,11 @@ class NeighbourAddress {
 
   /// The same address with its stamp, not counting until its next answer.
   NeighbourAddress get asleep =>
-      answering ? NeighbourAddress(address, port, last) : this;
+      answering ? NeighbourAddress(address, port, last, first: first) : this;
+
+  /// Since when this address stands: [first], or [last] where it is not
+  /// known; [kUnconfirmed] for a hint.
+  DateTime get since => first ?? last;
 
   /// `address:port`.
   String get key => '${address.address}:$port';
@@ -91,6 +103,24 @@ class NeighbourAddress {
       CardAddress(Uint8List.fromList(address.rawAddress), port);
 
   bool isAt(InternetAddress a, int p) => p == port && a.address == address.address;
+}
+
+/// A stamp more than this after the one before starts the standing anew —
+/// the gap after which an address is stale (§11.8.1): nothing says where
+/// the node was in between.
+const Duration kStandingGap = Duration(days: 1);
+
+/// [address]:[port] stamped at [now] (§11.8.4), answering, keeping its
+/// [NeighbourAddress.first] from [n] while the stamp before is less than
+/// [kStandingGap] old — the one place a confirmation builds the address.
+NeighbourAddress stamped(
+    Neighbour? n, InternetAddress address, int port, DateTime now) {
+  final old = n?.addresses.where((x) => x.isAt(address, port)).firstOrNull;
+  final keeps = old != null &&
+      old.confirmedEver &&
+      now.difference(old.last) < kStandingGap;
+  return NeighbourAddress(address, port, now,
+      answering: true, first: keeps ? old.since : now);
 }
 
 /// A neighbour: one node, the addresses under which this node reaches it,
@@ -215,6 +245,18 @@ class Neighbour {
   /// Whether the neighbour has an address, or a name, of type [t].
   bool inFamily(InternetAddressType t) =>
       [...addresses, ...names].any((x) => x.address.type == t);
+
+  /// The persistent first-confirmation stamp of the neighbour (S457 B-F1):
+  /// the oldest [NeighbourAddress.since] among its addresses confirmed less
+  /// than [kStandingGap] before [now], or `null` when none is.
+  DateTime? standingSince(DateTime now) {
+    DateTime? s;
+    for (final a in addresses) {
+      if (!a.confirmedEver || now.difference(a.last) >= kStandingGap) continue;
+      if (s == null || a.since.isBefore(s)) s = a.since;
+    }
+    return s;
+  }
 
   /// The most recently confirmed address of type [t], or `null`.
   NeighbourAddress? confirmedIn(InternetAddressType t, DateTime notBefore) {

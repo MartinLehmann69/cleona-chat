@@ -9,7 +9,7 @@ This is the **4.2** line. It is a new delivery layer and is not compatible with 
 ## Why Cleona?
 
 - **No servers** — peers are the network. There is no central directory, no account server and no infrastructure to seize.
-- **Post-quantum encryption** — every message carries its own hybrid key encapsulation (X25519 + ML-KEM-768) and a hybrid signature (Ed25519 + ML-DSA-65). There is no session state that could desynchronize.
+- **Post-quantum encryption** — every message is sealed on its own with a hybrid key encapsulation (X25519 + ML-KEM-768). There is no session state that could desynchronize. Key changes and updates carry a hybrid signature (Ed25519 + ML-DSA-65). Where a classical signature is still used, and why, is listed in the [Security Whitepaper](docs/SECURITY_WHITEPAPER.md#4-authenticity-and-signatures).
 - **No identity required** — your identity is a keypair generated on your device, backed up by a 24-word phrase.
 - **Offline delivery** — a message for an absent recipient waits in a post box held by three neighbours for up to 7 days.
 - **Hard to censor** — sealed content, packets of one fixed size, a cover stream beside the traffic, and several independent paths instead of a single point to block.
@@ -18,16 +18,18 @@ This is the **4.2** line. It is a new delivery layer and is not compatible with 
 ## How a message travels
 
 ```
-text → compress → seal (hybrid KEM, signature inside) → split into 1200-byte parts
+text → compress → seal (hybrid KEM, proof of sender inside) → split into 1200-byte parts
      → all delivery ways at once, first acknowledgement wins:
          1  local network address            milliseconds
          2  public address (knocking if needed)  seconds
          3  through a neighbour, up to 3 hops    seconds
          4  post box at three neighbours         until the recipient returns
-     → recipient opens the seal, checks the signature, acknowledges
+     → recipient opens the seal, checks the sender, acknowledges
 ```
 
 What this costs is stated openly in the specification (§1.4) — for example, a forwarding neighbour learns that two identifiers exchange packets, though not who they are or what they say.
+
+**Finding other nodes.** Cleona uses its own means first: remembered neighbours, the local network, invitations, the address lists of its neighbours and nodes that have been running for a while. Public relays of the Nostr network are only a fallback and a start aid. They hold address records, never messages, names or contacts, and can be switched off.
 
 ## Features
 
@@ -105,8 +107,6 @@ flutter build ipa
 ./scripts/build-macos-libs.sh  # native libraries
 ./scripts/deploy-macos-app.sh  # app bundle including the daemon
 ```
-
-**Note:** the key material of the official update path is not part of the published source (see `lib/core/crypto/network_secret_material.dart`). A build from this source takes part in the network like any other, but cannot find or read the official update path.
 
 ## Verifying Releases
 

@@ -565,8 +565,11 @@ svaki dan i iznova se izvlači kada član napusti grupu ili bude uklonjen; novi
 
 ### Slike u grupama i kanalima
 
-U postavkama grupe ili kanala s "Uvijek učitaj slike" određuješ učitavaju li
-se slike odmah ili tek kada dodirneš neku od njih.
+U postavkama svakog razgovora, grupe i kanala pod "Ograničenja automatskog
+preuzimanja" nalaziš iste retke kao u "Postavke preuzimanja". Svaki redak
+najprije slijedi uređaj; ako ga promijeniš, tvoj izbor vrijedi samo u tom
+razgovoru. Ako ondje postaviš "Slike" na "Isključeno", slike se učitavaju tek
+kada dodirneš neku od njih.
 
 ### Pozivanje članova
 
@@ -628,6 +631,14 @@ da si stariji od 18 godina.
 
 Za javne kanale možeš odrediti sadrži li sadržaj klasifikaciju "Nije
 prikladno za mlade".
+
+**Čekanje prije prvog javnog kanala:** Da bi stvorio javni kanal, prijavio
+sadržaj ili sudjelovao u odlučivanju porote, Cleona treba anonimnu
+registraciju. Ona nastaje čim u postavkama uključiš "Imam više od 18", a
+počinje vrijediti tek kad je potvrde drugi uređaji u mreži. To obično traje
+nekoliko minuta, ponekad i do pola sata. Zato je najbolje da postavku uključiš
+na vrijeme. Dok registracija još ne vrijedi, postavke pod "Registracija za
+prijave i porotu" prikazuju napomenu "Registrirano, dob još nije potvrđena".
 
 ### Prijavljivanje sadržaja
 
@@ -1062,9 +1073,13 @@ Koji se model preuzima (tiny, base, small) postavljaš jednom za uređaj; jezik
 
 ### Automatsko preuzimanje
 
-Možeš postaviti od koje veličine mediji trebaju biti automatski preuzeti.
-Tako možeš, na primjer, slike automatski učitavati, ali za velike video-snimke
-odlučivati ručno.
+U "Postavke preuzimanja" za svaku vrstu -- slike, videa, datoteke, glasovne
+poruke -- određuješ do koje veličine Cleona učitava sama. Veći mediji
+učitavaju se tek kada ih dodirneš. "Slike bez ograničenja veličine" ukida
+ograničenje samo za slike. Na mobilnoj mreži same se učitavaju samo male slike
+ispod 256 KB, osim ako uključiš "Mobilni podaci". Ako je "Slike" na
+"Isključeno", nijedna se slika ne učitava sama. U svakom razgovoru možeš
+odabrati drukčije.
 
 ### Uređaji
 

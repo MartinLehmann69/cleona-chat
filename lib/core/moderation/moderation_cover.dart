@@ -16,10 +16,12 @@
 ///   * WHERE an own object goes when the bundling releases it: into the
 ///     holdings as the device's own (`offer(own: true)`).
 ///
-/// **The entry point for own objects** is [feedIn]: a registration, report,
-/// consumption object or vote built on this device is handed in here, NOT
+/// **The entry point for own objects** is [feedIn]: a report, consumption
+/// object or vote ([fedIn]) built on this device is handed in here, NOT
 /// offered to the store, so that it is neither named nor handed out before
-/// it is released (§16.5 (3)).
+/// it is released (§16.5 (3)). An own registration is deposited instead
+/// (`ModerationDesk.deposit`, D-212); one still waiting here from before
+/// that is taken back out ([waitingOwn], [withdraw]).
 ///
 /// **A renewal carries its first generation** (§16.5 "Age from
 /// attestations": "A renewal carries the first generation whole with its
@@ -63,6 +65,7 @@ import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/moderation/moderation_object.dart';
 import 'package:cleona/core/moderation/moderation_store.dart';
 import 'package:cleona/core/storage/encrypted_store.dart';
+import 'package:cleona/core/util/hex.dart' show bytesToHex;
 import 'package:mycelium/cover_moderation.dart';
 import 'package:mycelium/cover_stream_content.dart' show kWholeAtMost;
 import 'package:mycelium/durable_attestation.dart'
@@ -95,6 +98,15 @@ class ModerationCover {
   /// §5.5 `0x06`: "a registration, a vote, a report or a consumption object".
   static bool ridesWhole(int kind) =>
       kind == ModerationKind.registration ||
+      kind == ModerationKind.vote ||
+      kind == ModerationKind.report ||
+      kind == ModerationKind.consumption;
+
+  /// §16.5 "Feed-in" (1): the own objects that leave the device inside a
+  /// cover packet — "a vote, a report and a consumption object". An own
+  /// registration is deposited (D-212); one this device holds, its own or
+  /// another's, still rides whole ([ridesWhole]).
+  static bool fedIn(int kind) =>
       kind == ModerationKind.vote ||
       kind == ModerationKind.report ||
       kind == ModerationKind.consumption;
@@ -163,21 +175,36 @@ class ModerationCover {
   }
 
   /// Hands an own object in (§16.5 (1)): a vote is released at once and
-  /// goes first, every other kind waits for its bundle. [appendix]: the
-  /// first generation a renewal carries (§16.5), ridden with it. `false`:
-  /// the object does not ride whole (another kind, or too large for a cover
-  /// packet).
-  bool feedIn(ModerationObject object, {Uint8List? appendix}) {
-    if (!ridesWhole(object.kind)) return false;
-    final whole = wholeOf(object, appendix);
-    final ok = carrier.feedIn(whole,
+  /// goes first, every other kind waits for its bundle. `false`: the object
+  /// is not fed in (another kind, or too large for a cover packet).
+  bool feedIn(ModerationObject object) {
+    if (!fedIn(object.kind)) return false;
+    final ok = carrier.feedIn(object.bytes,
         kind: object.kind, unbundled: object.kind == ModerationKind.vote);
     if (!ok) {
       _log.warn('moderation: own ${ModerationKind.name(object.kind)} of '
-          '${whole.length} B does not fit a cover packet');
+          '${object.bytes.length} B does not fit a cover packet');
     }
     return ok;
   }
+
+  /// The own object [o] still waiting here for its bundle, with the first
+  /// generation it was handed in with; `null`: not waiting. Asked for a
+  /// registration handed in before registrations were deposited (D-212).
+  ({ModerationObject object, Uint8List? appendix})? waitingOwn(
+      ModerationObject o) {
+    final key = bytesToHex(o.hash);
+    for (final e in _load()) {
+      if (e.released != null) continue;
+      final w = wholeRead(e.object);
+      if (w != null && bytesToHex(w.object.hash) == key) return w;
+    }
+    return null;
+  }
+
+  /// Takes [o] out of the waiting own objects, unreleased; `false`: it does
+  /// not wait here.
+  bool withdraw(ModerationObject o) => carrier.withdraw(o.bytes);
 
   /// The objects this device carries whole now; a registration with the
   /// first generation it carries (§16.5).
@@ -205,8 +232,9 @@ class ModerationCover {
   /// A whole object from a neighbour's cover packet: checked and held as if
   /// fetched. A registration with its first generation takes it after the
   /// check (`appendixMet`, as with a fetch) and gets this holder's
-  /// attestation here: the hook `onTakenFromCover` names the whole bytes,
-  /// which identify no held object.
+  /// attestation here. The hook `onTakenFromCover` gets the whole bytes; the
+  /// seam reads the object out of them ([wholeRead]) and tells the desk, which
+  /// learns of the arrival nowhere else.
   bool _take(Uint8List whole) {
     final w = wholeRead(whole);
     if (w == null || !ridesWhole(w.object.kind)) return false;
@@ -224,7 +252,10 @@ class ModerationCover {
   /// a registration or a report — attested by this device before anyone
   /// can fetch it; never a vote (§16.0 "Its own", D-149; done by
   /// `ModerationStore.offer(own: true)`, so a case K3 deposits gets it too).
-  /// An own renewal keeps the first generation it was fed in with. A
+  /// Reports, votes and consumption objects come here; a registration only
+  /// when it was handed in before registrations were deposited (D-212) and
+  /// its bundle was complete before the next edge moved it — an own renewal
+  /// then keeps the first generation it was fed in with. A
   /// released registration or report is then known to its builder only as
   /// one from the cover stream — nothing comes back there — so it fetches it
   /// once more from the next node that names it

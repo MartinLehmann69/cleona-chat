@@ -2,17 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cleona/core/channels/system_channel_hub.dart';
-import 'package:cleona/core/moderation/case_assembly.dart'
-    show attestedReportMinute;
 import 'package:cleona/core/moderation/case_candidates.dart'
     show CandidateRegistration;
-import 'package:cleona/core/moderation/case_file.dart'
-    show CarriedReport, CaseFile;
+import 'package:cleona/core/moderation/case_file.dart' show CaseFile;
 import 'package:cleona/core/moderation/channel_report.dart' as rep;
 import 'package:cleona/core/moderation/channel_report_ledger.dart';
 import 'package:cleona/core/moderation/consequences.dart';
 import 'package:cleona/core/moderation/csam_consumption.dart';
-import 'package:cleona/core/moderation/csam_objects.dart' show CsamReading;
+import 'package:cleona/core/moderation/csam_objects.dart'
+    show CsamAppeal, CsamObjectType, CsamQuorumObject, csamTypeOf;
 import 'package:cleona/core/moderation/directory_entry.dart';
 import 'package:cleona/core/moderation/jury_vote.dart';
 import 'package:cleona/core/moderation/juror_pull.dart'
@@ -20,6 +18,7 @@ import 'package:cleona/core/moderation/juror_pull.dart'
 import 'package:cleona/core/moderation/moderation_config.dart'
     show JuryConsequence, ModerationConfig, ReportCategory;
 import 'package:cleona/core/moderation/csam_procedure.dart';
+import 'package:cleona/core/moderation/moderation_cover.dart';
 import 'package:cleona/core/moderation/moderation_desk.dart';
 import 'package:cleona/core/moderation/moderation_object.dart';
 import 'package:cleona/core/moderation/moderation_store.dart';
@@ -41,8 +40,6 @@ import 'package:cleona/generated/proto/transport.pb.dart' as proto;
 import 'package:cleona/core/service/harvest_event.dart';
 import 'package:mycelium/durable_attestation.dart'
     show DurableAttestation, attestedMinute, attestedStart;
-import 'package:mycelium/durable_id.dart'
-    show kChannelModeration, kIdentifierHashBytes;
 
 // ── Evidence of a channel report (§16.4) ────────────────────────────
 
@@ -96,7 +93,7 @@ class _DeskLink {
 
 /// [DeviceStore.areaDevice]: the selection period of this device's last own
 /// registration or renewal, `{'v': <period>}` — §16.5 "Feed-in" (2): "A
-/// device feeds in at most one registration or renewal of its own per
+/// device deposits at most one registration or renewal of its own per
 /// selection period", for every identity of the device alike.
 const String kModerationRegistrationPeriodKey = 'moderation_registration_period';
 
@@ -186,9 +183,9 @@ class ChannelModerationService {
   /// List of pending jury requests (for IPC/UI).
   List<JuryRequest> get pendingJuryRequestsList => pendingJuryRequests.values.toList();
 
-  int get _nowMinute =>
-      DateTime.now().toUtc().millisecondsSinceEpoch ~/
-      Duration.millisecondsPerMinute;
+  /// The minute of this event as the ages and the procedure count it: live
+  /// the start of the UTC day (§16.0 "The attestation"), beta the minute.
+  int get _nowMinute => csamEventMinute(DateTime.now());
 
   String get _identityId => _ctx.identity.userIdHex;
 
@@ -236,9 +233,16 @@ class ChannelModerationService {
       final l = link = _DeskLink(d);
       _links[d] = l;
       d.selves = () => [for (final s in l.services) ?s._jurorSelf];
+      d.store.ownPseudonym = (k) =>
+          d.selves().any((s) => bytesToHex(s.pseudonym) == bytesToHex(k));
       d.onTemplate = (t) {
         for (final s in l.services) {
           s.jurorTemplateFormed(t, s._identityId);
+        }
+      };
+      d.onWithdrawn = (id) {
+        for (final s in l.services) {
+          s.jurorCaseWithdrawn(id);
         }
       };
       final inner = d.evaluate;
@@ -273,8 +277,8 @@ class ChannelModerationService {
         directory.renewOwn(_ctx.channels.values,
             (id) => sharedKeyOf?.call(id));
       case ModerationTriggerKind.kept:
-        // An own renewal keeps its first generation from the release on
-        // (`ModerationCover`, S444 K5b): nothing to add here. A directory
+        // An own renewal keeps its first generation from the deposit on
+        // (`ModerationDesk.deposit`, D-212): nothing to add here. A directory
         // entry held now may be the one a restored owner waits for.
         if (t.object?.kind == ModerationKind.directoryEntry) {
           ownEntryAwaited?.call();
@@ -314,11 +318,29 @@ class ChannelModerationService {
   /// name (D-148) is taken up as a wished language: [registrationLanguages]
   /// names it from now on, so the next generation goes out at the next edge
   /// (§16.5, owner E-22 "a": it counts from the age of that generation).
+  /// A registration names at most eight languages (§16.5): when it already
+  /// does, a further one is not wished and the answer is `languagesFull`.
   /// Sends nothing itself.
   String? publicChannelRefusal(String name, String language) {
     final r = directory.refusal(name: name, language: language);
     if (r == PublicChannelRefusal.languageMissing) {
       final l = moderationLanguageOf(language);
+      final p = rolePseudonym;
+      final held = p == null
+          ? null
+          : desk?.store.registrationLineageOf(p.publicKey)?.current;
+      final own = registrationLanguages();
+      final named = held == null
+          ? own
+          : _languagesWanted(
+              held.languages, own, _broughtOf(_ownRegistrationRecord()));
+      if (l != null &&
+          !named.contains(l) &&
+          named.length >= Registration.kMaxLanguages) {
+        _log.info('moderation: channel language $l not wished — the '
+            'registration names ${Registration.kMaxLanguages} languages already');
+        return 'languagesFull';
+      }
       final wished = _wishedLanguages();
       if (l != null && !wished.contains(l)) {
         try {
@@ -356,7 +378,16 @@ class ChannelModerationService {
     return out;
   }
 
-  /// The last own registration this identity fed in, or `null`.
+  /// The own registration this device last sent out or took as its basis from
+  /// another own device (§16.5), or `null`: `'g'` generation, `'o'` over 18,
+  /// `'j'` jury, `'l'` languages, `'m'` minute, `'f'` the frame (base64),
+  /// `'w'` `'d'` once deposited — absent on a record written while
+  /// registrations were fed into the cover stream ([_depositFedBefore]).
+  /// `'c'`: the languages this device brought in ([_broughtOf]); `'u'`: its
+  /// switches [over 18, jury] as last registered or found registered
+  /// ([_saidOf]); `'s'`: its switches as the user set them on this device,
+  /// until this device repeated them once against another device's
+  /// registration. The three are absent on a record of an older version.
   Map<String, dynamic>? _ownRegistrationRecord() {
     try {
       return _ctx.store.loadArea(areaRegistration)[_kSingle];
@@ -393,19 +424,26 @@ class ChannelModerationService {
   ///   * a change of the over-18 declaration, the jury opt-in or the
   ///     languages: the next generation at the next edge (owner E-22 "a");
   ///   * the validity year over (`RenewalAction.renew`): the next generation
-  ///     at the edge.
+  ///     at the edge;
+  ///   * several own devices (owner S475 E-12, E-16): the held registration
+  ///     is the basis on each of them; a missing own language is added, a
+  ///     second object of the held generation is merged into the next one.
+  ///     For a switch builds the device whose own switch changed since it
+  ///     last agreed, and once more the one the user switched on.
   ///
   /// A change and a renewal carry generation 0 whole with its attestations;
   /// they wait until this device holds generation 0 with an age. At most one
-  /// own registration per selection period and device (§16.5 (2)). Returns
-  /// a word for the log and the smoke; never sends anything but the one
-  /// object.
+  /// own registration per selection period and device (§16.5 (2)); the same
+  /// one deposited again at an edge does not count. Returns a word for the
+  /// log and the smoke; never sends anything but the one object — and, once
+  /// per record at an edge, one fed into the cover stream before
+  /// registrations were deposited ([_depositFedBefore]).
   String registrationAtEvent({required bool edge}) {
     final p = rolePseudonym;
     final d = desk;
     final hub = hubOf?.call();
     if (p == null || d == null || hub == null) return 'unavailable';
-    final fed = _ownRegistrationRecord();
+    var fed = _ownRegistrationRecord();
     final adult = _ctx.identity.isAdult;
     final langs = registrationLanguages();
     if (langs.isEmpty) return 'no-language';
@@ -414,87 +452,148 @@ class ChannelModerationService {
     final periods = SelectionPeriods.active;
     bool mayFeed() => periods.mayFeedOwnRegistration(
         lastFedPeriod: _deviceLastPeriod(hub), nowMinute: now);
+    final own = [...langs]..sort();
+    final flags = [adult, jury];
 
-    if (fed == null) {
-      if (!adult) return 'none';
-      if (!mayFeed()) return 'waiting-period';
-      final r = Registration.create(
-          pseudonym: p, languages: langs, over18: true, juryOptIn: jury);
-      final o = ModerationObject.frame(ModerationKind.registration, r.bytes);
-      if (!d.feedIn(o)) return 'not-attached';
-      _ownRegistrationSave({
-        'g': 0,
-        'o': true,
-        'j': jury,
-        'l': r.languages,
-        'm': now,
-        'f': base64Encode(o.bytes),
-      });
-      _deviceFed(hub, periods.periodOf(now));
-      _storeLanguages();
-      _log.info('moderation: own registration generation 0 fed in '
-          '(${r.languages.join(',')}, jury ${jury ? 'on' : 'off'})');
-      return 'fed';
+    if (edge && fed != null && fed['w'] != 'd' && _depositFedBefore(d, fed)) {
+      fed = {...fed, 'w': 'd'};
+      _ownRegistrationSave(fed);
+    }
+    if (!edge && fed != null) {
+      // The user switched on this device: its word may be repeated once.
+      fed = {...fed, 's': flags};
+      _ownRegistrationSave(fed);
     }
 
-    final gen = (fed['g'] as num?)?.toInt() ?? 0;
-    final fedLanguages = (fed['l'] as List?)?.cast<String>() ?? const [];
-    // With "over 18" off the languages stay those last fed in: the object
-    // then names no role, and a change of the app language alone must not
-    // feed a generation per period.
-    final want = adult ? ([...langs]..sort()) : fedLanguages;
-    final changed = (fed['o'] as bool? ?? false) != adult ||
-        (fed['j'] as bool? ?? false) != jury ||
-        fedLanguages.join(',') != want.join(',');
     final lineage = d.store.registrationLineageOf(p.publicKey);
-    var renew = false;
-    if (lineage != null && lineage.current.generation == gen) {
-      final renewed = lineage.renewedAtMinute;
-      if (renewed != null) {
-        final ages = RegistrationAges.active;
-        final action = ages.renewalAtEdge(
-            renewedAt: attestedStart(renewed, inMinutes: ages.ageInMinutes),
-            now: DateTime.now().toUtc());
-        if (action == RenewalAction.registerAnew) {
-          // §16.5: "a pseudonym whose registration lapsed registers anew
-          // from age zero" (S444 K5b, P39-4): the next generation marked
-          // anew, without a first generation — its own attestations start
-          // the age. Only with "over 18" on; at an edge, like a renewal.
-          if (!adult) return 'lapsed';
-          if (!edge) return 'pending';
-          if (!mayFeed()) return 'waiting-period';
-          final r = Registration.registerAnew(
-              pseudonym: p,
-              lapsed: lineage.current,
-              languages: langs,
-              over18: true,
-              juryOptIn: jury);
-          if (r == null) return 'no-generation';
-          final o = ModerationObject.frame(ModerationKind.registration, r.bytes);
-          if (!d.feedIn(o)) return 'not-attached';
-          _ownRegistrationSave({
-            'g': r.generation,
-            'o': true,
-            'j': jury,
-            'l': r.languages,
-            'm': now,
-            'f': base64Encode(o.bytes),
-          });
-          _deviceFed(hub, periods.periodOf(now));
-          _storeLanguages();
-          _log.info('moderation: own registration lapsed, registered anew as '
-              'generation ${r.generation} (${r.languages.join(',')}, jury '
-              '${jury ? 'on' : 'off'})');
-          return 'fed';
-        }
-        renew = action == RenewalAction.renew;
+    final gen = (fed?['g'] as num?)?.toInt();
+    if (lineage == null || (gen != null && gen > lineage.current.generation)) {
+      // No registration of the pseudonym is held here, or not yet the one
+      // this device sent last: the record is all there is to compare with.
+      if (fed == null) {
+        if (!adult) return 'none';
+        if (!mayFeed()) return 'waiting-period';
+        final r = Registration.create(
+            pseudonym: p, languages: langs, over18: true, juryOptIn: jury);
+        final o = ModerationObject.frame(ModerationKind.registration, r.bytes);
+        return _registrationOut(d, hub, o, r, now, 'first',
+            brought: own, said: flags, switched: edge ? null : flags);
       }
+      final changed = (fed['o'] as bool? ?? false) != adult ||
+          (fed['j'] as bool? ?? false) != jury ||
+          (adult && _stringsOf(fed['l']).join(',') != own.join(','));
+      return !changed ? 'current' : edge ? 'waiting-own' : 'pending';
     }
-    if (!changed && !renew) return 'current';
+
+    // §16.5: a device that holds a registration of its pseudonym builds on
+    // it, whichever own device deposited it.
+    final held = lineage.current;
+    final heldFlags = [held.over18, held.juryOptIn];
+    final sibling = d.store.registrationSiblingOf(p.publicKey);
+    final frame = base64Encode(
+        ModerationObject.frame(ModerationKind.registration, held.bytes).bytes);
+    var taken = false;
+    if (fed == null || fed['f'] != frame) {
+      if (fed != null && fed['w'] != 'd') _withdrawFedBefore(d, fed);
+      final there = {...held.languages, ...?sibling?.languages};
+      fed = {
+        'g': held.generation,
+        'o': held.over18,
+        'j': held.juryOptIn,
+        'l': held.languages,
+        'm': now,
+        'f': frame,
+        'w': 'd',
+        'c': [for (final l in _broughtOf(fed)) if (there.contains(l)) l],
+        'u': fed == null ? flags : _saidOf(fed),
+        's': ?(fed == null ? (edge ? null : flags) : fed['s']),
+      };
+      _ownRegistrationSave(fed);
+      _storeLanguages();
+      taken = true;
+      _log.info('moderation: the held own registration generation '
+          '${held.generation} (${held.languages.join(',')}) is the basis now');
+    }
+    final brought = _broughtOf(fed);
+    final agree = _same(heldFlags, flags);
+    if (agree && !_same(_saidOf(fed), flags)) {
+      fed = {...fed, 'u': flags};
+      _ownRegistrationSave(fed);
+    }
+    final said = _saidOf(fed);
+    final switched = _flagsOf(fed['s']);
+    final repeats = !agree && _same(said, flags) && _same(switched, flags);
+    final switches = !agree && (repeats || !_same(said, flags));
+
+    // What the next generation names.
+    final List<String> want;
+    final List<bool> wantFlags;
+    if (sibling != null) {
+      // §16.5: another object of the held generation was met — the first
+      // eight languages of both, a switch only where both carry it. The same
+      // on every own device, so that they deposit the same object.
+      want = ({...held.languages, ...sibling.languages}.toList()..sort())
+          .take(Registration.kMaxLanguages)
+          .toList();
+      wantFlags = [
+        held.over18 && sibling.over18,
+        held.juryOptIn && sibling.juryOptIn,
+      ];
+    } else {
+      wantFlags = switches ? flags : heldFlags;
+      // With "over 18" off the languages stay those held: the object then
+      // names no role, and a change of the app language alone must not
+      // deposit a generation per period.
+      want = wantFlags[0]
+          ? _languagesWanted(held.languages, langs, brought)
+          : held.languages;
+    }
+    final changed = sibling != null ||
+        !_same(wantFlags, heldFlags) ||
+        want.join(',') != held.languages.join(',');
+    // Of the languages [named] those this device brought in, now or before.
+    List<String> broughtInto(List<String> named) => sibling != null
+        ? brought
+        : [
+            for (final l in named)
+              if (own.contains(l) &&
+                  (brought.contains(l) || !held.languages.contains(l)))
+                l,
+          ];
+
+    var renew = false;
+    final renewed = lineage.renewedAtMinute;
+    if (renewed != null) {
+      final ages = RegistrationAges.active;
+      final action = ages.renewalAtEdge(
+          renewedAt: attestedStart(renewed, inMinutes: ages.ageInMinutes),
+          now: DateTime.now().toUtc());
+      if (action == RenewalAction.registerAnew) {
+        // §16.5: "a pseudonym whose registration lapsed registers anew
+        // from age zero" (S444 K5b, P39-4): the next generation marked
+        // anew, without a first generation — its own attestations start
+        // the age. Only with "over 18" on; at an edge, like a renewal.
+        if (!adult) return 'lapsed';
+        if (!edge) return 'pending';
+        if (!mayFeed()) return 'waiting-period';
+        final anew = sibling != null
+            ? want
+            : _languagesWanted(held.languages, langs, brought);
+        final r = Registration.registerAnew(
+            pseudonym: p,
+            lapsed: held,
+            languages: anew,
+            over18: true,
+            juryOptIn: jury);
+        if (r == null) return 'no-generation';
+        final o = ModerationObject.frame(ModerationKind.registration, r.bytes);
+        return _registrationOut(d, hub, o, r, now, 'anew after a lapse',
+            brought: broughtInto(anew), said: flags, switched: switched);
+      }
+      renew = action == RenewalAction.renew;
+    }
+    if (!changed && !renew) return taken ? 'held' : 'current';
     if (!edge) return 'pending';
-    if (lineage == null || lineage.current.generation != gen) {
-      return 'waiting-own'; // the last own generation is not held here yet
-    }
     final first = _firstGenerationOf(d.store, lineage);
     if (first == null || attestedMinute(first.attestations) == null) {
       return 'waiting-age';
@@ -502,31 +601,156 @@ class ChannelModerationService {
     if (!mayFeed()) return 'waiting-period';
     final next = Registration.renewal(
         pseudonym: p,
-        current: lineage.current,
+        current: held,
         firstFrame: first.frame,
         firstAttestations: first.attestations,
-        languages: want.isEmpty ? langs : want,
-        over18: adult,
-        juryOptIn: jury);
+        languages: want,
+        over18: wantFlags[0],
+        juryOptIn: wantFlags[1]);
     if (next == null) return 'no-generation';
     final o = ModerationObject.frame(
         ModerationKind.registration, next.registration.bytes);
-    // §16.5: the renewal rides with its first generation (S444 K5b, P39-3).
-    if (!d.feedIn(o, appendix: next.first.appendix)) return 'not-attached';
+    // §16.5: the renewal carries its first generation (S444 K5b, P39-3).
+    return _registrationOut(d, hub, o, next.registration, now,
+        renew && !changed ? 'renewal' : 'change',
+        appendix: next.first.appendix,
+        brought: broughtInto(want),
+        said: sibling != null ? wantFlags : (switches ? flags : said),
+        switched: sibling == null && repeats ? null : switched);
+  }
+
+  static List<String> _stringsOf(Object? v) =>
+      v is List ? v.whereType<String>().toList() : const [];
+
+  static List<bool>? _flagsOf(Object? v) =>
+      v is List && v.length == 2 && v.every((x) => x is bool)
+          ? v.cast<bool>()
+          : null;
+
+  static bool _same(List<bool>? a, List<bool>? b) =>
+      a != null && b != null && a[0] == b[0] && a[1] == b[1];
+
+  /// The languages this device brought into the registration; a record of
+  /// an older version named its own languages alone.
+  static List<String> _broughtOf(Map<String, dynamic>? fed) =>
+      _stringsOf(fed?['c'] ?? fed?['l']);
+
+  /// The switches this device last registered or found registered.
+  static List<bool> _saidOf(Map<String, dynamic> fed) =>
+      _flagsOf(fed['u']) ??
+      [fed['o'] as bool? ?? false, fed['j'] as bool? ?? false];
+
+  /// §16.5: the [held] languages without those this device [brought] in and
+  /// no longer has, then its [own], the app language first, while fewer than
+  /// eight are named.
+  static List<String> _languagesWanted(
+      List<String> held, List<String> own, List<String> brought) {
+    final out = [
+      for (final l in held)
+        if (own.contains(l) || !brought.contains(l)) l,
+    ];
+    for (final l in own) {
+      if (!out.contains(l) && out.length < Registration.kMaxLanguages) {
+        out.add(l);
+      }
+    }
+    return out..sort();
+  }
+
+  /// §16.5: this device locked another own device out — its next generation
+  /// names its own languages alone; each remaining device adds its own again.
+  void registrationAfterLockOut() {
+    final p = rolePseudonym;
+    final fed = _ownRegistrationRecord();
+    if (p == null || fed == null) return;
+    final held = desk?.store.registrationLineageOf(p.publicKey)?.current;
     _ownRegistrationSave({
-      'g': next.registration.generation,
-      'o': adult,
-      'j': jury,
-      'l': next.registration.languages,
+      ...fed,
+      'c': {..._broughtOf(fed), ..._stringsOf(fed['l']), ...?held?.languages}
+          .toList()
+        ..sort(),
+    });
+  }
+
+  /// The record [fed] gives way to a held registration: what it handed to
+  /// the cover stream before registrations were deposited goes out no more.
+  void _withdrawFedBefore(ModerationDesk d, Map<String, dynamic> fed) {
+    try {
+      final o = ModerationObject.parse(base64Decode(fed['f'] as String));
+      if (o != null) ModerationCover.of(d.store)?.withdraw(o);
+    } catch (_) {/* a damaged record: nothing to take back */}
+  }
+
+  /// Deposits the own registration [o] (§16.5 "Feed-in" (1), D-212) and
+  /// writes its record. Without a holder it rests and goes out at the next
+  /// edge (`ModerationDeposits`). `'deposited'`; `'held'`: this device holds
+  /// the same object from the network — another device of this identity
+  /// registered it — and sends nothing; `'refused'`: the own holdings refuse
+  /// it, tried again at the next event. [brought], [said] and [switched] are
+  /// the record's `'c'`, `'u'` and `'s'`.
+  String _registrationOut(ModerationDesk d, SystemChannelHub hub,
+      ModerationObject o, Registration r, int now, String what,
+      {Uint8List? appendix,
+      required List<String> brought,
+      required List<bool> said,
+      List<bool>? switched}) {
+    final held = d.own[o.hash] == null && d.store.isHeld(o.hash);
+    if (!held && !d.deposit(o, appendix: appendix)) {
+      _log.warn('moderation: own registration generation ${r.generation} '
+          '($what) refused by the own holdings');
+      return 'refused';
+    }
+    _ownRegistrationSave({
+      'g': r.generation,
+      'o': r.over18,
+      'j': r.juryOptIn,
+      'l': r.languages,
       'm': now,
       'f': base64Encode(o.bytes),
+      'w': 'd',
+      'c': brought,
+      'u': said,
+      's': ?switched,
     });
-    _deviceFed(hub, periods.periodOf(now));
+    if (!held) _deviceFed(hub, SelectionPeriods.active.periodOf(now));
     _storeLanguages();
-    _log.info('moderation: own registration generation '
-        '${next.registration.generation} fed in '
-        '(${renew && !changed ? 'renewal' : 'change'})');
-    return 'fed';
+    _log.info('moderation: own registration generation ${r.generation} '
+        '${held ? 'held from the network already' : 'deposited'} '
+        '($what, ${r.languages.join(',')}, '
+        'jury ${r.juryOptIn ? 'on' : 'off'})');
+    return held ? 'held' : 'deposited';
+  }
+
+  /// The own registration of the record [fed], handed to the cover stream
+  /// before registrations were deposited (D-212): one still waiting for its
+  /// bundle is taken out and deposited, one released without an age is
+  /// deposited as well. Whether the record needs no further look; `false`:
+  /// the feed-in is not attached yet or the own holdings refuse the object —
+  /// looked at again at the next edge.
+  bool _depositFedBefore(ModerationDesk d, Map<String, dynamic> fed) {
+    ModerationObject? o;
+    try {
+      o = ModerationObject.parse(base64Decode(fed['f'] as String));
+    } catch (_) {
+      o = null; // a damaged record: nothing to move
+    }
+    if (o == null) return true;
+    final cover = ModerationCover.of(d.store);
+    if (cover == null) return false;
+    final waiting = cover.waitingOwn(o);
+    if (waiting == null) {
+      if (d.depositFedBefore(o)) {
+        _log.info('moderation: own registration without an age deposited');
+      }
+      return true;
+    }
+    // Held from the network: another device of this identity sent it.
+    final held = d.own[o.hash] == null && d.store.isHeld(o.hash);
+    if (!held && !d.deposit(o, appendix: waiting.appendix)) return false;
+    cover.withdraw(o);
+    _log.info('moderation: own registration taken out of the feed-in'
+        '${held ? '' : ' and deposited'}');
+    return true;
   }
 
   /// The first generation of [l] (generation 0, or the registration anew
@@ -565,13 +789,7 @@ class ChannelModerationService {
   CandidateRegistration? _ownCandidateRegistration() {
     final p = rolePseudonym;
     final d = desk;
-    if (p == null || d == null) return null;
-    final l = d.store.registrationLineageOf(p.publicKey);
-    final start = l?.ageStartMinute;
-    if (l == null || start == null) return null;
-    final renewed = l.renewedAtMinute ?? start;
-    return CandidateRegistration(
-        l.current, start, renewed < start ? start : renewed);
+    return p == null || d == null ? null : d.reporterRegistration(p.publicKey);
   }
 
   // ── Public Channel Operations ────────────────────────────────────
@@ -594,9 +812,36 @@ class ChannelModerationService {
       query: query,
       language: language,
       adultDeclared: _ctx.identity.isAdult,
-      tombstoned: view?.tombstonedAt(now),
+      tombstoned: _deletedNow(view),
       badgeOf: view?.badgeOfAt(now),
+      hidden: _csamHiddenNow(),
+      nsfw: (ch) => view?.nsfw(ch, now) ?? false,
     );
+  }
+
+  /// §16.6 stages 2 and 3: the channels the search hides now. Only a channel
+  /// this device holds a temp-hide object or quorum proof of is asked — the
+  /// procedure state of every other channel is "none".
+  bool Function(String channelIdHex) _csamHiddenNow() {
+    final d = _desk;
+    final csam = csamDesk;
+    if (d == null || csam == null) return (_) => false;
+    final named = <String>{};
+    for (final o in d.store.heldOf(ModerationKind.csam)) {
+      final t = csamTypeOf(o.body);
+      if (t != CsamObjectType.tempHide && t != CsamObjectType.quorumProof) {
+        continue;
+      }
+      final q = CsamQuorumObject.parse(o.body);
+      if (q != null) named.add(bytesToHex(q.channelId));
+    }
+    if (named.isEmpty) return (_) => false;
+    final minute = csamEventMinute(DateTime.now());
+    final hidden = {
+      for (final ch in named)
+        if (csam.stateOf(hexToBytes(ch), minute).hidden) ch,
+    };
+    return hidden.contains;
   }
 
   /// The user opened the channel search or the requests tab (§16.0).
@@ -628,21 +873,16 @@ class ChannelModerationService {
     return o == null ? null : desk?.store.attestedMinuteOf(o.hash);
   }
 
-  /// The report hashes (hex) carried in closed cases this device holds —
-  /// spent (owner S442 E-26 "Q-10 a").
+  /// The report hashes (hex) carried in closed cases — held here, or left
+  /// after their retention — spent (owner S442 E-26 "Q-10 a").
   Set<String> _spentReports() {
     final d = desk;
     if (d == null) return const {};
-    final closed = <String>{};
-    for (final o in d.store.heldOf(ModerationKind.verdict)) {
-      final v = Verdict.parse(o.body);
-      if (v != null) closed.add(bytesToHex(v.caseId));
-    }
-    for (final o in d.store.heldOf(ModerationKind.closure)) {
-      final c = Closure.parse(o.body);
-      if (c != null) closed.add(bytesToHex(c.caseId));
-    }
-    final spent = <String>{};
+    final closed = _closedWithoutResult(d);
+    final spent = {
+      ...d.store.spentReports,
+      for (final (_, f) in d.effectiveVerdicts()) ...f.reports,
+    };
     for (final o in d.store.heldOf(ModerationKind.caseFile)) {
       final c = CaseFile.parse(o.body);
       if (c != null && closed.contains(bytesToHex(d.naming.caseId(c)))) {
@@ -676,13 +916,24 @@ class ChannelModerationService {
   }) {
     final p = rolePseudonym;
     final d = desk;
-    if (p == null || d == null) return ChannelReportOutcome.unavailable;
+    if (p == null || d == null) {
+      _log.info('moderation: report not filed — '
+          '${p == null ? 'no role pseudonym' : 'no moderation desk'}');
+      return ChannelReportOutcome.unavailable;
+    }
     if (type == rep.ReportType.channel &&
         !channelReportEvidenceValid(category, evidencePostIds.length)) {
+      _log.info('moderation: report not filed — ${evidencePostIds.length} '
+          'evidence post(s) named');
       return ChannelReportOutcome.evidenceInvalid;
     }
     final entry = _entryOf(channelIdHex);
-    if (entry == null) return ChannelReportOutcome.notInDirectory;
+    if (entry == null) {
+      _log.info('moderation: report not filed — no directory entry of '
+          '${channelIdHex.length > 16 ? channelIdHex.substring(0, 16) : channelIdHex} '
+          'held here (${d.store.heldOf(ModerationKind.directoryEntry).length} held)');
+      return ChannelReportOutcome.notInDirectory;
+    }
     final channelId = entry.channelId;
     // §16.4: a named post is one the keepers still hand out (7 days); a
     // ticked post without a reference makes the report invalid, the CSAM
@@ -690,16 +941,16 @@ class ChannelModerationService {
     Uint8List? ref(String id) => evidenceReference?.call(channelIdHex, id);
     final post = postId == null ? null : ref(postId);
     if (postId != null && post == null) {
+      _log.info('moderation: report not filed — the reported post has no '
+          'evidence reference here');
       return ChannelReportOutcome.evidenceInvalid;
     }
-    final evidence = <Uint8List>[];
-    for (final id in evidencePostIds) {
-      final r = ref(id);
-      if (r != null) {
-        evidence.add(r);
-      } else if (category != ReportCategory.illegalCSAM) {
-        return ChannelReportOutcome.evidenceInvalid;
-      }
+    final evidence = <Uint8List>[for (final id in evidencePostIds) ?ref(id)];
+    final without = evidencePostIds.length - evidence.length;
+    if (without > 0 && category != ReportCategory.illegalCSAM) {
+      _log.info('moderation: report not filed — $without of '
+          '${evidencePostIds.length} evidence posts without a reference here');
+      return ChannelReportOutcome.evidenceInvalid;
     }
     final own = [
       for (final f in _ownReports.values)
@@ -743,7 +994,10 @@ class ChannelModerationService {
             category: category,
             post: post!,
             sequence: seq);
-    if (!d.feedIn(report.object)) return ChannelReportOutcome.unavailable;
+    if (!d.feedIn(report.object)) {
+      _log.info('moderation: report not filed — not taken by the cover stream');
+      return ChannelReportOutcome.unavailable;
+    }
     final key = bytesToHex(report.hash);
     _ownReports[key] = report.object.bytes;
     _persistOwnReport(key);
@@ -798,35 +1052,47 @@ class ChannelModerationService {
         postId: postId);
   }
 
-  /// The state of an own report (§16.4 "Feedback to the reporter"): a held
-  /// verdict of a case carrying it → `action`; a held closure → `noAction`;
+  /// The state of an own report (§16.4 "Feedback to the reporter"): a verdict
+  /// in effect whose case carried it → `action`; a closure in effect of a case
+  /// carrying it, or a closed case that carried it and has left → `noAction`;
   /// otherwise `running` (fed in, or in a running case).
   String _ownReportState(String reportHex) {
     final d = desk;
     if (d == null) return 'running';
-    final caseIds = <String>{};
+    if (d.effectiveVerdicts().any((x) => x.$2.reports.contains(reportHex))) {
+      return 'action';
+    }
+    if (d.store.isSpent(reportHex)) return 'noAction';
+    final closed = _closedWithoutResult(d);
     for (final o in d.store.heldOf(ModerationKind.caseFile)) {
       final c = CaseFile.parse(o.body);
-      if (c != null && c.reportHashes.contains(reportHex)) {
-        caseIds.add(bytesToHex(d.naming.caseId(c)));
-      }
-    }
-    if (caseIds.isEmpty) return 'running';
-    for (final o in d.store.heldOf(ModerationKind.verdict)) {
-      final v = Verdict.parse(o.body);
-      if (v != null &&
-          caseIds.contains(bytesToHex(v.caseId)) &&
-          d.verdictEffective(o.hash)) {
-        return 'action';
-      }
-    }
-    for (final o in d.store.heldOf(ModerationKind.closure)) {
-      final c = Closure.parse(o.body);
-      if (c != null && caseIds.contains(bytesToHex(c.caseId))) {
+      if (c != null &&
+          c.reportHashes.contains(reportHex) &&
+          closed.contains(bytesToHex(d.naming.caseId(c)))) {
         return 'noAction';
       }
     }
     return 'running';
+  }
+
+  /// The procedures (case ID, hex) a held closure ends, as [caseResult] counts
+  /// it: with a checked proof at once, else from the procedural deadline on
+  /// ([closureEffective]).
+  static Set<String> _closedWithoutResult(ModerationDesk d) {
+    final out = <String>{};
+    for (final o in d.store.heldOf(ModerationKind.closure)) {
+      final c = Closure.parse(o.body);
+      if (c == null) continue;
+      final age = d.store.countedMinuteOf(o.hash);
+      final start = d.store.countedMinuteOf(c.caseId);
+      if ((c.proven && d.verdictEffective(o.hash)) ||
+          (age != null &&
+              start != null &&
+              closureEffective(closureAgeMinute: age, caseStartMinute: start))) {
+        out.add(bytesToHex(c.caseId));
+      }
+    }
+    return out;
   }
 
   // ── Votes (§16.4 "Vote via Linkable Ring Signature") ───────────
@@ -851,7 +1117,11 @@ class ChannelModerationService {
         (request.plausibility
             ? d.heldPlausibilityCase(hexToBytes(juryId))?.ref
             : null);
-    if (ref == null) return JuryVoteOutcome.caseNotHeld;
+    if (ref == null) {
+      _log.info('moderation: vote on ${juryId.substring(0, 8)} not cast — '
+          'the case is not held with an age yet');
+      return JuryVoteOutcome.caseNotHeld;
+    }
     final JuryVote vote;
     try {
       vote = p.castVote(c: ref, juryRound: round, choice: choice);
@@ -903,6 +1173,22 @@ class ChannelModerationService {
     pendingJuryRequests[key] = request;
     persistJuryRequest(key);
     onJuryRequestReceived?.call(request);
+  }
+
+  /// §16.4 "The case": the placement [caseId] is not drawn for — its open
+  /// requests go. One already voted on stays with its vote.
+  void jurorCaseWithdrawn(Uint8List caseId) {
+    final id = bytesToHex(caseId);
+    final gone = [
+      for (final e in pendingJuryRequests.entries)
+        if (e.value.juryId == id && e.value.vote == null) e.key,
+    ];
+    if (gone.isEmpty) return;
+    for (final k in gone) {
+      pendingJuryRequests.remove(k);
+      persistJuryRequest(k); // no longer pending: deletes the row
+    }
+    _ctx.notifyStateChanged();
   }
 
   /// The user opened the requests tab: an edge of the moderation channel
@@ -1069,54 +1355,44 @@ class ChannelModerationService {
 
   /// The consequences of the verdicts this device holds — on a phone only
   /// those it checked against their case (D-148, `verdictEffective`). Read
-  /// at every asking event, never stored (B13 F-2).
+  /// at every asking event, never stored (B13 F-2); the verdicts and the
+  /// objections as the procedure reads them ([ModerationDesk.actionVerdicts]).
   ConsequenceView? _consequences() {
     final d = desk;
     if (d == null) return null;
     final s = d.store;
-    final verdicts = <ActionVerdict>[];
-    for (final o in s.heldOf(ModerationKind.verdict)) {
-      final v = Verdict.parse(o.body);
-      final age = s.attestedMinuteOf(o.hash);
-      if (v == null || age == null || !d.verdictEffective(o.hash)) continue;
-      final held = d.heldCase(v.caseId);
-      if (held == null) continue;
-      try {
-        verdicts.add(ActionVerdict.of(v, held.file,
-            ageMinute: age, caseStartMinute: held.ref.caseStartMinute));
-      } on ArgumentError {
-        continue;
-      }
-    }
-    final entries = <DirectoryEntry>[];
-    final versions = <String, List<EntryVersion>>{};
-    for (final o in s.heldOf(ModerationKind.directoryEntry)) {
-      final e = DirectoryEntry.parse(o.body);
-      final age = s.attestedMinuteOf(o.hash);
-      if (e == null) continue;
-      entries.add(e);
-      if (age != null) {
-        (versions[e.channelIdHex] ??= []).add(EntryVersion.of(e, age));
-      }
-    }
-    final objections = <String, List<HeldObjection>>{};
-    for (final o in s.heldOf(ModerationKind.objection)) {
-      final x = Objection.parse(o.body);
-      final age = s.attestedMinuteOf(o.hash);
-      if (x == null || age == null) continue;
-      final h = heldObjectionOf(x, ageMinute: age, entries: entries);
-      if (h != null) (objections[x.channelIdHex] ??= []).add(h);
-    }
+    final verdicts = d.actionVerdicts();
+    // Without a verdict in effect nothing follows: no entry is read.
+    if (verdicts.isEmpty) return ConsequenceView(verdicts: const []);
+    final held = [
+      for (final o in s.heldOf(ModerationKind.directoryEntry))
+        if (DirectoryEntry.parse(o.body) case final e?) (o, e),
+    ];
+    final entries = [for (final (_, e) in held) e];
+    final periods = ConsequencePeriods.active;
     return ConsequenceView(
-        verdicts: verdicts, objections: objections, entries: versions);
+        verdicts: verdicts,
+        objections: {
+          for (final ch in {for (final v in verdicts) v.channelIdHex})
+            ch: d.objectionsOf(ch, verdicts, entries, periods),
+        },
+        entries: d.entryVersions(verdicts, held),
+        periods: periods);
   }
 
-  /// Whether the verdicts this device holds tombstone [channelIdHex] now
-  /// (§16.4 "Verdict": a tombstone ends collecting). Read at every asking
-  /// event, never stored.
-  bool tombstonedNow(String channelIdHex) =>
-      _desk != null &&
-      (_consequences()?.tombstonedAt(_nowMinute)(channelIdHex) ?? false);
+  /// The channels deleted now by the jury's verdicts this device holds
+  /// (§16.4 "Verdict") — never by a tombstone object alone: "No tombstone
+  /// is applied without this proof". The one place every consequence of a
+  /// tombstone asks; [view]: [_consequences], if the caller has it already.
+  bool Function(String channelIdHex) _deletedNow([ConsequenceView? view]) {
+    if (_desk == null) return (_) => false;
+    return (view ?? _consequences())?.tombstonedAt(_nowMinute) ??
+        (_) => false;
+  }
+
+  /// Whether [channelIdHex] is deleted now (§16.4 "Verdict": a tombstone
+  /// ends collecting). Read at every asking event, never stored.
+  bool tombstonedNow(String channelIdHex) => _deletedNow()(channelIdHex);
 
   Map<String, dynamic> getChannelModerationInfo(String channelIdHex) {
     final channel = _ctx.channels[channelIdHex];
@@ -1126,8 +1402,12 @@ class ChannelModerationService {
     final view = _desk == null ? null : _consequences();
     final now = _nowMinute;
     final badge = view?.badgeOfAt(now)(channelIdHex);
-    final tombstoned =
-        view?.tombstonedAt(now)(channelIdHex) ?? channel?.tombstoned ?? false;
+    // The verdicts decide wherever a desk reads them: nothing sets the flag of
+    // the channel record any more, and one an older profile carries must not
+    // hide a timely objection.
+    final tombstoned = view == null
+        ? channel?.tombstoned ?? false
+        : _deletedNow(view)(channelIdHex);
     final ownReports = <Map<String, dynamic>>[];
     for (final e in _ownReports.entries) {
       final r = rep.ChannelReport.read(e.value);
@@ -1145,6 +1425,16 @@ class ChannelModerationService {
         : null;
     final ages = RegistrationAges.active;
     final postReports = _openPostReports(channelIdHex, entry);
+    final csamJson = csam?.toJson();
+    final pendingStage =
+        csam == null ? null : _pendingOwnAppealStage(channelIdHex, csam);
+    if (csamJson != null && pendingStage != null) {
+      csamJson['appealFiled'] = true;
+      csamJson['appeals'] = [
+        ...(csamJson['appeals'] as List),
+        {'stage': pendingStage, 'verdict': PlausibilityVerdict.running.name},
+      ];
+    }
     return {
       'channelId': channelIdHex,
       'isPublic': channel?.isPublic ?? false,
@@ -1157,15 +1447,54 @@ class ChannelModerationService {
       'inDirectory': entry != null,
       'ownReports': ownReports,
       if (postReports.isNotEmpty) 'postReports': postReports,
+      // §16.4 "Reports", D-151 (3): the posts a report from this device can
+      // name — what the report dialog offers (S472 H6).
+      if (sharedKeyOf?.call(channelIdHex) case final s?)
+        'evidencePostIds': [...s.postRefs.keys],
       if (objectable != null && now < objectable.until)
         'objectionUntil': attestedStart(objectable.until,
                 inMinutes: ages.ageInMinutes)
             .millisecondsSinceEpoch,
       'isTempHidden': (channel?.isCsamHidden ?? false) || (csam?.hidden ?? false),
       if (channel?.csamHiddenSince != null) 'tempHiddenSince': channel!.csamHiddenSince!.millisecondsSinceEpoch,
-      if (csam != null) 'csam': csam.toJson(),
+      'csam': ?csamJson,
       'tombstoned': tombstoned,
     };
+  }
+
+  /// The stage of an appeal of this identity for [channelIdHex] that this
+  /// device holds without an age yet (§16.0: two attestations), against the
+  /// object the running stage counts from; `null` when there is none or an
+  /// appeal of that stage counts already. The checks are those of
+  /// `evaluateCsamProcedure` except the age; the stage, the windows and the
+  /// stay keep reading aged appeals only.
+  int? _pendingOwnAppealStage(String channelIdHex, CsamState csam) {
+    final d = _desk;
+    final p = rolePseudonym;
+    final target = csam.quorumProof ?? csam.tempHide;
+    if (d == null || p == null || target == null || !csam.appealable) {
+      return null;
+    }
+    if (csam.appeals.any((a) => a.appeal.stage == target.stage)) return null;
+    final entry = _entryOf(channelIdHex);
+    if (entry == null || !_operates(entry)) return null;
+    final me = bytesToHex(p.publicKey);
+    final set = bytesToHex(target.reportSet);
+    for (final o in d.store.heldOf(ModerationKind.csam)) {
+      if (csamTypeOf(o.body) != CsamObjectType.appeal) continue;
+      if (d.store.attestedMinuteOf(o.hash) != null) continue;
+      final a = CsamAppeal.parse(o.body);
+      if (a == null ||
+          a.stage != target.stage ||
+          bytesToHex(a.channelId) != channelIdHex ||
+          bytesToHex(a.reportSet) != set ||
+          bytesToHex(a.signer) != me ||
+          !a.verify()) {
+        continue;
+      }
+      return a.stage;
+    }
+    return null;
   }
 
   /// S444 F-17 (owner E-7 a; BUGFIX_CURRENT S443): the stage-2 hiding a
@@ -1291,21 +1620,7 @@ class ChannelModerationService {
               when bytesToHex(v.caseId) == bytesToHex(caseId))
             if (s.attestedMinuteOf(o.hash) case final m?) HeldVote(v, m),
       ],
-      reading: CsamReading(
-          report: (Uint8List reportHash) {
-            final id16 = reportHash.length > kIdentifierHashBytes
-                ? Uint8List.fromList(reportHash.sublist(0, kIdentifierHashBytes))
-                : reportHash;
-            final frame = s.objectOf(id16);
-            final o = frame == null ? null : ModerationObject.parse(frame);
-            if (o == null) return null;
-            final carried = CarriedReport(
-                frame!, [for (final a in s.attestationsOf(o.id())) a.bytes]);
-            return bytesToHex(carried.hash) == bytesToHex(reportHash)
-                ? carried
-                : null;
-          },
-          ageMinute: attestedReportMinute),
+      reading: d.csamReading,
       authorized: (Uint8List channelId, Uint8List signer) {
         if (bytesToHex(directoryChannelIdOf(signer)) == bytesToHex(channelId)) {
           return true;
@@ -1323,6 +1638,10 @@ class ChannelModerationService {
       },
       deposit: (ModerationObject o) => d.deposit(o),
       log: _log.info,
+      isChecked: s.isChecked,
+      seen: s.quorumSeen,
+      markSeen: s.markQuorumSeen,
+      languageOf: d.channelLanguage,
     );
   }
 
@@ -1531,7 +1850,7 @@ class ChannelModerationService {
   Future<bool> joinPublicChannel(String channelIdHex) async {
     // §16.4 "Verdict": a tombstone ends collecting and creates no new
     // subscription.
-    if (_desk != null && (_consequences()?.tombstonedAt(_nowMinute)(channelIdHex) ?? false)) {
+    if (tombstonedNow(channelIdHex)) {
       _log.info('Public channel not joined — tombstoned (§16.4)');
       return false;
     }

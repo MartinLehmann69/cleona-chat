@@ -175,14 +175,22 @@ extension CleonaServiceSharedKeyPost on CleonaService {
       'day': gen.day,
       'entries': [for (final x in entries) chain.hexOf(x)],
       if (msg != null) 'msg': msg.id,
+      // §16.4: the author's own evidence-post reference is set when the
+      // post is placed ([_skOwnRef]).
+      if (msg != null && public && kEvidencePostKinds.contains(type)) 'ref': true,
     });
     sharedKeyBytes?['entry'] = entry.length;
+    // S457 measurement M-7: the size per kind of entry.
+    sharedKeyBytes?['entry ${type.name}'] = entry.length;
+    if (object != null) sharedKeyBytes?['entry object'] = entries.first.length;
     // The nudge: the post without its objects, every served member, once,
     // with this first sending (§16.2.5 step 3). A member that may load
     // images collects the object the moment the nudge names it (§9.4) —
-    // so a post with an object nudges only after the object's deposit
-    // (step 2) has ended; before it, the keepers do not hold the object
-    // and that collection finds nothing (report S407-M7).
+    // so a post with an object nudges once the object is placed, at its
+    // second acknowledgement (step 2), at the latest when the object's
+    // deposit has ended; before it, the keepers do not hold the object
+    // and that collection finds nothing (report S407-M7). It does not wait
+    // for a silent keeper and its successors (S459 GB-2 a).
     void nudge() {
       final p = myceliumMailbox;
       var nudged = 0;
@@ -197,6 +205,10 @@ extension CleonaServiceSharedKeyPost on CleonaService {
     }
 
     void go() {
+      // S457 measurement M-2 (beta only): the packets of this post from this
+      // device, written at the end of its deposit.
+      final mb = myceliumMailbox;
+      if (mb != null) HostChannel.of(mb.host.node).count.mark('post $outKey');
       if (object == null) {
         nudge();
         unawaited(_skDeposit(outKey));
@@ -329,10 +341,11 @@ extension CleonaServiceSharedKeyPost on CleonaService {
   /// Deposits a post that is not placed yet — at once, and at the edges of
   /// §8.2 (§9.3) as a new sending.
   ///
-  /// [afterObjects] (first sending of a post with inline objects only) runs
-  /// once, when the deposit of the object entries has ended — whatever its
-  /// outcome, and also when the deposit does not start — and before the
-  /// post entry itself is deposited.
+  /// [afterObjects] (first sending of a post with an inline object only)
+  /// runs once: when the object is placed (its second acknowledgement,
+  /// §16.2.5 step 2), at the latest when its deposit has ended — whatever
+  /// its outcome, and also when the deposit does not start — and always
+  /// before the post entry itself is deposited.
   Future<void> _skDeposit(String key, {void Function()? afterObjects}) async {
     var objectsDone = false;
     void objectsEnded() {
@@ -380,10 +393,20 @@ extension CleonaServiceSharedKeyPost on CleonaService {
       final failed = <CardAddress>[];
       for (var i = 0; i < entries.length; i++) {
         final last = i == entries.length - 1;
-        // The post entry is the last one; its objects stand before it.
+        // The post entry is the last one; its object (at most one, §16.2.5
+        // step 1) stands before it. [objectsEnded] runs once the object is
+        // placed — not after a silent keeper and its successors — and
+        // before the post entry at the latest.
         if (last) objectsEnded();
         final end = await channel.depositor.deposit(entries[i], keys, keepers,
-            onPlaced: last ? () => _skPlaced(gid, row['msg'] as String?) : null);
+            onPlaced: last
+                ? () {
+                    if (row['ref'] == true) {
+                      _skOwnRef(gid, row['msg'] as String?, entries[i]);
+                    }
+                    _skPlaced(gid, row['msg'] as String?);
+                  }
+                : (i == entries.length - 2 ? objectsEnded : null));
         placed = placed && end.placed;
         failed.addAll(end.failed);
       }
@@ -401,7 +424,25 @@ extension CleonaServiceSharedKeyPost on CleonaService {
     } finally {
       _skDepositing.remove(key);
       objectsEnded();
+      final mb = myceliumMailbox;
+      final line = mb == null
+          ? null
+          : HostChannel.of(mb.host.node).count.since('post $key');
+      if (line != null) {
+        _log.info('shared key post ${key.substring(0, 8)}: deposit pass ended — $line '
+            '(S457 M-2; computed 3 + N from the author, §5.6)');
+      }
     }
+  }
+
+  /// §16.4 "Reports": the author holds its own entry from the sealing on and
+  /// never collects it back, so its reference is set when the post is placed,
+  /// under the id this device's conversation names it by.
+  void _skOwnRef(String gid, String? msgId, Uint8List entry) {
+    final s = _sk(gid);
+    if (msgId == null || s == null || !_skPublic(gid)) return;
+    s.postRefs[msgId.toLowerCase()] = bytesToHex(SodiumFFI().sha256(entry));
+    _skSave(s);
   }
 
   /// The post is placed (§16.2.3): `in transit`, and that is final.

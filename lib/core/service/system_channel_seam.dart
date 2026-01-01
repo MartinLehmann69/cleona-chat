@@ -52,7 +52,8 @@ void systemChannelsAttach(Host host, CleonaService service,
 /// after the hub's stock is attached to the transport (`durableAttach`):
 ///   * [ModerationCover.attach] — whole registrations, votes, reports and
 ///     consumption objects ride in cover packets the Poisson clock draws
-///     anyway; the own ones wait in the device database for their bundle;
+///     anyway; the own ones but a registration, which is deposited (D-212),
+///     wait in the device database for their bundle;
 ///   * `onTakenFromCover` — an object taken from the cover stream and kept
 ///     gets this holder's attestation in its copy; nothing goes back (§5.5
 ///     rule 4).
@@ -67,13 +68,22 @@ ModerationCover? systemChannelsModerationAttach(Node node, SystemChannelHub hub,
   if (store == null) return null;
   final cover = ModerationCover.attach(node.moderationCarry, store,
       db: hub.db, profileDir: profileDir);
-  cover.carrier.onTakenFromCover =
-      (o) => durableAttestFromCover(hub.stock, kChannelModeration, o);
+  // Whole bytes with a first generation identify no held object: the object
+  // itself is named, so the desk learns of a renewal too (§16.0 "Not held":
+  // "the missing registration arrives").
+  cover.carrier.onTakenFromCover = (whole) => durableAttestFromCover(
+      hub.stock,
+      kChannelModeration,
+      ModerationCover.wholeRead(whole)?.object.bytes ?? whole);
   return cover;
 }
 
-/// The edge "network change" or "a new neighbour" for the system channels.
+/// The edge "network change" for the system channels.
 void systemChannelsEdge(Host host) => _hubOfHost[host]?.edge();
+
+/// The edge "a new neighbour" for the system channels: own objects only, no
+/// stock question (§16.0 "The stock at an edge", D-205).
+void systemChannelsNewNeighbour(Host host) => _hubOfHost[host]?.ownEdge();
 
 /// The network changed: the host reads it anew, then the system channels
 /// take the edge — the host part of the one entry `networkChangeEdge`

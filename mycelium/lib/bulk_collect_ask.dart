@@ -17,8 +17,8 @@
 /// is the one clock, no wait of its own.
 ///
 /// MEASUREMENT (S436 D-1-A, local log only, no packet): a round closes only
-/// when every named holder ended it; until then a collection makes no
-/// progress and does not fail. Three lines name which holder kept it open:
+/// when every named holder ended it or its address failed (§9.4); until then
+/// a collection makes no progress and does not fail. Three lines name which holder kept it open:
 /// a holder silent to the round after its repeats, an answer from an
 /// address that is no named holder (it never closes the round), and — when
 /// the next round starts, at an edge — the round left open, holder by
@@ -50,10 +50,13 @@ final Expando<_Round> _heard = Expando('bulkHeard');
 /// Sends [ask] to every holder of [c], each as a request with repeats;
 /// [old] is the from-stripe form of the same round for an older holder.
 /// [report]: the collector's log (measurement lines, see the header).
+/// [onSilent]: a holder's address failed in this round (§11.3a) — not called
+/// where nothing is declared failed (D-68, a dead uplink of this node).
 void bulkAskRound(Silence silence, BulkCollection c, Uint8List ask,
     Uint8List old, WantedSpeakers speakers,
     void Function(Uint8List packet, CardAddress to) send,
-    [void Function(String)? report]) {
+    [void Function(String)? report,
+    void Function(CardAddress holder)? onSilent]) {
   _roundLeftOpen(c);
   bulkAskEnd(c); // a new round: the waits of the old one end
   final heard = <String, Completer<void>>{};
@@ -65,9 +68,9 @@ void bulkAskRound(Silence silence, BulkCollection c, Uint8List ask,
     strangers: <String>{},
     report: report,
   );
-  for (final h in c.holders) {
+  for (final h in c.asking) {
     final w = heard['$h'] = Completer<void>();
-    var sending = 0;
+    var sending = 0, failed = false;
     unawaited(silence
         .ask(w.future,
             to: InternetAddress.fromRawAddress(Uint8List.fromList(h.address)),
@@ -79,23 +82,33 @@ void bulkAskRound(Silence silence, BulkCollection c, Uint8List ask,
             // its waits without an answer: that is no answer and stamps
             // nothing (§11.8.4, S407-LB-P1 O-1).
             cancelled: () => !identical(_heard[c]?.waits, heard),
+            onFailed: () => failed = true,
             what: 'media collect 0x54')
         .then((a) {
-      // Still this round and no answer after the repeats: the round stays
-      // open until the next edge (§9.4 "A holder that sends no end mark").
+      // Still this round and no answer after the repeats: the collection
+      // stays open and asks this holder again at the next edge; where its
+      // address failed the rounds go on without it (§9.4).
       if (a != null || !identical(_heard[c]?.waits, heard)) return;
       report?.call('Bulk: collection ${c.short}: holder $h silent to this '
           "round's 0x54 after its repeats — ${c.complete} of ${c.stripes} "
-          'stripes; the round stays open until the next edge');
+          'stripes; ${failed ? 'its address failed, the rounds go on with '
+              'the others' : 'the round stays open'} until the next edge');
+      if (failed) onSilent?.call(h);
     }));
   }
 }
 
-/// [from] answered [c] in this round.
+/// [from] answered [c] in this round — also one given up as silent before:
+/// it is back, and the round waits for its end like for any other.
 void bulkHeard(BulkCollection c, CardAddress from) {
+  final back = c.silent.remove('$from');
   final r = _heard[c];
   if (r == null) return;
   final w = r.waits['$from'];
+  if (w == null && (back || c.holders.any((h) => h.equal(from)))) {
+    r.answered.add('$from'); // not asked in this round, a late answer
+    return;
+  }
   if (w == null) {
     // Not a named holder: its answer never closes the round (`ended` is
     // compared with the named addresses). Once per address and round.
@@ -122,10 +135,14 @@ void bulkEnded(BulkCollection c, CardAddress from) {
 
 /// Measurement: the round [c] had before a new one starts, when not every
 /// named holder ended it — holder by holder: ended, answered without an end
-/// of pass, or silent.
+/// of pass, or silent. Not where the round went on without the silent ones.
 void _roundLeftOpen(BulkCollection c) {
   final r = _heard[c];
-  if (r == null || c.holders.every((h) => r.ended.contains('$h'))) return;
+  if (r == null ||
+      c.holders.every(
+          (h) => r.ended.contains('$h') || c.silent.contains('$h'))) {
+    return;
+  }
   String state(CardAddress h) => r.ended.contains('$h')
       ? 'ended'
       : r.answered.contains('$h')

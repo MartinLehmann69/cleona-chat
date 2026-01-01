@@ -149,6 +149,9 @@ class SystemObjectStore {
   /// fingerprint hex → report hashes held (Bug Log).
   final Map<String, Set<String>> _byFingerprint = {};
 
+  /// Crash fingerprints held (v4_2 §25.8 "Objects by type"), read only.
+  int get fingerprintCount => _byFingerprint.length;
+
   /// fingerprint hex → pseudonyms that added a +1 (persisted).
   final Map<String, Set<String>> _plusOnes = {};
 

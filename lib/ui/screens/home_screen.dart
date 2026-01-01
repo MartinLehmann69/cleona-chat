@@ -64,13 +64,19 @@ import 'package:cleona/ui/components/moderation_notices.dart'
 import 'package:cleona/ui/components/moderation_requests.dart'
     show JuryRequestCard, kJuryVotingAttached, openJuryRequests;
 
-/// The languages the create-channel dialog offers. §16.3: a public channel
-/// has "exactly one language" — "multi" is offered for a private channel
-/// only (S444 K5b).
+/// The languages the create-channel dialog offers: those of the app (§24.1).
+/// §16.3: a public channel has "exactly one language" — "multi" is offered
+/// for a private channel only (S444 K5b).
 List<String> channelCreateLanguages({required bool isPublic}) => [
-      'de', 'en', 'es', 'hu', 'sv',
+      for (final l in supportedLocales) l.code,
       if (!isPublic) 'multi',
     ];
+
+/// The name of the channel language [code] as the language selector shows
+/// it; [code] is one of [channelCreateLanguages].
+String channelLanguageLabel(String code, AppLocale locale) => code == 'multi'
+    ? locale.get('language_multi')
+    : supportedLocales.firstWhere((l) => l.code == code).nativeName;
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -215,7 +221,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   /// NOT schedule one. On an idle desktop instance no further frame may be
   /// produced for a long time, and the callback simply never runs.
   ///
-  /// Measured on Node1, 2026-07-28: at every NAT-wizard trigger the scheduler
+  /// Measured on a test node, 2026-07-28: at every NAT-wizard trigger the scheduler
   /// reported `SchedulerPhase.idle` with `hasScheduledFrame=false`, and the
   /// callback only fired once some unrelated action redrew the app — 17 s,
   /// 44 s and once over 60 s later. The E2E assertion window is 3-5 s, which
@@ -418,12 +424,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
           // the INDEPENDENT partners (§25.4 "not the gross count").
           icon: Badge(
             label: Text('${service.independentSyncPartners}'),
-            backgroundColor: switch (service.readinessState) {
-              kReadinessReady => Colors.green,
-              kReadinessConnecting => Colors.orange,
-              _ => colorScheme.error,
-            },
-            textColor: Colors.white,
+            // §25.4 "Health badge": ready green, connecting yellow,
+            // searching red — the same colours as the statistics screen.
+            backgroundColor:
+                readinessColor(service.readinessState, colorScheme),
+            textColor: readinessOnColor(service.readinessState),
             child: const Icon(Icons.bar_chart),
           ),
           tooltip: AppLocale.read(context).get('stats_title'),
@@ -605,7 +610,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     final locale = AppLocale.read(context);
     var isPublic = false;
     var isAdult = true; // Default: NSFW ON (must be explicitly disabled)
-    var language = 'de';
+    // The app language: the one the registration names first (§16.5).
+    var language = locale.currentLocale;
     var category = 'general';
     // §16.3, D-148: why a public channel cannot be created yet — the
     // dialog stays open and says so (S444 K7).
@@ -652,6 +658,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                   // Language selector
                   DropdownButtonFormField<String>(
                     value: language, // ignore: deprecated_member_use
+                    isExpanded: true, // a long name fits a small screen
                     decoration: InputDecoration(
                       labelText: locale.get('channel_language'),
                       border: const OutlineInputBorder(),
@@ -660,9 +667,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                     items: channelCreateLanguages(isPublic: isPublic)
                         .map((l) => DropdownMenuItem(
                       value: l,
-                      child: Text(l == 'multi' ? locale.get('language_multi') : l.toUpperCase()),
+                      child: Text(channelLanguageLabel(l, locale)),
                     )).toList(),
-                    onChanged: (v) => setDialogState(() => language = v ?? 'de'),
+                    onChanged: (v) => setDialogState(
+                        () => language = v ?? locale.currentLocale),
                   ),
                   const SizedBox(height: 8),
                   // Category selector (only for public channels)
@@ -689,7 +697,9 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                     onChanged: (v) => setDialogState(() {
                       isPublic = v;
                       // "multi" is not offered for a public channel (§16.3).
-                      if (v && language == 'multi') language = 'de';
+                      if (v && language == 'multi') {
+                        language = locale.currentLocale;
+                      }
                     }),
                   ),
                   // NSFW toggle (only for public channels)
@@ -782,6 +792,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             ],
                           'languageMissing' => const [
                               'channel_create_language_added',
+                            ],
+                          // §16.5: one to eight languages per registration.
+                          'languagesFull' => const [
+                              'channel_create_languages_full'
                             ],
                           'nameTaken' => const ['channel_create_name_taken'],
                           'nameInvalid' => const [
@@ -1232,13 +1246,18 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
                   showModalBottomSheet(
                     context: context,
                     isScrollControlled: true,
+                    useSafeArea: true,
                     builder: (ctx) => StatefulBuilder(
                       builder: (ctx, setSheetState) => DraggableScrollableSheet(
                         expand: false,
                         initialChildSize: 0.6,
                         minChildSize: 0.3,
                         maxChildSize: 0.85,
-                        builder: (ctx, scrollController) => SingleChildScrollView(
+                        // The languages end the sheet: above the Android
+                        // navigation bar (edge-to-edge).
+                        builder: (ctx, scrollController) => SafeArea(
+                          top: false,
+                          child: SingleChildScrollView(
                           controller: scrollController,
                           padding: const EdgeInsets.all(16),
                           child: Column(
@@ -1318,9 +1337,9 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
                                   style: Theme.of(ctx).textTheme.titleSmall),
                               Wrap(
                                 spacing: 8,
-                                children: [null, 'de', 'en', 'es', 'hu', 'sv', 'multi'].map((l) {
+                                children: [null, ...channelCreateLanguages(isPublic: true)].map((l) {
                                   return ChoiceChip(
-                                    label: Text(l == null ? locale.get('filter_all') : l == 'multi' ? locale.get('language_multi') : l.toUpperCase()),
+                                    label: Text(l == null ? locale.get('filter_all') : channelLanguageLabel(l, locale)),
                                     selected: _filterLanguage == l,
                                     onSelected: (_) {
                                       setSheetState(() => _filterLanguage = l);
@@ -1334,6 +1353,7 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
                               // entries follow the over-18 self-declaration
                               // of the identity alone (`_doSearch`).
                             ],
+                          ),
                           ),
                         ),
                       ),
@@ -1349,6 +1369,8 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
               ? Center(child: Text(locale.get('channel_no_results'),
                   style: TextStyle(color: colorScheme.onSurfaceVariant)))
               : ListView.builder(
+                  // The "new channel" FAB stands over the lower right (S470 L5-15).
+                  padding: const EdgeInsets.only(bottom: kFabListClearance),
                   itemCount: _results.length,
                   itemBuilder: (_, i) {
                     final entry = _results[i];
@@ -1423,7 +1445,7 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
                                   Text(
                                     locale.tr('channel_last_updated', {
                                       'date': formatModerationInstant(
-                                          context, entry.lastUpdated!),
+                                          entry.lastUpdated!, locale),
                                     }),
                                     key: Key('channel_last_updated_${entry.channelIdHex}'),
                                     style: const TextStyle(fontSize: 11),
@@ -1636,6 +1658,9 @@ class _ConversationListViewState extends State<_ConversationListView> {
                           Theme.of(context).colorScheme.onSurfaceVariant,
                       shadows: skinBackgroundTextShadows(context))))
               : ListView.builder(
+      // Recent and Groups show a FAB over the lower right; Favorites gets
+      // the same room so the tabs look alike (S470 L5-15).
+      padding: const EdgeInsets.only(bottom: kFabListClearance),
       itemCount: conversations.length + bannerOffset,
       itemBuilder: (context, index) {
         if (widget.showDonationBanner && index == 0) {
@@ -2724,6 +2749,11 @@ class _IdentityTabBar extends StatelessWidget {
         }
         if (e is IdentityRunOpen) {
           runOpen();
+          return;
+        }
+        if (e is IdentityCreateFailed) {
+          messenger.showSnackBar(SnackBar(
+              content: Text(locale.tr('error_generic', {'error': '$e'}))));
           return;
         }
         throw e;

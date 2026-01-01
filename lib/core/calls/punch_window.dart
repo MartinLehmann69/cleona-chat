@@ -105,6 +105,12 @@ const int kPlainRounds = 15;
 /// rest and rotate through over the rounds (see [_zieleFuerRunde]).
 const int kMaxPunchPacketsPerRound = 24;
 
+/// The refusal when the other side named no address (§17.3).
+const String kNoCandidatesRefusal =
+    'The other side named no address candidates '
+    '(§17.3). Without candidates there is no pair that could carry — '
+    'possible with CGNAT without an observable outer address.';
+
 /// How a punch window ended.
 final class PunchOutcome {
   /// The carrying address pair, or `null`.
@@ -212,9 +218,7 @@ final class PunchWindow {
     // observable outer address, "no call is possible, messaging
     // unaffected".
     if (peerCandidates.isEmpty) {
-      return _cancellation('The other side named no address candidates '
-          '(§17.3). Without candidates there is no pair that could carry — '
-          'possible with CGNAT without an observable outer address.');
+      return _cancellation(kNoCandidatesRefusal);
     }
     if (ownCandidates.isNotEmpty &&
         !haveCommonFamily(ownCandidates, peerCandidates)) {
@@ -229,6 +233,12 @@ final class PunchWindow {
     log?.call('Punch window (§17.3): ${peerCandidates.length} named '
         'candidates, ${prediction.length} predicted ports, '
         '$kPunchRounds rounds of ${interval.inMilliseconds} ms');
+
+    // The peer runs the same window: its probes come from all of these
+    // addresses in every round, also after one of them carries.
+    session.expectWindowProbes(
+        [for (final c in peerCandidates) (address: c.address, port: c.port)],
+        interval);
 
     final done = Completer<void>();
     final before = session.onPathConfirmed;

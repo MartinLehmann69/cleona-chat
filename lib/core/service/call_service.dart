@@ -102,15 +102,14 @@ class CallService {
 
   AudioMixer? _audioMixer;
   dynamic _groupVideoEngine;
-  GroupVideoReceiver? _groupVideoReceiver;
+  GroupVideoInput? _groupVideoReceiver;
   Timer? _audioLevelTimer;
 
-  // 1:1 video (§ F-B). `dynamic` because the concrete VideoEngine lives in
-  // video_engine.dart, which pulls in dart:ui — call_service.dart must stay
-  // daemon-safe (dart compile exe lib/service_daemon.dart has no
-  // dart.library.ui). The engine is constructed
-  // by [createVideoEngine], injected from a Flutter-context caller (see
-  // main.dart _wireServiceCallbacks), exactly like the group video path.
+  // 1:1 video (§ F-B). `dynamic`: the engine is whatever [createVideoEngine]
+  // builds — the in-process `VideoEngine` (Android, iOS; main.dart
+  // `_wireServiceCallbacks`) or, in the desktop daemon, the relay's stand-in
+  // that drives the engine in the window process (S461 V-1,
+  // `ipc_video_relay.dart`). The same members either way.
   dynamic _videoEngine;
   bool _videoPaused = false;
 
@@ -147,6 +146,12 @@ class CallService {
   void Function(String senderHex, int? textureId)? onGroupVideoTexture;
   dynamic Function(Uint8List callKey, void Function(Uint8List) onVideoFrame)?
       createVideoEngine;
+
+  /// Builds the group video receiver (S461 V-1). `null`: the in-process
+  /// [GroupVideoReceiver] (decoder and textures in this process). The
+  /// desktop daemon hands in the relay's stand-in, so the decoder runs in
+  /// the window process, where its textures can be shown.
+  GroupVideoInput Function()? createGroupVideoReceiver;
   void Function()? onStateChanged;
   void Function(String callerName, String callId)? onPostCallNotificationAndroid;
   void Function()? onCancelCallNotificationAndroid;
@@ -434,7 +439,17 @@ class CallService {
     } catch (_) {
       return; // an engine without rate control
     }
-    if (estimator is! BandwidthEstimator) return;
+    if (estimator is! BandwidthEstimator) {
+      // The desktop daemon: the rate control runs with the engine in the
+      // window process (S461 V-1); the report goes there.
+      try {
+        (_videoEngine as dynamic)
+            ?.forwardLossReport(feedback.expected, feedback.lost, feedback.rttMs);
+      } catch (_) {
+        // An engine without rate control.
+      }
+      return;
+    }
     estimator.recordLossReport(
         expected: feedback.expected, lost: feedback.lost);
     final rtt = feedback.rttMs;
@@ -542,7 +557,7 @@ class CallService {
       try {
         notificationSound.stopRingtone();
       } catch (_) {}
-      _stopVoiceSession();
+      _stopVoiceSession(session);
       _stopVideoEngine();
       callIntegration.endCall(session.callIdHex);
       onCallRejected?.call(session.toCallInfo(), reason);
@@ -561,7 +576,7 @@ class CallService {
       try {
         notificationSound.stopRingtone();
       } catch (_) {}
-      _stopVoiceSession();
+      _stopVoiceSession(session);
       _stopVideoEngine();
       // Unconditional: a locally ended call that is not reported leaves the OS
       // believing a call is still running.
@@ -781,7 +796,7 @@ class CallService {
       } catch (_) {}
     };
     groupCallManager.onPeerSendKey = (senderUserHex, key, version) {
-      _audioMixer?.setPeerSendKey(senderUserHex, key);
+      _audioMixer?.setPeerSendKey(senderUserHex, key, version: version);
       _groupVideoReceiver?.setPeerSendKey(senderUserHex, key);
     };
     groupCallManager.onScreenSharePresetChanged = (preset) {
@@ -1093,8 +1108,10 @@ class CallService {
       // [_startVoiceSession]; the mixer reads it on every capture tick, so
       // setting it before start() is the same path).
       if (_groupMicMuted) _audioMixer!.muted = true;
-      session.peerSendKeys
-          .forEach((hex, k) => _audioMixer!.setPeerSendKey(hex, k.key));
+      session.peerSendKeys.forEach((hex, k) =>
+          _audioMixer!.setPeerSendKey(hex, k.key, version: k.version));
+      // §17.2: a participant that misses a sender's key asks that sender once.
+      _audioMixer!.onSenderKeyMissing = groupCallManager.askForSendKey;
       _audioMixer!.onAudioFrame = (encryptedFrame) {
         groupCallManager.sendGroupAudioFrame(encryptedFrame);
       };
@@ -1115,6 +1132,9 @@ class CallService {
         final mixer = _audioMixer;
         if (mixer == null || !mixer.isRunning) return;
         final levels = mixer.peerAudioLevels;
+        // The own level for the control star (§17.1.1): a leaf reports it
+        // to the root, the root aggregates it.
+        groupCallManager.ownAudioLevel = mixer.ownAudioLevel;
         for (final entry in levels.entries) {
           groupCallManager.updateParticipantAudioLevel(entry.key, entry.value);
           // Infer mute: sustained silence (level < 0.001) across consecutive polls.
@@ -1352,6 +1372,7 @@ class CallService {
       return CallVideoOffReason.startFailed;
     }
     _groupVideoEngine = engine;
+    _hookGroupSurfaceGone(session, engine);
     // The factory no longer starts the engine (S399, O-3) — the caller
     // does, here as in `_startVideoEngine`.
     final bool ok;
@@ -1372,13 +1393,39 @@ class CallService {
     return null;
   }
 
+  /// The group counterpart of [_hookSurfaceGone] (S461 V-1): the window
+  /// carrying our group video was closed — own video off with
+  /// `userDisabled`, told to the participants once; the next tap on the
+  /// button in a new window opens the camera again ([toggleGroupVideo]).
+  void _hookGroupSurfaceGone(GroupCallSession session, dynamic engine) {
+    try {
+      (engine as dynamic).onSurfaceGone = () {
+        if (!identical(_groupVideoEngine, engine)) return;
+        _groupVideoEngine = null;
+        if (!identical(groupCallManager.currentGroupCall, session) ||
+            session.state != GroupCallState.inCall) {
+          return;
+        }
+        if (session.ownVideoSending) {
+          session.ownVideoSending = false;
+          _log.info('Group video: the window carrying own video is gone '
+              '(userDisabled) — the voice continues');
+          _announceGroupVideoState(
+              session, false, CallVideoOffReason.userDisabled);
+        }
+        onStateChanged?.call();
+      };
+    } catch (_) {
+      // An in-process engine: there is no window apart from this process.
+    }
+  }
+
   void _startGroupVideoReceiver(GroupCallSession session) {
     if (session.ownSendKey == null) return;
     // A rejoin starts the side again; the old sessions go first.
     _groupVideoReceiver?.dispose();
-    _groupVideoReceiver = GroupVideoReceiver(
-      profileDir: _ctx.profileDir,
-    );
+    _groupVideoReceiver = createGroupVideoReceiver?.call() ??
+        GroupVideoReceiver(profileDir: _ctx.profileDir);
     session.peerSendKeys
         .forEach((hex, k) => _groupVideoReceiver!.setPeerSendKey(hex, k.key));
     _groupVideoReceiver!.onPeerTexture = (senderHex, textureId) {
@@ -1487,6 +1534,18 @@ class CallService {
   /// not fall silent on the wire.
   static const Duration kCaptureStallThreshold = Duration(milliseconds: 100);
 
+  /// How many captured frames one tick takes at most (S469 WT-1).
+  ///
+  /// A frame comes every 20 ms, a tick every 5 ms (about 15 ms on Windows):
+  /// normally a tick finds one frame or none. After a pause of the event loop
+  /// the platform layer holds a backlog; one frame per tick let it stand as
+  /// extra delay for half a second on Windows. Four frames are 80 ms of
+  /// speech: the 8 frames a Windows or Linux device buffers are out with the
+  /// second tick, and one tick's work stays at four encodings. How much old
+  /// speech can go out at all is bounded by the platform's buffer, which
+  /// drops what is older — the peer's playback buffer holds 8 frames too.
+  static const int kMaxCaptureFramesPerTick = 4;
+
   /// The interval of the silence frames: the 20 ms of §17.1 (50 frames/s).
   static const Duration kSilenceFrameInterval = Duration(milliseconds: 20);
 
@@ -1511,6 +1570,33 @@ class CallService {
   Uint8List? _silencePcm;
   bool _silenceFailureLogged = false;
 
+  // Counters of the voice cadence for the media summary at the end of a
+  // 1:1 call ([_logCallMediaSummary]). Measurement only: they read the
+  // stopwatch the tick already reads and change no behaviour, no timer, no
+  // network traffic (S462 AVM 33.A02 NOT PROVEN — were the voice frames
+  // missing at the receiver never sent, or lost after sending?).
+  int _cadenceTicks = 0;
+  int _cadencePrevTickUs = 0;
+  int _cadenceMissedTicks = 0;
+  int _cadenceGapsOver20Ms = 0;
+  int _cadenceWorstGapUs = 0;
+  int _captureFramesSent = 0;
+  int _silenceFramesSent = 0;
+  int _voiceFramesRefused = 0;
+
+  /// Where the summary's rates start: the moment the voice device was open
+  /// (S469 WT-4), with the counters as they stood then. Opening it takes
+  /// about a second on Windows and as long as the permission dialog stands on
+  /// Android; counting that time made every rate too low. Null while no
+  /// device opened — the rates then cover the whole voice cadence.
+  ({
+    int us,
+    int voiceSent,
+    int voiceReceived,
+    int videoSent,
+    int videoReceived
+  })? _summaryStart;
+
   Future<void> _startVoiceSession(CallSession session) async {
     if (session.sharedSecret == null) return;
     // THE SEND CADENCE STARTS WITH THE CALL, NOT WITH THE CAPTURE DEVICE.
@@ -1523,6 +1609,15 @@ class CallService {
     _lastCaptureUs = 0;
     _nextSilenceUs = 0;
     _silenceFailureLogged = false;
+    _cadenceTicks = 0;
+    _cadencePrevTickUs = 0;
+    _cadenceMissedTicks = 0;
+    _cadenceGapsOver20Ms = 0;
+    _cadenceWorstGapUs = 0;
+    _captureFramesSent = 0;
+    _silenceFramesSent = 0;
+    _voiceFramesRefused = 0;
+    _summaryStart = null;
     _captureTimer?.cancel();
     _captureTimer = Timer.periodic(const Duration(milliseconds: 5), (_) {
       _captureAndSend(session);
@@ -1560,6 +1655,13 @@ class CallService {
 
       onSetCallAudioModeAndroid?.call(true);
       voiceSession.start();
+      _summaryStart = (
+        us: _voiceClock?.elapsedMicroseconds ?? 0,
+        voiceSent: session.framesSent,
+        voiceReceived: session.framesReceived,
+        videoSent: session.videoFramesSent,
+        videoReceived: session.videoFramesReceived,
+      );
 
       // S367: RoutePolicy (architecture §10.4) had no caller — it computed
       // decisions nobody applied. Constructed right after start() so the
@@ -1596,12 +1698,14 @@ class CallService {
     }
   }
 
-  /// One tick of the voice cadence: the captured frame when there is one,
-  /// silence when the capture side has delivered nothing for
+  /// One tick of the voice cadence: the captured frames that are ready — one
+  /// in the normal case, up to [kMaxCaptureFramesPerTick] after the event loop
+  /// paused — or silence when the capture side has delivered nothing for
   /// [kCaptureStallThreshold].
   void _captureAndSend(CallSession session) {
     final clock = _voiceClock;
     if (clock == null) return;
+    _countCadenceTick(clock.elapsedMicroseconds);
     final vs = _voiceSession;
     if (vs == null) {
       _sendSilenceIfDue(session, clock.elapsedMicroseconds);
@@ -1620,17 +1724,27 @@ class CallService {
       _log.debug('Voice event dispatch failed: $e');
     }
 
-    final status = vs.readCaptureFrameInto(_captureBuf!, timeoutMs: 0);
-    if (status != VoiceCaptureStatus.frame) {
-      // `timeout` between two frames is the normal case; `timeout` for longer
-      // than the threshold, or `closed` (capture device lost), is a capture
-      // side that does not deliver.
-      _sendSilenceIfDue(session, clock.elapsedMicroseconds);
-      return;
+    for (var i = 0; i < kMaxCaptureFramesPerTick; i++) {
+      final status = vs.readCaptureFrameInto(_captureBuf!, timeoutMs: 0);
+      if (status != VoiceCaptureStatus.frame) {
+        // `timeout` between two frames is the normal case; `timeout` for
+        // longer than the threshold, or `closed` (capture device lost), is a
+        // capture side that does not deliver. After a frame of this tick the
+        // threshold has just begun anew, so nothing is sent then.
+        _sendSilenceIfDue(session, clock.elapsedMicroseconds);
+        return;
+      }
+      _lastCaptureUs = clock.elapsedMicroseconds;
+      _setCaptureUnavailable(session, false);
+      _encodeAndSendCapture(session);
+      // Both calls reach code outside this method; if the call ended there,
+      // the voice session is closed and must not be read again.
+      if (!identical(_voiceSession, vs)) return;
     }
-    _lastCaptureUs = clock.elapsedMicroseconds;
-    _setCaptureUnavailable(session, false);
+  }
 
+  /// Encodes the frame in [_captureBuf] and hands it to Layer D.
+  void _encodeAndSendCapture(CallSession session) {
     try {
       final pcmBytes = _captureBuf!.buffer.asUint8List(
           _captureBuf!.offsetInBytes, _captureBuf!.lengthInBytes);
@@ -1654,10 +1768,65 @@ class CallService {
       // With 133 B it would fit arithmetically today; it
       // stays removed nonetheless, because it is duplicated and not because it
       // was too large.
+      _captureFramesSent++;
       _sendAudioFrame(session, opusData);
     } catch (e) {
       _log.debug('Capture encode/encrypt failed: $e');
     }
+  }
+
+  /// Counts one tick of the 5 ms voice cadence for the media summary: the
+  /// gap to the previous tick says how many 5 ms ticks the event loop did
+  /// not run (a stall), how often a whole 20 ms voice frame interval passed
+  /// without a tick, and the worst gap. Two subtractions per tick.
+  void _countCadenceTick(int nowUs) {
+    if (_cadenceTicks > 0) {
+      final gapUs = nowUs - _cadencePrevTickUs;
+      if (gapUs >= 10000) _cadenceMissedTicks += gapUs ~/ 5000 - 1;
+      if (gapUs > 20000) _cadenceGapsOver20Ms++;
+      if (gapUs > _cadenceWorstGapUs) _cadenceWorstGapUs = gapUs;
+    }
+    _cadenceTicks++;
+    _cadencePrevTickUs = nowUs;
+  }
+
+  /// One INFO line per 1:1 call at its end, on every platform into the
+  /// profile's log (Android: the identity log): how long the voice cadence
+  /// ran, how many voice frames this side handed to Layer D (captured and
+  /// silence, and how many Layer D refused), how many it received, the
+  /// video frames both ways, and how the 5 ms cadence kept time. It decides
+  /// whether a receiver that counted fewer than 50 voice frames/s got
+  /// fewer because they were never sent (sent rate below 50/s, missed
+  /// ticks) or because they were lost after sending (sent rate ≈ 50/s).
+  ///
+  /// The counts are those of the whole call. Duration and rates start with
+  /// the open voice device ([_summaryStart]); how long opening took stands
+  /// beside them. No peer, no content.
+  void _logCallMediaSummary(CallSession session, Stopwatch? clock) {
+    if (clock == null) return;
+    final start = _summaryStart;
+    final seconds = (clock.elapsedMicroseconds - (start?.us ?? 0)) / 1e6;
+    String perSecond(int n, int? before) =>
+        seconds > 0 ? ((n - (before ?? 0)) / seconds).toStringAsFixed(1) : '-';
+    final opening = start == null
+        ? 'voice device never open'
+        : 'voice device open after ${(start.us / 1e6).toStringAsFixed(2)} s';
+    final id = session.callIdHex;
+    _log.info('Call media summary: call=${id.length > 8 ? id.substring(0, 8) : id}… '
+        'duration ${seconds.toStringAsFixed(1)} s ($opening), '
+        'voice sent ${session.framesSent} '
+        '(${perSecond(session.framesSent, start?.voiceSent)}/s; '
+        'captured $_captureFramesSent, silence $_silenceFramesSent, '
+        'refused by Layer D $_voiceFramesRefused), '
+        'voice received ${session.framesReceived} '
+        '(${perSecond(session.framesReceived, start?.voiceReceived)}/s), '
+        'video sent ${session.videoFramesSent} '
+        '(${perSecond(session.videoFramesSent, start?.videoSent)}/s), '
+        'video received ${session.videoFramesReceived} '
+        '(${perSecond(session.videoFramesReceived, start?.videoReceived)}/s), '
+        'cadence ticks $_cadenceTicks, missed 5 ms ticks $_cadenceMissedTicks, '
+        'gaps over 20 ms $_cadenceGapsOver20Ms, '
+        'worst gap ${(_cadenceWorstGapUs / 1000).toStringAsFixed(1)} ms');
   }
 
   /// Sends one silence frame when the capture side has stalled and the
@@ -1679,7 +1848,9 @@ class CallService {
     try {
       final codec = _silenceCodec ??= VoiceCodec.fromFormat(_silenceFormat);
       final pcm = _silencePcm ??= Uint8List(_silenceFormat.frameBytes);
-      _sendAudioFrame(session, codec.encode(pcm));
+      final frame = codec.encode(pcm);
+      _silenceFramesSent++;
+      _sendAudioFrame(session, frame);
     } catch (e) {
       if (!_silenceFailureLogged) {
         _silenceFailureLogged = true;
@@ -1742,9 +1913,10 @@ class CallService {
     }
   }
 
-  void _stopVoiceSession() {
+  void _stopVoiceSession(CallSession session) {
     _captureTimer?.cancel();
     _captureTimer = null;
+    _logCallMediaSummary(session, _voiceClock);
     _voiceClock = null;
     _micMuted = false;
 
@@ -1782,10 +1954,10 @@ class CallService {
           '— continuing audio-only');
       onVideoUnavailable?.call('Video not available (no video engine)');
       // §17.5: the peer expects a picture in a video call; without a reason
-      // it would see the avatar and could not tell why. This build has no
-      // video path at all (the desktop daemon, §17.5 "desktop video calls
-      // remain audio-only") — the reason is known and is named (S399, owner
-      // C8), not `unspecified`.
+      // it would see the avatar and could not tell why. This process has no
+      // video path at all (a probe or headless node without a factory; the
+      // desktop daemon has the relay's since S461 V-1) — the reason is
+      // known and is named (S399, owner C8), not `unspecified`.
       _ownVideoUnavailable(session, CallVideoOffReason.notSupported);
       return;
     }
@@ -1809,6 +1981,7 @@ class CallService {
       (engine as dynamic).onKeyframeNeeded = sendKeyframeRequest;
     } catch (_) {}
     _hookRateShutdown(session, engine);
+    _hookSurfaceGone(session, engine);
     // THE SERVICE STARTS THE ENGINE, NOT THE FACTORY (S399, O-3). Until then
     // `main.dart::_createVideoEngine` called `engine.start()` itself, and
     // because `VideoEngine.start()` contains no `await` it ran to its end
@@ -1913,6 +2086,52 @@ class CallService {
     }
   }
 
+  /// The window that carried this engine is gone (S461 V-1, N-1). Only the
+  /// desktop daemon's stand-in fires `onSurfaceGone`
+  /// (`ipc_video_relay.dart`); an in-process engine has no such member —
+  /// `dynamic`, and the missing setter is caught.
+  ///
+  /// Closing the window is an act of the user, so the reason is
+  /// `userDisabled` — no new wire value. The voice runs on in the daemon
+  /// (§17.5: the video ends with a reason, the call does not). A tap on
+  /// "Video" in a window opened later starts it again ([toggleVideoMute]).
+  void _hookSurfaceGone(CallSession session, dynamic engine) {
+    try {
+      (engine as dynamic).onSurfaceGone = () {
+        if (!identical(_videoEngine, engine)) return;
+        _videoEngine = null;
+        _videoPaused = true;
+        final call = callManager.currentCall;
+        if (call == null ||
+            call.callIdHex != session.callIdHex ||
+            call.state != CallState.inCall) {
+          return;
+        }
+        _log.info('own video ended: the window carrying it is gone '
+            '(userDisabled) — the voice continues');
+        _ownVideoState(session, false, CallVideoOffReason.userDisabled);
+        onStateChanged?.call();
+      };
+    } catch (_) {
+      // An in-process engine: there is no window apart from this process.
+    }
+  }
+
+  /// Starts own video again after the window that carried it was closed
+  /// (S461 V-1): the user's tap on "Video" in the new window.
+  Future<void> _restartVideoEngine(CallSession call) async {
+    _log.info('own video: starting again on the user\'s tap');
+    await _startVideoEngine(call);
+    if (_videoEngine == null ||
+        !identical(callManager.currentCall, call) ||
+        call.state != CallState.inCall) {
+      return;
+    }
+    _videoPaused = false;
+    _ownVideoState(call, true, CallVideoOffReason.unspecified);
+    onStateChanged?.call();
+  }
+
   void _stopVideoEngine() {
     try {
       (_videoEngine as dynamic)?.stop();
@@ -1938,6 +2157,17 @@ class CallService {
   void toggleVideoMute() {
     final engine = _videoEngine;
     if (engine == null) {
+      // The window that carried own video was closed (userDisabled, S461
+      // V-1); this tap comes from a window opened since — start again.
+      final call = callManager.currentCall;
+      if (call != null &&
+          call.state == CallState.inCall &&
+          call.isVideo &&
+          createVideoEngine != null &&
+          _ownVideoAnnounced?.reason == CallVideoOffReason.userDisabled) {
+        unawaited(_restartVideoEngine(call));
+        return;
+      }
       _log.debug('toggleVideoMute: no active video engine — no-op');
       return;
     }
@@ -2043,11 +2273,12 @@ class CallService {
 
   void _sendAudioFrame(CallSession session, Uint8List opusFrame) {
     session.framesSent++;
-    sendLiveMediaFrame(
+    final sent = sendLiveMediaFrame(
       session: session,
       messageType: proto.MessageType.MT_CALL_AUDIO,
       payload: opusFrame,
     );
+    if (!sent) _voiceFramesRefused++;
   }
 
   /// Is [senderDeviceId] the device of the peer of a running

@@ -283,6 +283,7 @@ class PollAction extends $pb.ProtobufEnum {
   static const PollAction POLL_ACTION_REMOVE_OPTIONS = PollAction._(3, _omitEnumNames ? '' : 'POLL_ACTION_REMOVE_OPTIONS');
   static const PollAction POLL_ACTION_EXTEND_DEADLINE = PollAction._(4, _omitEnumNames ? '' : 'POLL_ACTION_EXTEND_DEADLINE');
   static const PollAction POLL_ACTION_DELETE = PollAction._(5, _omitEnumNames ? '' : 'POLL_ACTION_DELETE');
+  static const PollAction POLL_ACTION_VOTE_BOX = PollAction._(6, _omitEnumNames ? '' : 'POLL_ACTION_VOTE_BOX');
 
   static const $core.List<PollAction> values = <PollAction> [
     POLL_ACTION_CLOSE,
@@ -291,6 +292,7 @@ class PollAction extends $pb.ProtobufEnum {
     POLL_ACTION_REMOVE_OPTIONS,
     POLL_ACTION_EXTEND_DEADLINE,
     POLL_ACTION_DELETE,
+    POLL_ACTION_VOTE_BOX,
   ];
 
   static final $core.Map<$core.int, PollAction> _byValue = $pb.ProtobufEnum.initByValue(values);

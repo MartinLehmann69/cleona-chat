@@ -572,8 +572,10 @@ enkeltforsendelse.
 
 ### Billeder i grupper og kanaler
 
-I indstillingerne for en gruppe eller en kanal fastlægger du med "Indlæs
-altid billeder", om billeder hentes straks, eller først når du trykker på
+I indstillingerne for hver chat, gruppe og kanal finder du under
+"Auto-download grænser" de samme rækker som i "Downloadindstillinger". Hver
+række følger først enheden; ændrer du den, gælder dit valg kun i denne chat.
+Sætter du "Billeder" til "Fra" der, hentes billeder først, når du trykker på
 et af dem.
 
 ### Inviter medlemmer
@@ -636,6 +638,15 @@ er over 18.
 
 Ved offentlige kanaler kan du fastlægge, om indholdet klassificeres som "Ikke
 ungdomsegnet".
+
+**Ventetid før den første offentlige kanal:** For at oprette en offentlig kanal,
+anmelde indhold eller være med til at afgøre sager i en jury har Cleona brug
+for en anonym registrering. Den oprettes, så snart du slår "Jeg er over 18" til
+i indstillingerne, og træder først i kraft, når andre enheder i netværket har
+bekræftet den. Det tager som regel et par minutter, nogle gange op til en halv
+time. Slå derfor helst indstillingen til i god tid. Så længe registreringen
+endnu ikke er trådt i kraft, viser indstillingerne under "Registrering til
+anmeldelse og jury" meddelelsen "Registreret, alderen er endnu ikke bekræftet".
 
 ### Anmeld indhold
 
@@ -1085,9 +1096,13 @@ for enheden; sproget (automatisk eller fast) pr. identitet.
 
 ### Auto-download
 
-Du kan indstille, fra hvilken størrelse medier skal hentes
-automatisk. Således kan du f.eks. lade billeder hente automatisk, men
-ved store videoer selv tage stilling.
+I "Downloadindstillinger" fastlægger du for hver type -- billeder, videoer,
+filer, talebeskeder -- op til hvilken størrelse Cleona henter af sig selv.
+Større medier hentes først, når du trykker på dem. "Billeder uden
+størrelsesgrænse" ophæver kun grænsen for billeder. På mobilnettet hentes kun
+små billeder under 256 KB af sig selv, medmindre du slår "Mobildata" til. Står
+"Billeder" på "Fra", hentes intet billede af sig selv. I hver chat kan du
+afvige fra dette.
 
 ### Enheder
 

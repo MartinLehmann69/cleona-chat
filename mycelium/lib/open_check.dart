@@ -93,6 +93,12 @@ class OpenCheck {
   /// hands it to the router (§7.3).
   void Function(InternetAddressType type, bool open)? onDataPort;
 
+  /// A check of [type] started at an edge has ended and its result stands
+  /// ([stateOf]; [running] no longer names it) — not a check of [byHand],
+  /// not one of an old network. The callability assistant decides here
+  /// (§25.9): the router may have answered before the check could run.
+  void Function(InternetAddressType type)? onEdgeCheckEnded;
+
   /// Changeable ONLY for tests.
   DateTime Function() now = DateTime.now;
 
@@ -225,14 +231,15 @@ class OpenCheck {
         d.last = t;
       }
       checked.add(type);
-      runs.add(_run(type, (a.address, a.port), true));
+      runs.add(_run(type, (a.address, a.port), true, byHand: true));
     }
     await Future.wait(runs);
     return checked;
   }
 
   Future<void> _run(InternetAddressType type,
-      (InternetAddress, int) target, bool dataPort) async {
+      (InternetAddress, int) target, bool dataPort,
+      {bool byHand = false}) async {
     _running.add(type);
     final network = _network;
     var stale = false;
@@ -262,6 +269,7 @@ class OpenCheck {
       // A check of the old network ended after a network change: the new
       // network's check starts now, at this edge.
       if (stale) edge();
+      if (!stale && !_stopped && !byHand) onEdgeCheckEnded?.call(type);
     }
   }
 

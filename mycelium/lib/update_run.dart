@@ -43,6 +43,10 @@ class UpdateRun {
   int newInRound = 0;
   Timer? quiet;
 
+  /// The answer ended while the peeling wave still runs: the next request
+  /// waits for the end of the wave, which may complete the object.
+  bool due = false;
+
   UpdateRun(this.holder, int sourceBlocks)
       : upperLimitPerHolder = 3 * sourceBlocks + 2 * kPiecesPerAnswerMax;
 
@@ -54,6 +58,7 @@ class UpdateRun {
     asked = piecesPerAnswerFor(rtt);
     inRound = 0;
     newInRound = 0;
+    due = false; // also after a change of holder: never a second request
     firstAt = null;
     lastAt = null;
     pleaAt = DateTime.now();

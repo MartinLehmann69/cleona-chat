@@ -65,14 +65,6 @@ CardAddress? _family(Node k, InternetAddressType t, InternetAddress target) {
 /// — the only one that knows a mapping through a NAT (the same reasoning
 /// as `outsideAddresses`, §11.9) —, duplicates once, and only of an address
 /// family this node holds a socket for (V1).
-List<CardAddress> cardOwnAddresses(Node k) {
-  final confirmed = k.publicAddress;
-  return [
-    if (confirmed != null) confirmed,
-    ...ownAddressesOrdered(interfaces, k.port)
-        .where((a) => confirmed == null || !a.equal(confirmed)),
-  ]
-      .where((a) => k.speaks(InternetAddress.fromRawAddress(a.address)))
-      .take(kOwnAddressesAtMost)
-      .toList();
-}
+List<CardAddress> cardOwnAddresses(Node k) => ownAddressesOrdered(
+    interfaces, k.port,
+    confirmed: k.publicAddress, speaks: k.speaks);

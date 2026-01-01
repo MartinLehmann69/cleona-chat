@@ -14,7 +14,8 @@
 /// Beside the `0x40` of §11.8.5 and §11.8.6; once to an address that answers
 /// for the first time without having named an identifier (§11.8.2); and to an
 /// address first heard through a new shell handshake. At most one per address
-/// and edge of [Readiness.resets]; a caller asking many at one edge takes at
+/// and edge of [Readiness.resets] — the removal of an address is an edge for
+/// that address (§11.8.5); a caller asking many at one edge takes at
 /// most `kPathChecksAtMost`. Nothing here runs on a clock (§1.2).
 ///
 /// ── Silence says nothing ──────────────────────────────────────────────
@@ -81,7 +82,21 @@ class WhoQuestion {
   /// At most this many addresses are remembered; the oldest gives way.
   static const int rememberedAtMost = 64;
 
-  WhoQuestion(this._k);
+  /// §11.8.2, §11.8.5: a removal is an edge. The address that leaves the
+  /// list loses its node identifier in [Readiness], so when it returns it is
+  /// asked once more (D-87: one per new, returned or stale address and edge;
+  /// S459 N-2). The same rule frees the path request in `node_roam.dart`.
+  WhoQuestion(this._k) {
+    _k.neighbourhood.observe(
+      removed: (gone) {
+        for (final a in gone.addresses) {
+          _asked.remove(a.key);
+          _suppressedSaid.remove(a.key);
+        }
+      },
+      onConfirmed: (_) {},
+    );
+  }
 
   /// Addresses whose suppressed question was already reported at this edge
   /// (S452 N-2 measurement: one line per address and edge, never a flood).

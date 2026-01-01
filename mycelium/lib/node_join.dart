@@ -11,6 +11,7 @@ import 'package:mycelium/node_helpers.dart' show hexFrom, shortFrom;
 import 'package:mycelium/node_join_plea.dart';
 import 'package:mycelium/ladder.dart';
 import 'package:mycelium/card_text_key.dart' show cardWithNeighbour;
+import 'package:mycelium/card_stable.dart' show cardStableNodes;
 import 'package:mycelium/neighbourhood_card.dart' show cardSeatForStrangers;
 import 'package:mycelium/pair.dart' show dayValue, firstContactCode;
 import 'package:mycelium/proof_of_work.dart' show ProofOfWork;
@@ -285,7 +286,7 @@ extension NodeJoin on Node {
       // [proof]: where the answering link came from — it stamps the step-1
       // address of the previous link, else the plea's (§11.8.4, O-2), once.
       final stamped = previous?.acknowledged(from: proof) ?? false;
-      // a new link of the chain answers the plea (§11.3a)
+      // the plea is answered by its bundle (`node_invitation.dart`, INVR-1); here a no-op then
       joinPleaAnswered(b, from: stamped ? null : proof);
     }
     // The ONE line that makes the first contact via step 3 measurable: the
@@ -311,6 +312,7 @@ extension NodeJoin on Node {
             postBoxApplicable:
                 proof == null && (underInvitation != null || b.done),
             boxValue: b.done ? null : underInvitation,
+            boxHolders: [for (final s in cardStableNodes(card)) s.address], // §8.2 F-19 a
             recipientOwn: card.ownAddresses),
         // §15.1, §11.3a: the request is repeated until the issuer holds it whole
         answeredByEndMark: packet[0] == PacketKind.request.code);

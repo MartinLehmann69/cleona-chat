@@ -122,7 +122,7 @@ abstract final class IpAddressClass {
   ///
   /// Used by the routing-table audit pass to decide whether a private address
   /// is reachable from the current host: 10.0.2.x emulator-NAT addresses on a
-  /// 192.168.10.x host are not.
+  /// 192.0.2.x host are not.
   ///
   /// Taken over from `peer_info.dart::PeerAddress.isInLocalSubnet`.
   static bool isInLocalSubnet(String ip, Iterable<String> localIps) {

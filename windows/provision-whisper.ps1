@@ -372,8 +372,8 @@ if ($upstreamThere -and -not $Force) {
     #                                 SSE4.2/AVX/AVX2/BMI2 on as the baseline
     #                                 (INS_ENB, ggml/CMakeLists.txt:138-155).
     #   GGML_AVX2=OFF, GGML_BMI2=OFF  (S453 NT-2) that baseline is too high:
-    #                                 a CPU without AVX2 (e.g. Xeon E5-2665,
-    #                                 Sandy Bridge -- the lab's Windows VM)
+    #                                 a CPU without AVX2 (e.g. Sandy
+    #                                 Bridge, measured on a Windows VM)
     #                                 died on the first whisper model load
     #                                 with 0xC000001D (illegal instruction)
     #                                 in ggml-cpu.dll, and the daemon with it.

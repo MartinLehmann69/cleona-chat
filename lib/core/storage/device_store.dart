@@ -113,7 +113,8 @@ class DeviceStore extends EncryptedStore {
 
   final Uint8List _key;
 
-  DeviceStore._(super.db, super.log, this.baseDir, this._key);
+  DeviceStore._(super.db, super.log, this.baseDir, this._key)
+      : super(path: pathIn(baseDir), key: _key); // S468 ST-1: durable off the main loop
 
   // ── The areas, and what bounds each (§20.2) ─────────────────────────
   //
@@ -180,6 +181,17 @@ class DeviceStore extends EncryptedStore {
   /// S422) — `{'v': ['u:<DeviceID>', 'n:<node id of the device>', …]}`; an
   /// identity list (Type 23) never enters such a device into a set again.
   static const String keyLockedOutDevices = 'locked_out_devices';
+
+  /// [areaDevice]: the profile directories of deleted identities that still
+  /// have to go (§14.7 row 17, §21.4.1 "deleting an identity stays a
+  /// directory removal") — `{'v': ['identity-2', …]}`, the directory names
+  /// under `identities/`. A name is entered in the transaction that removes
+  /// the identity from the list and leaves once its directory is gone; what
+  /// is left is removed at the next start
+  /// (`IdentityManager.removeDirectoriesLeft`). A 4.2 version before this
+  /// key does not read it and leaves the row alone. At most one name per
+  /// directory left; absent in the normal case.
+  static const String keyDirectoriesLeft = 'directories_left';
 
   /// [areaDevice]: the DeviceID of this device (`{'v': <32 hex digits>}`,
   /// §14.1; §4.1 "a daemon hosting N identities has exactly one DeviceID")
@@ -285,6 +297,13 @@ class DeviceStore extends EncryptedStore {
   /// `ModerationStore.kRejectedAtMost` rows, the oldest leave.
   static const String areaModerationRejected = 'moderation_rejected';
 
+  /// The spent reports of the moderation channel (§16.4 "The case": "a
+  /// report carried in a closed case is spent and does not count again") whose
+  /// case has left this device: one row per report, key `<SHA-256 hex of its
+  /// frame>`, value `{'t': minutes}`. At most `ModerationStore.kSpentAtMost`
+  /// rows, the oldest leave. Local; no part of the state root.
+  static const String areaModerationSpent = 'moderation_spent';
+
   /// The not-held set of the moderation channel (owner S442 E-10 a): what a
   /// phone's holding rule leaves to others on purpose — an identifier of a
   /// kind it does not hold or a case it is not drawn for, an object of
@@ -304,7 +323,8 @@ class DeviceStore extends EncryptedStore {
 
   /// The own objects of the moderation channel this device follows out
   /// (plan S444 K3, `moderation_deposits.dart`): a report fed in until two
-  /// other nodes named it (§16.4 "Reports"), a deposited object until two
+  /// other nodes named it (§16.4 "Reports"), a deposited object — a
+  /// registration included (D-212) — until two
   /// holders acknowledged it (§16.0, the pattern of §16.7). Key `<hash
   /// hex>`, value `{'b': the frame as base64, 'w': 'fedIn' | 'deposited',
   /// 't': saved (ms), 'n': [other nodes that named / acknowledged]}`. A row
@@ -499,7 +519,7 @@ class DeviceStore extends EncryptedStore {
 
   void _closeQuietly() {
     try {
-      db.close();
+      closeConnection(); // the sync isolate first (S468 ST-1)
     } catch (_) {}
   }
 

@@ -227,7 +227,12 @@ extension RoleWaitOps on CleonaService {
     } catch (_) {
       return false;
     }
-    return _bulkReceiptLater(e, f) || _roleReceiptLater(e, f);
+    final later = _bulkReceiptLater(e, f) || _roleReceiptLater(e, f);
+    // §9.2: the way of collected post survives a restart (`acks_owed`).
+    if (later && (myceliumMailbox?.host.node.feedingCollected ?? false)) {
+      _ackOwedHeld(e.identifier, e.from);
+    }
+    return later;
   }
 
   /// Whether the receipt of the delivery [identifier] is still held back
@@ -302,6 +307,7 @@ extension RoleWaitOps on CleonaService {
       await _myceliumInboundAccept(e, receiptHeld: mayLeave);
     } finally {
       if (_roleNotTakenIds.remove(id)) {
+        _ackOwedDrop(e.identifier, e.from); // nothing is acknowledged
         try {
           store.receivedIdForget(e.identifier);
         } catch (err) {
@@ -311,7 +317,9 @@ extension RoleWaitOps on CleonaService {
       } else {
         final p = myceliumMailbox;
         try {
-          p?.identity.messages.receiptSend(e.identifier, e.from, e.origin);
+          if (p != null) {
+            _receiptHeldGo(p, e.identifier, e.from, e.origin, e.ackWithheld);
+          }
         } catch (err) {
           _log.warn('Held-back receipt of ${_short(id)} not sent: $err');
         }

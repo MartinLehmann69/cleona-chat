@@ -50,13 +50,6 @@ node_modules/
 test-results/
 playwright-report/
 
-# Test infrastructure (host-specific)
-scripts/vm/vm-bridge.sh
-scripts/vm/wifi-vm-bridge.sh
-scripts/vm/cleona-vm-bridge.service
-scripts/vm/cleona-vm-parprouted.service
-scripts/vm/90-parprouted-restart
-
 # Release artifacts
 /release/
 

@@ -19,6 +19,13 @@
 // No timer: the request goes where the collection ended, through the
 // delivery ladder (§3.4); the entry stays, the bubble keeps `downloading`.
 //
+// RECIPIENT, A HOLDER THAT DOES NOT ANSWER (S469 L4-15, owner "F5=a"). The
+// same one request goes out where the collection stands still: every holder
+// that answers closed its pass without a new stripe, the others' addresses
+// failed (§11.3a). The collection stays open, so a returning holder still
+// counts; neither the limit nor the sender's abort in answer to the request
+// ends it, and the file is `failed` only when the collection ends.
+//
 // RECIPIENT, SECOND FAILURE. The collection from the merged holder list
 // fails again, or no answer came within [CleonaService.askAgainWait] plus
 // the time the sender needs at `R_bulk` (§9.4) for the asked stripes: the
@@ -40,7 +47,14 @@
 // transfer took it, checked against its SHA-256, a lane 3 record with
 // `only` = the asked stripes and `onlyTo` = the asking party —
 // `_laneThree` places them and hands `MT_MEDIA_HOLDERS` to that party
-// alone. While a placement for the message runs, its holder list answers.
+// alone. While a placement for the message runs, its holder list answers
+// where it goes to the asking party and covers the asked stripes
+// ([_placementAnswers]). Every other request — in a group typically the one
+// of a second member — is kept in the sent entry ([kAskWaitingKey]) and
+// served when that placement ends, all that wait in one placement; after a
+// restart at the attach, behind the resumed placement. No clock. A file
+// streamed to the end is answered the same way: another own device of the
+// recipient may ask for it (§9.4, `cleona_service_file_copy.dart`).
 // The object gone (or a voice message, whose own copy went with its
 // record): `MT_MEDIA_ABORT` `senderGaveUp`. A tag it no longer knows, from
 // a contact: the same abort.
@@ -75,6 +89,17 @@ const String kAskedAtKey = 'askedAt';
 /// Key in the recipient's entry: the file failed a second time and waits
 /// for the user's tap.
 const String kAskManualKey = 'manual';
+
+/// Key in the recipient's entry: the request went out while the collection
+/// stood open ([CleonaServiceImageAgain.bulkCollectionStalled]) and is not
+/// answered yet; the value is the end of its limit (ms since epoch). Gone
+/// with the holder list, the sender's abort or the end of the limit.
+const String kAskOpenUntilKey = 'askOpenUntil';
+
+/// Key in the sender's entry: the requests not served yet, party -> the
+/// stripes its requests name (S469 RCA22-2). Gone once their
+/// placement has its record. 4.2.10 and older carry the key along unread.
+const String kAskWaitingKey = 'askWaiting';
 
 /// Requests made for the entry [e]; an entry of 4.2.9 counts its one.
 int askedCount(Map<String, dynamic> e) =>
@@ -116,9 +141,12 @@ extension CleonaServiceImageAgain on CleonaService {
   /// At the recipient: asks the sender of [key] for the stripes not on
   /// disk. Without [tap] — where the collection ended ([why]) — only the
   /// first time; with [tap] only for a file that waits for it. `true` when
-  /// the request went out: the entry stays and the file waits.
+  /// the request went out: the entry stays and the file waits. [open]: the
+  /// collection did not end, it stands still ([bulkCollectionStalled]).
   bool _fileAskAgain(String key, Map<String, dynamic> e, String why,
-      {bool tap = false}) {
+      {bool tap = false, bool open = false}) {
+    // §9.4: a mirror asks on a tap only, and only a sender that answers.
+    if (_isCopy(e) && !(tap && _copyMayAsk(e))) return false;
     if (tap ? e[kAskManualKey] != true : askedCount(e) > 0) return false;
     if (!tap && !askAgainFits(why)) return false;
     final a = bulkAnnounceUnpack(hexToBytes(e['announce'] as String));
@@ -135,13 +163,19 @@ extension CleonaServiceImageAgain on CleonaService {
     final c = _contacts[from];
     final group = e['group'] as String?;
     if (lost.isEmpty || (c == null && group == null)) return false;
+    // Over a group pair only to a sender that reads the request there: one
+    // that has shown the bit of private doors. 4.2.10 and older drop it.
+    if (c == null && capabilitiesOf(from) & kCapPrivateDoor == 0) return false;
     final at = DateTime.now().millisecondsSinceEpoch;
     final n = askedCount(e) + 1;
+    final limit = _askAgainLimit(lost.length);
     e
       ..[kAskedKey] = n
       ..[kAskedAtKey] = at
       ..remove(kAskManualKey)
+      ..remove(kAskOpenUntilKey)
       ..remove(kImageAgainKey);
+    if (open) e[kAskOpenUntilKey] = at + limit.inMilliseconds;
     _bulkIncomingPut(key, e);
     final msgId = e['msg'] as String;
     final msg = _bulkMessage(e['conv'] as String, msgId);
@@ -168,6 +202,18 @@ extension CleonaServiceImageAgain on CleonaService {
       if (ok) return;
       _log.warn('[E2E media-ask-again] msgId=${msgId.substring(0, 8)} '
           'not handed to the delivery layer');
+      if (_collectionOpen(key)) {
+        // Nothing left this device: the collection goes on, and the one
+        // request is still to be made (§9.3).
+        final e = _bulkIncoming[key];
+        if (e == null || e[kAskedAtKey] != at) return;
+        e
+          ..[kAskedKey] = n - 1
+          ..remove(kAskedAtKey)
+          ..remove(kAskOpenUntilKey);
+        _bulkIncomingPut(key, e);
+        return;
+      }
       bulkCollectionFailed(
           hexToBytes(key),
           'incomplete (${held.length} of $total stripes) — the request was '
@@ -175,21 +221,82 @@ extension CleonaServiceImageAgain on CleonaService {
     }));
     // The application's limit (§9.3): no clock asks; passing it is the
     // second failure ([_fileAskUnanswered]).
-    final limit = askAgainWait +
-        Duration(
-            milliseconds:
-                lost.length * mycelium.kPiecesPerStripe * 1000 ~/ kRBulk);
     askAgainLimitStart(limit, () => _fileAskUnanswered(key, at, total, limit));
+    return true;
+  }
+
+  /// How long a request for [stripes] stripes waits for its answer (§9.3).
+  Duration _askAgainLimit(int stripes) =>
+      askAgainWait +
+      Duration(
+          milliseconds: stripes * mycelium.kPiecesPerStripe * 1000 ~/ kRBulk);
+
+  /// Whether the collection of [key] is open in the delivery layer.
+  bool _collectionOpen(String key) =>
+      !_disposed &&
+      myceliumMailbox?.bulkCollector.status(hexToBytes(key)) != null;
+
+  /// The collection of [tag] stands still because a holder does not answer,
+  /// and the others brought no new stripe (§9.4, `BulkCollector`): the
+  /// sender is asked once, as after a failed collection — the collection
+  /// stays open, and what a returning holder hands out counts as well.
+  void bulkCollectionStalled(Uint8List tag, String why) {
+    final key = tagHex(tag);
+    final e = _bulkIncoming[key];
+    // An attachment bundle of the initial reconciliation (S422) comes from an
+    // own device, which answers no such request: it waits for the holders.
+    if (e == null || _disposed || e['reconcile'] == true) return;
+    _fileAskAgain(key, e, why, open: true);
+  }
+
+  /// The collection of [key] ended ([why]) while the answer to the request
+  /// it made when it stood still may still come: the file waits for the rest
+  /// of the limit, like one whose collection ended before the request.
+  bool _fileAskPending(String key, Map<String, dynamic> e, String why) {
+    final at = e[kAskedAtKey] as int?, until = e[kAskOpenUntilKey] as int?;
+    final a = bulkAnnounceUnpack(hexToBytes(e['announce'] as String));
+    if (at == null || until == null || a == null || !askAgainFits(why)) {
+      return false;
+    }
+    final left = until - DateTime.now().millisecondsSinceEpoch;
+    if (left <= 0) return false;
+    _log.info('[E2E media-ask-again] msgId='
+        '${(e['msg'] as String).substring(0, 8)}: the collection ended '
+        '($why), the answer to the request is awaited for ${left ~/ 1000} s');
+    // Started anew for the rest: a restart takes the first one along. Where
+    // both run, the second finds the file decided ([kAskedAtKey]).
+    askAgainLimitStart(
+        Duration(milliseconds: left),
+        () => _fileAskUnanswered(key, at, mycelium.stripeNumber(a.length),
+            Duration(milliseconds: until - at)));
+    return true;
+  }
+
+  /// `MT_MEDIA_ABORT` from the sender of [key] while its collection is open
+  /// and the sender was asked: the answer to that request. It does not end
+  /// the collection (§9.3) — a holder that returns may still complete the
+  /// file; if none does, the file is `failed` when the collection ends.
+  /// `false`: the file ends now, as after every other abort.
+  bool _fileAskGivenUp(
+      String key, Map<String, dynamic> e, FailureReason reason) {
+    if (askedCount(e) == 0 || !_collectionOpen(key)) return false;
+    e.remove(kAskOpenUntilKey);
+    _bulkIncomingPut(key, e);
+    _log.info('[E2E media-ask-again] msgId='
+        '${(e['msg'] as String).substring(0, 8)}: the sender cannot help '
+        '(${reason.wireName}) — the collection stays open');
     return true;
   }
 
   /// The limit of the request of [key] made at [at] passed: neither a
   /// holder list (a collection would be open) nor an abort (the entry would
-  /// be gone) came. The file fails as a second time.
+  /// be gone) came. The file fails as a second time — but a collection that
+  /// stands open because a holder does not answer goes on (§9.3).
   void _fileAskUnanswered(String key, int at, int total, Duration limit) {
     if (_disposed) return;
     final e = _bulkIncoming[key];
     if (e == null || e[kAskedAtKey] != at) return;
+    if (e.remove(kAskOpenUntilKey) != null) _bulkIncomingPut(key, e);
     final tag = hexToBytes(key);
     final p = myceliumMailbox;
     if (p == null || p.bulkCollector.status(tag) != null) return;
@@ -218,6 +325,7 @@ extension CleonaServiceImageAgain on CleonaService {
     if (msg == null) return false;
     e
       ..[kAskManualKey] = true
+      ..remove(kAskOpenUntilKey)
       ..remove(kAskedAtKey);
     _bulkIncomingPut(key, e);
     _log.warn('[E2E media-mass-recv-failed] msgId=${msgId.substring(0, 8)} '
@@ -267,9 +375,20 @@ extension CleonaServiceImageAgain on CleonaService {
     final (tag, stripes) = asked;
     final s = _mediaSent[tag];
     if (s == null) {
+      if (_handOn(event)) {
+        // §9.3, §14.2: the identity sent the file, this device did not —
+        // "given up" is not for this device alone to say.
+        _log.info('[E2E media-ask-again-recv] from=${from.substring(0, 8)} tag '
+            '${tag.substring(0, 8)}: no transfer of this tag here — handed to '
+            'the other own devices (§14.2)');
+        return;
+      }
       // Older than `TTL_media` or displaced: no longer held. A contact
-      // learns it at once instead of waiting for its limit.
-      final known = _contacts[from] != null;
+      // learns it at once instead of waiting for its limit. A copy says so
+      // only with exactly two own devices: then neither holds the file. With
+      // more of them nobody knows, and the contact's limit ends it.
+      final known = _contacts[from] != null &&
+          (!identical(_roleOwnCopyEvent, event) || _devices.length == 2);
       _log.info('[E2E media-ask-again-recv] from=${from.substring(0, 8)} tag '
           '${tag.substring(0, 8)}: no transfer of this tag'
           '${known ? ' — given up' : ''}');
@@ -286,15 +405,105 @@ extension CleonaServiceImageAgain on CleonaService {
     s
       ..[kAskedKey] = n
       ..remove(kImageAgainKey);
+    final msgId = s['msg'] as String;
+    final running = _transfersRunning.contains(msgId);
+    final answers = running && _placementAnswers(s, from, stripes);
+    if (!answers) {
+      // Two devices of one party may lack different stripes: both sets
+      // count, and the holder list reaches both. No file has more stripes
+      // than the bound; what exceeds it names stripes that do not exist.
+      final asks = _asksWaiting(s);
+      final all = {...?asks[from], ...stripes};
+      final most = mycelium.stripeNumber(mycelium.kAtMostObject);
+      asks[from] = all.length > most ? stripes : all.toList();
+      s[kAskWaitingKey] = asks;
+    }
     _mediaSentPut(tag, s);
-    final conv = s['conv'] as String;
-    final group = _groups.containsKey(conv) ? conv : null;
-    final msg = _bulkMessage(conv, s['msg'] as String);
-    if (msg != null && _transfersRunning.contains(msg.id)) {
-      _log.info('[E2E media-ask-again-recv] msgId=${msg.id.substring(0, 8)} '
-          'request $n: a placement runs — its holder list answers');
+    if (running) {
+      _log.info('[E2E media-ask-again-recv] msgId=${msgId.substring(0, 8)} '
+          'request $n: a placement runs — '
+          '${answers ? 'its holder list answers' : 'served when it ends'}');
       return;
     }
+    _fileAgainServe(tag, takeOver: true);
+  }
+
+  /// The requests kept in the sent entry [s]: party -> stripes.
+  Map<String, List<int>> _asksWaiting(Map<String, dynamic> s) => {
+        for (final e in ((s[kAskWaitingKey] as Map?) ?? const {}).entries)
+          e.key as String: (e.value as List).cast<int>(),
+      };
+
+  /// The sender record of [msgId], or `null`.
+  Map<String, dynamic>? _transferRecordOf(String msgId) =>
+      store.loadAreaPrefix(kMediaOutgoingArea, msgId)[msgId];
+
+  /// Whether the running placement of the sent entry [s] answers [from]'s
+  /// request for [stripes]: it hands a holder list to [from], has not begun
+  /// to hand it out (`net`), and places every asked stripe. The first
+  /// announcement answers nobody — a party that asks holds it already.
+  bool _placementAnswers(
+      Map<String, dynamic> s, String from, List<int> stripes) {
+    final r = _transferRecordOf(s['msg'] as String);
+    if (r == null || r['announced'] != true || s['net'] == true) return false;
+    final onlyTo = r['onlyTo'] as List?, only = r['only'] as List?;
+    return (onlyTo == null || onlyTo.contains(from)) &&
+        (only == null || only.toSet().containsAll(stripes));
+  }
+
+  /// The transfer of [msgId] no longer runs in this process — done, failed
+  /// or interrupted: the requests that waited for its end are served. An
+  /// interrupted one keeps its record; then they wait for the edge that
+  /// resumes it.
+  void _transferEnded(String msgId) {
+    _transfersRunning.remove(msgId);
+    if (_disposed) return;
+    for (final e in _mediaSent.entries) {
+      if (e.value['msg'] == msgId) return _fileAgainServe(e.key);
+    }
+  }
+
+  /// At the attach and at every edge, after the records were resumed: the
+  /// requests whose placement ended with the last run, or had no mailbox.
+  void _fileAgainServeAll() {
+    for (final tag in _mediaSent.keys.toList()) {
+      _fileAgainServe(tag, resumed: true);
+    }
+  }
+
+  /// Serves every request kept in the sent entry [tag] with ONE placement
+  /// of the stripes they name, its holder list to the asking parties alone
+  /// (§9.3). Not while a placement of the message runs or is still to be
+  /// resumed: its end comes back here ([_transferEnded]). [takeOver]: a
+  /// request arrived — an interrupted placement for other requests does not
+  /// wait for its edge then, its parties are served along. [resumed] as in
+  /// [_laneThree].
+  void _fileAgainServe(String tag,
+      {bool takeOver = false, bool resumed = false}) {
+    final s = _mediaSent[tag];
+    if (s == null || s[kAskWaitingKey] == null) return;
+    if (_disposed || myceliumMailbox == null) return;
+    final msgId = s['msg'] as String;
+    if (_transfersRunning.contains(msgId)) return;
+    final asks = _asksWaiting(s);
+    final left = _transferRecordOf(msgId);
+    if (left != null) {
+      final parties = (left['onlyTo'] as List?)?.cast<String>();
+      if (!takeOver || parties == null) {
+        _log.info('[E2E media-ask-again-recv] msgId=${msgId.substring(0, 8)} '
+            '${asks.length} request(s) wait — the placement before them '
+            'resumes at the next edge');
+        return;
+      }
+      final only = (left['only'] as List).cast<int>();
+      for (final p in parties) {
+        asks[p] = {...?asks[p], ...only}.toList();
+      }
+    }
+    final n = askedCount(s);
+    final conv = s['conv'] as String;
+    final group = _groups.containsKey(conv) ? conv : null;
+    final msg = _bulkMessage(conv, msgId);
     final kt = s['kt'] as String?;
     final path = s['object'] as String?;
     Uint8List? object;
@@ -306,16 +515,30 @@ extension CleonaServiceImageAgain on CleonaService {
       }
     }
     final total = object == null ? 0 : mycelium.stripeNumber(object.length);
-    if (msg == null || object == null || stripes.any((x) => x >= total)) {
+    // A request that names a stripe the file does not have is refused by
+    // itself; the others are served.
+    final refused = [
+      for (final a in asks.entries)
+        if (msg == null || object == null || a.value.any((x) => x >= total))
+          a.key,
+    ];
+    for (final p in refused) {
       _log.info('[E2E media-ask-again-recv] tag ${tag.substring(0, 8)} '
           'request $n: the file is no longer held');
-      _mediaAbortSend(from, tag, FailureReason.senderGaveUp, groupHex: group);
+      _mediaAbortSend(p, tag, FailureReason.senderGaveUp, groupHex: group);
+      asks.remove(p);
+    }
+    if (msg == null || object == null || asks.isEmpty) {
+      if (left != null) _transferRecordDrop(left);
+      s.remove(kAskWaitingKey);
+      _mediaSentPut(tag, s);
       if (msg != null) {
         _mediaFail(msg, FailureReason.senderGaveUp,
             'asked again, but the file is no longer held');
       }
       return;
     }
+    final stripes = {for (final l in asks.values) ...l}.toList()..sort();
     final r = <String, dynamic>{
       'conv': msg.conversationId,
       'msg': msg.id,
@@ -326,15 +549,21 @@ extension CleonaServiceImageAgain on CleonaService {
       'sha': s['sha'],
       'announced': true,
       'meta': base64Encode(proto.ContentMetadata().writeToBuffer()),
-      'only': ([...stripes]..sort()),
-      'onlyTo': [from],
+      'only': stripes,
+      'onlyTo': asks.keys.toList(),
       'at': DateTime.now().millisecondsSinceEpoch,
     };
+    // The record first: from here on it carries the requests, also over a
+    // restart; a process that ends between the two serves them twice, never
+    // not at all.
     _transferRecordPut(r);
+    s.remove(kAskWaitingKey);
+    _mediaSentPut(tag, s);
     _log.info('[E2E media-ask-again-recv] msgId=${msg.id.substring(0, 8)} '
-        'request $n: places ${stripes.length} of $total stripes again');
+        'request $n: places ${stripes.length} of $total stripes again for '
+        '${asks.length} party(ies)');
     _transfersRunning.add(msg.id);
-    unawaited(_laneThree(msg, object, r)
-        .whenComplete(() => _transfersRunning.remove(msg.id)));
+    unawaited(_laneThree(msg, object, r, resumed: resumed)
+        .whenComplete(() => _transferEnded(msg.id)));
   }
 }

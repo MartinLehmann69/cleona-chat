@@ -42,14 +42,23 @@ extension NodeStepFour on Node {
       Uint8List packet, Target target, bool Function() ended) {
     final value = target.boxValue;
     if (value != null) {
-      return depositNamed(packet, value, [
+      final named = [
         if (target.neighbour case final n?) n,
-      ], at: [
+        // §8.2 (S467 F-19 a): then the stable nodes the line names — the
+        // meeting points the issuer asks when the card's neighbour has gone
+        ...target.boxHolders,
+      ];
+      final at = [
         // every address of the issuer, not only the one step 1 takes: a
         // second one of the same machine is the same node (C17 U-1, B-18)
         if (target.lan case final l?) l,
         ...target.recipientOwn,
-      ], ended: ended)
+      ];
+      // §8.2: the invitation's neighbour gets it directly, the others not.
+      return depositNamed(packet, value, named,
+              way: BoxWay.foreign(named: named, at: at, invitation: target.neighbour),
+              at: at,
+              ended: ended)
           .then((r) => r.$1);
     }
     final identifier = target.identifier;

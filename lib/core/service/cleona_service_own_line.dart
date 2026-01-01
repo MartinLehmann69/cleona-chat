@@ -18,12 +18,24 @@
 
 part of 'cleona_service.dart';
 
-/// The contact deliveries mirrored to the other own devices (§14.2, Type 18):
-/// the conversation itself. Not mirrored (open, `S398-B4-BAU.md`): media and
-/// voice (their objects travel lanes 2/3 with their own receipts, §9.4),
-/// channel membership, contact requests, key rotation; group and channel
-/// joins travel as Type 6 / Type 22 (§14.7). A change of a group's members is
-/// mirrored (§14.7, D-91). The chat
+/// The contact deliveries mirrored to the other own devices (§14.2, Type 18:
+/// "One delivery from a contact serves all of the recipient's devices by
+/// mirroring"): the conversation, channel posts and channel membership, the
+/// leaving of a member, polls, the calendar, a contact's profile, read
+/// receipts, files and voice messages (§9.4), and what a contact says about
+/// its identity and devices.
+/// Not mirrored: contact requests; group and channel joins travel
+/// as Type 6 / Type 22 (§14.7). What only the device that asked or sent can
+/// use goes to it where another one collected it ([_kHandedOn]). A contact's
+/// routine key rotation goes by its own branch of [CleonaServiceOwnLine._myceliumMirror], because the other
+/// device checks it before it takes it (§4.4.3). An invitation into a group and
+/// a change of its members are mirrored (§14.2, §14.7, D-91). An invitation
+/// into a private channel (MT_CHANNEL_INVITE) is NOT: its receiver joins by
+/// itself (`_channelJoin`), so a mirror would make every own device send a
+/// joining of its own; the joined channel travels as Type 22.
+/// What a receiver does for the whole identity (a new group key, a new vote
+/// box of another member's poll) only the collecting device does — the
+/// receiver recognises a copy by `_roleOwnCopyEvent`. The chat
 /// configuration is mirrored (§21.5.4, D-72). A call signal
 /// is mirrored too, but on steps 1 and 3 and not through the post box
 /// (§17.2, D-46, `_kCallSignalTypes`, `cleona_service_own_ring.dart`).
@@ -50,6 +62,72 @@ const _kMirrored = <proto.MessageType>{
   // one (`_groupMembersChangeReceived`: authority gate, epoch rule, the
   // entry's signatures).
   proto.MessageType.MT_GROUP_MEMBERS_CHANGE,
+  // §16.2.2: an invitation "travels as an ordinary 1:1 delivery", so one
+  // device receives it and mirrors it (§14.2). The same type carries the
+  // complete member list to a member that reads no change; from a co-member
+  // who is no contact it came over the group pair (`_handleDeliveryMirror`).
+  proto.MessageType.MT_GROUP_INVITE,
+  // §11.6a, D-176 (1): a contact's private door goes to the identity, so
+  // every own device — a phone too — knocks at it; an own device of
+  // 4.2.8–4.2.10 discards the unknown type (`event.unknownType`).
+  proto.MessageType.MT_PRIVATE_DOOR,
+  // S461: the same for a contact's private WebRTC door (219); an own device
+  // of 4.2.8–4.2.11 discards the unknown type.
+  proto.MessageType.MT_PRIVATE_WEBRTC_DOOR,
+  // §14.2: everything below reaches one device of the identity like the
+  // conversation above. An own device of 4.2.8–4.2.10 checks its own,
+  // shorter list and discards these types with a warning.
+  // §16.2.3, §16.2.4: posts, members and roles of a channel.
+  proto.MessageType.MT_CHANNEL_POST,
+  proto.MessageType.MT_CHANNEL_MEMBERS_CHANGE,
+  proto.MessageType.MT_CHANNEL_ROLE_UPDATE,
+  proto.MessageType.MT_CHANNEL_LEAVE,
+  proto.MessageType.MT_CHANNEL_REACTION_HANDOVER,
+  // §16.2.5: a copy of a leaving draws no new key (`_handleGroupLeave`).
+  proto.MessageType.MT_GROUP_LEAVE,
+  // §18.3.2: "every node tallies for itself".
+  proto.MessageType.MT_POLL_CREATE,
+  proto.MessageType.MT_POLL_VOTE,
+  proto.MessageType.MT_POLL_VOTE_ANONYMOUS,
+  proto.MessageType.MT_POLL_UPDATE,
+  proto.MessageType.MT_POLL_SNAPSHOT,
+  proto.MessageType.MT_POLL_REVOKE,
+  // §18.1.8: every own device holds the events and writes the copies.
+  proto.MessageType.MT_CALENDAR_INVITE,
+  proto.MessageType.MT_CALENDAR_RSVP,
+  proto.MessageType.MT_CALENDAR_UPDATE,
+  proto.MessageType.MT_CALENDAR_DELETE,
+  // What a contact says about itself, its reading and its devices.
+  proto.MessageType.MT_PROFILE_UPDATE,
+  proto.MessageType.MT_READ_RECEIPT,
+  proto.MessageType.MT_IDENTITY_DELETED,
+  proto.MessageType.MT_DEVICE_SET_ANNOUNCE,
+  proto.MessageType.MT_DEVICE_REVOCATION,
+  // §16.2.5: what a peer reads; it says so once per value to the identity.
+  proto.MessageType.MT_CAPABILITY_NOTICE,
+  // §9.1: only the receipt of a message shown as delivered here
+  // (`_receiptOfShownMessage`) — the other devices show its copy.
+  proto.MessageType.MT_DELIVERY_RECEIPT,
+  // §9.4 "A file on several own devices": the announcement, a holder list
+  // and an abort; an inline object travels inside its mirror. What the copy
+  // may do: `cleona_service_file_copy.dart`.
+  proto.MessageType.MT_MEDIA_INLINE,
+  proto.MessageType.MT_VOICE_MESSAGE,
+  proto.MessageType.MT_MEDIA_ANNOUNCE,
+  proto.MessageType.MT_MEDIA_HOLDERS,
+  proto.MessageType.MT_MEDIA_ABORT,
+};
+
+/// The contact deliveries that go to the other own devices only where the
+/// collecting device is not the one they answer ([CleonaServiceOwnLine._handOn]):
+/// the answer to a catch-up request and the progress report on one (§9.5),
+/// the request for missing pieces of a file (§9.3), and the offer of a
+/// stream (§9.4). What they refer to lies in the store of ONE own device,
+/// while the contact answers the identity (§14.2).
+const _kHandedOn = <proto.MessageType>{
+  proto.MessageType.MT_CATCH_UP,
+  proto.MessageType.MT_MEDIA_REQUEST,
+  proto.MessageType.MT_MEDIA_STREAM_OFFER,
 };
 
 extension CleonaServiceOwnLine on CleonaService {
@@ -461,9 +539,9 @@ extension CleonaServiceOwnLine on CleonaService {
   }
 
   /// §14.2/§14.7 Type 18 (E5): a delivery from a contact that THIS device
-  /// collected goes to the other own devices as it arrived. Only the
-  /// conversation types ([_kMirrored]); `_sendTwinSync` sends nothing while
-  /// this is the only device.
+  /// collected goes to the other own devices as it arrived. Only the types
+  /// of [_kMirrored] and what [_handOn] named; `_sendTwinSync` sends nothing
+  /// while this is the only device.
   ///
   /// [identifier] is the delivery identifier of the CONTACT delivery this
   /// device collected (§20.2, S403 decision 1 — a deviation from the draft's
@@ -471,8 +549,13 @@ extension CleonaServiceOwnLine on CleonaService {
   /// the twin keeps it in the SAME received memory as the collecting device
   /// — whichever of the devices meets a second copy of that delivery, the
   /// identifier is known everywhere and the copy is refused everywhere.
+  ///
+  /// [signed]: the delivery came in the signed form (§4.4.3). [keyProof]: the
+  /// key signature the contact's envelope bore, if it bore one; it travels
+  /// only with a key rotation ([_ownLineRotationTake]).
   void _myceliumMirror(
-      proto.ApplicationFrame frame, Uint8List content, Uint8List identifier) {
+      proto.ApplicationFrame frame, Uint8List content, Uint8List identifier,
+      {required bool signed, Uint8List? keyProof}) {
     // §17.2, D-46: a call signal goes to the other own devices at once, on
     // steps 1 and 3 only — never through the post box, which would ring
     // for nobody (`cleona_service_own_ring.dart`).
@@ -480,16 +563,156 @@ extension CleonaServiceOwnLine on CleonaService {
       _ownCallMirror(content, identifier);
       return;
     }
-    if (!_kMirrored.contains(frame.messageType)) return;
-    if (frame.messageType == proto.MessageType.MT_GROUP_MEMBERS_CHANGE) {
-      _membersMirrorOutNote(frame);
+    if (frame.messageType == proto.MessageType.MT_KEY_ROTATION_BROADCAST) {
+      // §4.5.4: the routine rotation only. An Emergency Key Rotation is
+      // proven by the chain in its envelope, which a copy does not carry.
+      if (_routineRotationBody(frame.payload) == null) return;
+      _sendTwinSync(proto.TwinSyncType.DELIVERY_MIRROR, content,
+          deliveryId: identifier, keyProof: keyProof);
+      return;
     }
+    if (!_kMirrored.contains(frame.messageType) &&
+        !_handOnIds.remove(
+            bytesToHex(Uint8List.fromList(frame.messageId)))) {
+      return;
+    }
+    // §16.2.5: the bit for signed key changes counts only from a signed
+    // notice, and a copy cannot show the form it came in — so one that names
+    // the bit without a signature stays here.
+    if (frame.messageType == proto.MessageType.MT_CAPABILITY_NOTICE &&
+        !signed &&
+        _capabilityBitsOf(frame) & kCapSignedKeyChanges != 0) {
+      return;
+    }
+    if (frame.messageType == proto.MessageType.MT_DELIVERY_RECEIPT &&
+        !_receiptOfShownMessage(frame)) {
+      return;
+    }
+    if (_carriesMembership(frame)) _membersMirrorOutNote(frame);
     _sendTwinSync(proto.TwinSyncType.DELIVERY_MIRROR, content,
         deliveryId: identifier);
   }
 
+  /// The handler of a type of [_kHandedOn] found nothing here [event] refers
+  /// to. `true`: it goes to the other own devices as it arrived, with the
+  /// mirror that follows in the same delivery ([_myceliumMirror]) — the
+  /// handler neither discards nor answers it. `false` for a copy, which is
+  /// never handed on again, and where this is the only device.
+  bool _handOn(HarvestEvent event) {
+    if (identical(_roleOwnCopyEvent, event) ||
+        !_devices.values.any((d) => !d.isThisDevice)) {
+      return false;
+    }
+    _handOnIds.add(event.messageId.hex);
+    return true;
+  }
+
+  /// Whether the delivery receipt [frame] is for an own message of the 1:1
+  /// conversation that is shown as delivered here — what the other own
+  /// devices show too (§1.2). Not for a leg of a group post: the copy of
+  /// such a post holds no legs (§16.2.3).
+  bool _receiptOfShownMessage(proto.ApplicationFrame frame) {
+    if (frame.groupId.isNotEmpty) return false;
+    try {
+      final id = bytesToHex(Uint8List.fromList(
+          proto.DeliveryReceipt.fromBuffer(frame.payload).messageId));
+      final convId = bytesToHex(Uint8List.fromList(frame.senderUserId));
+      ensureLoaded(convId);
+      final conv = conversations[convId];
+      return conv != null &&
+          conv.messages.any((m) =>
+              m.id == id &&
+              m.isOutgoing &&
+              m.status == MessageStatus.delivered);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The body of a routine KEM rotation (§4.5.4) with keys of the right
+  /// lengths, or `null` — unreadable, or an Emergency Key Rotation.
+  proto.KeyRotation? _routineRotationBody(List<int> payload) {
+    try {
+      if (CleonaService.isEmergencyKeyRotationBody(
+          proto.KeyRotationBroadcast.fromBuffer(payload))) {
+        return null;
+      }
+      final r = proto.KeyRotation.fromBuffer(payload);
+      return r.newX25519Pk.length == 32 &&
+              r.newMlKemPk.length == OqsFFI.mlKemPublicKeyLength
+          ? r
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The copy of a contact's routine rotation: THIS device checks it against
+  /// the signing keys it holds for the contact (§4.4.3) — the word of the
+  /// collecting device is no signature. The mailbox takes the address here;
+  /// `true`: the receive path may move the contact record (which refuses an
+  /// older announcement itself).
+  ///
+  /// [keyProof] is the hybrid key signature of the contact's envelope; one
+  /// that does not hold discards the copy. Without one, the Ed25519 signature
+  /// of the body counts for a contact that has not shown the bit for signed
+  /// key changes (§4.5.4 "Within 4.2", a); from one that has shown it, that
+  /// is not enough and nothing changes.
+  bool _ownLineRotationTake(
+      proto.ApplicationFrame frame, String senderHex, Uint8List? keyProof) {
+    final short = senderHex.substring(0, 8);
+    final p = myceliumMailbox;
+    final held = p?.contactOrNull(senderHex)?.address;
+    final r = _routineRotationBody(frame.payload);
+    if (p == null ||
+        held == null ||
+        r == null ||
+        _contacts[senderHex]?.ed25519Pk == null ||
+        !_kemRotationBodyHolds(r, held.ed25519Pk)) {
+      _log.warn('Twin DELIVERY_MIRROR: key rotation of $short does not hold '
+          'under the keys held here — discarded (§4.5.4)');
+      return false;
+    }
+    final x = Uint8List.fromList(r.newX25519Pk);
+    final kem = Uint8List.fromList(r.newMlKemPk);
+    if (keyProof != null) {
+      final taken =
+          mycelium.MailboxInbound(p).keyProofTake(senderHex, x, kem, keyProof);
+      if (taken == null) {
+        _log.warn('Twin DELIVERY_MIRROR: key rotation of $short — its key '
+            'signature does not hold under the keys held here, discarded '
+            '(§4.4.3)');
+        return false;
+      }
+      _log.info('Twin DELIVERY_MIRROR in: key rotation of $short, key '
+          'signature verified here — delivery address '
+          '${taken ? 'taken' : 'not newer'} (§4.4.3)');
+      return true;
+    }
+    if (mycelium.MailboxInbound(p).keyChangesSigned(senderHex)) {
+      _log.warn('Twin DELIVERY_MIRROR: key rotation of $short without a key '
+          'signature, but the contact signs its key changes — discarded '
+          '(§4.4.3)');
+      return false;
+    }
+    final state = r.rotationTimestamp.toInt();
+    final taken = state > 0 &&
+        mycelium.MailboxInbound(p)
+            .keyChangeVouched(held.withKem(x, kem, state), x, kem);
+    _log.info('Twin DELIVERY_MIRROR in: key rotation of $short, body verifies '
+        'under the held Ed25519 key — delivery address '
+        '${taken ? 'taken' : 'not newer'} (§4.5.4 "Within 4.2" a)');
+    return true;
+  }
+
+  /// The two types that bring a group's membership: a change of it, and the
+  /// invitation or complete list (§16.2.2).
+  bool _carriesMembership(proto.ApplicationFrame frame) =>
+      frame.messageType == proto.MessageType.MT_GROUP_MEMBERS_CHANGE ||
+      frame.messageType == proto.MessageType.MT_GROUP_INVITE;
+
   /// S419 diagnostics (smoke_twin_chat_config, section 11): whether and to
-  /// which own devices THIS device mirrors a membership change it collected
+  /// which own devices THIS device mirrors a membership frame it collected
   /// — in a process with several own devices the device is named. Logging
   /// only; the same condition as [_sendTwinSync] decides, not this line.
   void _membersMirrorOutNote(proto.ApplicationFrame frame) {
@@ -498,19 +721,27 @@ extension CleonaServiceOwnLine on CleonaService {
         if (!d.isThisDevice)
           d.deviceId.length >= 8 ? d.deviceId.substring(0, 8) : d.deviceId,
     ];
-    _log.info('Twin DELIVERY_MIRROR out: MT_GROUP_MEMBERS_CHANGE '
+    _log.info('Twin DELIVERY_MIRROR out: ${frame.messageType.name} '
         '${_membersChangeNote(frame)} from '
         '${CleonaService._hexShort(Uint8List.fromList(frame.senderUserId))} '
         '(device ${_localDeviceId.substring(0, 8)}): '
         '${_devices.length <= 1 ? 'not mirrored, no other own device' : 'mirrored to ${others.length} own device(s) $others'}');
   }
 
-  /// Group and epoch of the membership change in [frame], for a log line.
+  /// Group and epoch of the membership frame [frame], for a log line.
   String _membersChangeNote(proto.ApplicationFrame frame) {
     try {
-      final ch = proto.GroupMembersChange.fromBuffer(frame.payload);
-      return 'group ${bytesToHex(Uint8List.fromList(ch.groupId)).substring(0, 8)} '
-          'epoch ${ch.membershipEpoch}';
+      final List<int> gid;
+      final Int64 epoch;
+      if (frame.messageType == proto.MessageType.MT_GROUP_INVITE) {
+        final list = proto.GroupInvite.fromBuffer(frame.payload);
+        (gid, epoch) = (list.groupId, list.membershipEpoch);
+      } else {
+        final ch = proto.GroupMembersChange.fromBuffer(frame.payload);
+        (gid, epoch) = (ch.groupId, ch.membershipEpoch);
+      }
+      return 'group ${bytesToHex(Uint8List.fromList(gid)).substring(0, 8)} '
+          'epoch $epoch';
     } catch (_) {
       return 'unreadable';
     }
@@ -518,16 +749,18 @@ extension CleonaServiceOwnLine on CleonaService {
 
   /// A Type 18 mirror from another own device: the contact's frame, shown as
   /// if received here and not acknowledged again (§14.7). Taken only from a
-  /// decided contact, addressed to this identity, of a mirrored type — the
-  /// own line vouches for the collecting device, not for arbitrary content.
+  /// decided contact or, for a group type, over the group pair; addressed to
+  /// this identity, of a mirrored type — the own line vouches for the
+  /// collecting device, not for arbitrary content.
   ///
   /// [deliveryId] is the delivery identifier the collecting device's mirror
   /// carries (see [_myceliumMirror]): handed into the receive path, so this
   /// device keeps it in the same received memory (§20.2). `null` from an
   /// older sender that mirrors without it — then nothing is checked or
-  /// kept, per the null contract of [HarvestEvent.deliveryId].
+  /// kept, per the null contract of [HarvestEvent.deliveryId]. [keyProof]:
+  /// see [_ownLineRotationTake]; any other type passes it over.
   Future<void> _handleDeliveryMirror(
-      List<int> payload, Uint8List? deliveryId) async {
+      List<int> payload, Uint8List? deliveryId, Uint8List? keyProof) async {
     final proto.ApplicationFrame frame;
     try {
       frame = proto.ApplicationFrame.fromBuffer(payload);
@@ -535,6 +768,9 @@ extension CleonaServiceOwnLine on CleonaService {
       _log.warn('Twin DELIVERY_MIRROR: unreadable frame — discarded');
       return;
     }
+    // An acknowledgement of the delivery layer another own device collected
+    // for a sending it does not hold (`cleona_service_display_mark.dart`).
+    if (_receiptHandedOnTake(frame)) return;
     final sender = Uint8List.fromList(frame.senderUserId);
     final contact = _contacts[bytesToHex(sender)];
     final isContact =
@@ -576,12 +812,33 @@ extension CleonaServiceOwnLine on CleonaService {
         frame.messageType == proto.MessageType.MT_GROUP_MEMBERS_CHANGE &&
             !isContact &&
             _groupPairAdmits(frame, bytesToHex(sender));
+    // The complete list is the same change for a member that reads no change
+    // (§16.2.2) — admitted the same way.
+    final listOverPair =
+        frame.messageType == proto.MessageType.MT_GROUP_INVITE &&
+            !isContact &&
+            _groupPairAdmits(frame, bytesToHex(sender));
+    // §14.2: any other group type of a co-member who is no contact. For a
+    // group this device does not hold yet only what waits at the group gate
+    // ([kGroupWaitingKinds]); anything else needs the pair of a held group.
+    final groupTypeOverPair = !isContact &&
+        kGroupPairTypes.contains(frame.messageType) &&
+        !_carriesMembership(frame) &&
+        ((groupNotHeld && kGroupWaitingKinds.contains(frame.messageType)) ||
+            _groupPairAdmits(frame, bytesToHex(sender)));
+    // §4.5.4: announced to contacts only, never over a group pair.
+    final rotation = isContact &&
+        frame.messageType == proto.MessageType.MT_KEY_ROTATION_BROADCAST;
     if (!(callSignal ||
-            _kMirrored.contains(frame.messageType) &&
+            rotation ||
+            (_kMirrored.contains(frame.messageType) ||
+                    _kHandedOn.contains(frame.messageType)) &&
                 (isContact ||
                     configOverPair ||
                     missedOverPair ||
-                    membersOverPair)) ||
+                    membersOverPair ||
+                    listOverPair ||
+                    groupTypeOverPair)) ||
         !constantTimeEquals(
             Uint8List.fromList(frame.recipientUserId), identity.userId)) {
       // S419: the device that discards and which condition failed — in a
@@ -591,17 +848,44 @@ extension CleonaServiceOwnLine on CleonaService {
           '${CleonaService._hexShort(sender)} — not a mirrored delivery of '
           'a contact. Discarded (device ${_localDeviceId.substring(0, 8)}, '
           'contact $isContact, config $configOverPair, missed $missedOverPair, '
-          'members $membersOverPair).');
+          'members $membersOverPair, list $listOverPair, '
+          'group $groupTypeOverPair).');
       return;
     }
-    if (frame.messageType == proto.MessageType.MT_GROUP_MEMBERS_CHANGE) {
+    if (rotation &&
+        !_ownLineRotationTake(frame, bytesToHex(sender), keyProof)) {
+      return;
+    }
+    if (frame.messageType == proto.MessageType.MT_CAPABILITY_NOTICE) {
+      final hex = bytesToHex(sender);
+      // The own line keeps no order: an older notice would withdraw bits the
+      // sender has shown since (§4.6 "Within 4.2" drops its prekeys then).
+      if (frame.timestampMs.toInt() <= _capabilityNoticeAt(hex)) {
+        _log.info('Twin DELIVERY_MIRROR: capability notice of '
+            '${CleonaService._hexShort(sender)} is not newer than the one held '
+            'here — discarded');
+        return;
+      }
+      final p = myceliumMailbox;
+      if (p != null && _capabilityBitsOf(frame) & kCapSignedKeyChanges != 0) {
+        // Mirrored only from a signed notice ([_myceliumMirror]); the bit is
+        // never cleared (§16.2.5) and only makes this device stricter.
+        mycelium.MailboxInbound(p).keyChangesSignedShown(hex);
+      }
+    }
+    if (_carriesMembership(frame)) {
       // S419 diagnostics (smoke_twin_chat_config, section 11): the mirror
       // arrived on this device and is taken; what the epoch rule then does
-      // is logged by `_groupMembersChangeReceived`.
-      _log.info('Twin DELIVERY_MIRROR in: MT_GROUP_MEMBERS_CHANGE '
+      // is logged by `_groupMembersChangeReceived` / `_handleGroupInvite`.
+      _log.info('Twin DELIVERY_MIRROR in: ${frame.messageType.name} '
           '${_membersChangeNote(frame)} from ${CleonaService._hexShort(sender)} '
           'taken (device ${_localDeviceId.substring(0, 8)}, contact $isContact, '
-          'members $membersOverPair)');
+          'members $membersOverPair, list $listOverPair)');
+    }
+    // Before the receive path, which drops the mirror of a delivery this
+    // device collected itself (§9.4, `cleona_service_file_copy.dart`).
+    if (frame.messageType == proto.MessageType.MT_MEDIA_ANNOUNCE) {
+      _twinHoldsToo(frame);
     }
     await handleApplicationFrame(
       event: HarvestEvent.fromApplicationFrame(

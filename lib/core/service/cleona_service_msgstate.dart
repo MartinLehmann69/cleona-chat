@@ -12,7 +12,55 @@
 
 part of 'cleona_service.dart';
 
+/// How old the stored `lastAckedAt` of a contact may get before its row is
+/// written again ([MessageStateOps._contactSeen]).
+const Duration kContactSeenWriteAfter = Duration(hours: 1);
+
+/// When the row of a contact was last written for its `lastAckedAt`, by
+/// contact OBJECT, not by its identifier: a contact taken again after a
+/// deletion is a new object without a stamp and writes at its first frame.
+/// In memory: after a start the first frame of every contact writes.
+final Expando<DateTime> _contactSeenWritten = Expando('contact seen written');
+
 extension MessageStateOps on CleonaService {
+  /// A frame or receipt of [c] arrived: it is alive.
+  ///
+  /// §13.4.4 step 5 decides by `lastAckedAt` ("an envelope … within the last
+  /// 7 days") whether a distress call is answered without asking the user,
+  /// so the stamp must survive a process that ends without `stop()`. It is
+  /// kept in memory on every call; the ONE row is written when the stored
+  /// value is older than [kContactSeenWriteAfter] — never the whole list per
+  /// receipt (as D-66 for the delivery layer's `lastSuccess`; S472-N4: 22.7
+  /// ms per receipt with 17 contacts, 0.9 ms for the row).
+  void _contactSeen(ContactInfo c) {
+    final now = DateTime.now();
+    c.lastAckedAt = now;
+    final repaired = c.autoRepairAttempted;
+    if (repaired) c.autoRepairAttempted = false;
+    final written = _contactSeenWritten[c];
+    if (!repaired &&
+        written != null &&
+        now.difference(written) < kContactSeenWriteAfter) {
+      return;
+    }
+    if (_saveContactRow(c)) _contactSeenWritten[c] = now;
+  }
+
+  /// Writes the one row of [c] instead of the whole list; `false` if nothing
+  /// was written — also for a contact this identity does not hold (deleted
+  /// meanwhile, or not taken over yet): its row must not appear.
+  bool _saveContactRow(ContactInfo c) {
+    if (_disposed || identity.storeRetired) return false;
+    final hex = bytesToHex(c.nodeId);
+    if (!identical(_contacts[hex], c)) return false;
+    try {
+      store.putEntry('contacts', hex, c.toJson());
+      return true;
+    } catch (e) {
+      _log.warn('contact row not written: $e');
+      return false;
+    }
+  }
 
   // ─────────────────── DELIVERY STATUS (§9.1, §9.2) ───────────────────
   //
@@ -33,22 +81,13 @@ extension MessageStateOps on CleonaService {
   // previous behaviour remains. A cap must not permanently nail a message
   // to "not delivered".
 
-  void _noteReceipt(List<int> receiptPayload, {required bool verified}) {
-    if (!verified) return;
-    try {
-      final receipt = proto.DeliveryReceipt.fromBuffer(
-          Uint8List.fromList(receiptPayload));
-      if (receipt.messageId.isEmpty) return;
-      // S387: the receipt is already proven here (`verified`) — for a
-      // message sent via mycelium this is noted in the mailbox index.
-      _myceliumReceiptMark(receipt.messageId.hex);
-      // An acknowledged message has no business in the parking compartment
-      // any more (§9.2): the receiver demonstrably has it.
-      if (localOutbox.remove(receipt.messageId.hex)) saveLocalOutbox();
-    } catch (_) {
-      // A malformed body carries no information (E-83). The handler below
-      // catches the same case and logs it there.
-    }
+  void _noteReceipt(String messageIdHex) {
+    // S387: the receipt is already proven here — for a message sent via
+    // mycelium this is noted in the mailbox index.
+    _myceliumReceiptMark(messageIdHex);
+    // An acknowledged message has no business in the parking compartment
+    // any more (§9.2): the receiver demonstrably has it.
+    if (localOutbox.remove(messageIdHex)) saveLocalOutbox();
   }
 
   /// A mycelium receipt (0x11) for which no shipment is open — the normal
@@ -76,16 +115,37 @@ extension MessageStateOps on CleonaService {
   /// What it does: the history entry becomes `delivered` (the same entry the
   /// mailbox's `stateCheck` would have closed with the open shipment), so
   /// the next edge does not send an acknowledged message again; and the
-  /// proof is noted for [_myceliumDeliveryProven]. The DISPLAY flips with
-  /// the application's DELIVERY_RECEIPT as before
-  /// ([_handleDeliveryReceipt]) — only it carries the recipient's
-  /// disclosure bit (§16.2.3); flipping on the 0x11 alone would show what a
+  /// proof is noted for [_myceliumDeliveryProven]. The DISPLAY follows the
+  /// display mark [withheld] (§21.5.5) — before the entry is closed, so that
+  /// an end of the process in between loses nothing. Without a mark (`null`,
+  /// §9.2 "Within 4.2") it flips with the application's DELIVERY_RECEIPT
+  /// ([_handleDeliveryReceipt]); flipping on such a 0x11 would show what a
   /// withholding recipient chose to conceal. `true` if the entry was closed.
-  bool _myceliumReceiptLate(Uint8List identifier, mycelium.Address from) {
+  ///
+  /// A marked receipt for a sending this device does not hold goes to the
+  /// other own devices (§14.7 Type 18), unless it came from one ([handedOn]).
+  bool _myceliumReceiptLate(
+      Uint8List identifier, mycelium.Address from, bool? withheld,
+      {bool handedOn = false}) {
     final p = myceliumMailbox;
     if (p == null) return false;
     final peer = mycelium.identifierFrom(from);
     final short = bytesToHex(identifier.sublist(0, 3));
+    // §13.2.1: a receipt is an envelope too. The first one that proves the
+    // UserID of a restored contact or co-member anchors it — the answer to
+    // the own `0x23` above all (§8.1): it is sealed on stage 3 (§4.6), so it
+    // opens where the contact's messages, sealed to lost prekeys, do not.
+    // One handed on by another own device was not opened here.
+    if (!handedOn) {
+      final c = _contacts[peer];
+      final anchored = c != null
+          ? _recoveryAnchor(c, from, by: 'acknowledgement')
+          : _recoveryCoMemberAnchor(peer, from, by: 'acknowledgement');
+      if (anchored) {
+        onStateChanged?.call();
+        return false; // it closes no own message
+      }
+    }
     if (p.contactOrNull(peer) == null && p.groupPairOrNull(peer) == null) {
       _log.info('mycelium: receipt $short from ${peer.substring(0, 8)} — '
           'neither a contact nor a group pair. Discarded (§9.2).');
@@ -96,6 +156,11 @@ extension MessageStateOps on CleonaService {
         .where((e) => e.outgoing && constantTimeEquals(e.identifier, identifier))
         .firstOrNull;
     if (entry == null) {
+      if (!handedOn &&
+          withheld != null &&
+          _receiptHandOn(identifier, from, withheld)) {
+        return false;
+      }
       _log.info('mycelium: receipt $short from ${peer.substring(0, 8)} — no '
           'own message to this party under this identifier. Discarded (§9.2).');
       return false;
@@ -111,16 +176,21 @@ extension MessageStateOps on CleonaService {
       // A PLACED message whose copy for sending again was dropped (§9.3:
       // "dropped at the next edge once the placing is more than 7 days
       // old"; `mycelium/lib/history.dart`). The entry stands in the history
-      // WITH [from], so it went to that party; the frame that named the
-      // app's message is gone with the copy. The entry is closed — an
-      // acknowledged message is not open —, and the display follows the
-      // application's DELIVERY_RECEIPT, which names the message itself.
+      // WITH [from], so it went to that party; the frame is gone with the
+      // copy, the app's identifier stayed (`HistoryEntry.name`; not in a row
+      // whose copy was dropped before 4.2.11). The entry is closed — an
+      // acknowledged message is not open.
+      final name = entry.name;
+      if (name != null) _displayMarkTake(bytesToHex(name), from, withheld);
       try {
         history.stateChange(identifier, mycelium.DeliveryState.delivered);
       } catch (e) {
         _log.warn('mycelium: receipt $short — history not closed: $e');
         return false;
       }
+      // §25.4 "Delivery latency": no sample here. It is taken once, when
+      // the display message becomes `delivered` (`UiMessage.status`,
+      // `persistMessage`).
       _log.event('mycelium: receipt $short from ${peer.substring(0, 8)} for '
           'a placed message whose copy was dropped — delivered in the '
           'history (§9.2, §9.3)');
@@ -138,13 +208,17 @@ extension MessageStateOps on CleonaService {
           'message names another recipient. Discarded (§9.2).');
       return false;
     }
+    final idHex = bytesToHex(Uint8List.fromList(frame.messageId));
+    _displayMarkTake(idHex, from, withheld);
     try {
       history.stateChange(identifier, mycelium.DeliveryState.delivered);
     } catch (e) {
       _log.warn('mycelium: receipt $short — history not closed: $e');
       return false;
     }
-    final idHex = bytesToHex(Uint8List.fromList(frame.messageId));
+    // §25.4 "Delivery latency": no sample here — the one sample per message
+    // is taken when the display flips (`UiMessage.status`, `persistMessage`).
+    // A sample here as well would count a late receipt twice.
     _myceliumAcknowledged.add(idHex);
     while (_myceliumAcknowledged.length > _kMyceliumOutboundsMax) {
       _myceliumAcknowledged.remove(_myceliumAcknowledged.first);
@@ -220,7 +294,12 @@ extension MessageStateOps on CleonaService {
     var legsChanged = false;
     for (final id in legIdsHex) {
       final member = memberOf[id];
-      final receipted = member != null && msg.deliveredBy.contains(member);
+      // §9.2, §21.5.5: a 1:1 message is a single leg under the same rule —
+      // an acknowledgement that says nothing about the display (S477) or
+      // withholds it never shows `delivered`.
+      final receipted = member != null
+          ? msg.deliveredBy.contains(member)
+          : !fanout && _displayShown.contains('${msg.conversationId}/$id');
       MessageStatus? register;
       // S398-W5: a leg waiting behind a file (§9.4) is not sent yet —
       // `resting` (§9.1), and the weakest leg counts (§16.2.3).
@@ -229,12 +308,10 @@ extension MessageStateOps on CleonaService {
             ? MessageStatus.resting
             : _statusFor(id);
       }
-      final leg = fanout
-          ? legDisplayState(
-              receipted: receipted,
-              withheld: member != null && msg.withheldBy.contains(member),
-              register: register)
-          : register;
+      final leg = legDisplayState(
+          receipted: receipted,
+          withheld: member != null && msg.withheldBy.contains(member),
+          register: register);
       legs.add(leg);
       // Which member's leg failed — what "retry" sends again (S410 "B").
       // Known legs only: a leg this run does not know keeps its entry.
@@ -610,13 +687,7 @@ extension MessageStateOps on CleonaService {
       // A5: DELIVERY_RECEIPT proves end-to-end contact liveness
       final senderUserHex = event.senderUserId.hex;
       final senderContact = _contacts[senderUserHex];
-      if (senderContact != null) {
-        senderContact.lastAckedAt = DateTime.now();
-        if (senderContact.autoRepairAttempted) {
-          senderContact.autoRepairAttempted = false;
-        }
-        _saveContacts();
-      }
+      if (senderContact != null) _contactSeen(senderContact);
 
       // §5.5b: cancel pending FIRST_CR_STORE timer for First-CRs
       _firstCrAckGates.remove(msgIdHex)?.cancel();
@@ -636,9 +707,16 @@ extension MessageStateOps on CleonaService {
       // (`SenderTrust.verified`) flips the display. `_noteReceipt` notes
       // the proof in the mailbox index, `_deliveryProven` reads it — the
       // rule stands in ONE place and not once per receive path.
-      _noteReceipt(event.payload,
-          verified: event.senderTrust == SenderTrust.verified);
+      if (event.senderTrust == SenderTrust.verified) _noteReceipt(msgIdHex);
       final deliveryProven = _deliveryProven(msgIdHex);
+      // For [_applyOutgoingLegStatus]: a later look at the register alone
+      // cannot tell a disclosing acknowledgement from a silent one.
+      if (deliveryProven && !withheld) {
+        _displayShown.add('$conversationId/$msgIdHex');
+        while (_displayShown.length > _kMyceliumOutboundsMax) {
+          _displayShown.remove(_displayShown.first);
+        }
+      }
 
       // ── AND: WAS THIS A LEG OF A LOCK-OUT ANNOUNCEMENT? (E-7) ────
       //
@@ -676,6 +754,15 @@ extension MessageStateOps on CleonaService {
       // what "group receipts are deferred to C4-Groups" left open: without it
       // a group message could never leave `sent`.
       _applyFanoutReceipt(senderUserHex, msgIdHex, withheld: withheld);
+
+      // §14.7 Type 18: the own line keeps no order — the copy of the receipt
+      // may come before the copy of the message ([_handleTwinMessageSent]).
+      if (identical(_roleOwnCopyEvent, event) && !withheld && deliveryProven) {
+        _receiptCopiesAhead.add('$conversationId/$msgIdHex');
+        while (_receiptCopiesAhead.length > CleonaService._kReceiptCopiesAheadMax) {
+          _receiptCopiesAhead.remove(_receiptCopiesAhead.first);
+        }
+      }
     } catch (e) {
       _logHandlerErrorEvent('handleDeliveryReceiptV3', e, event);
     }

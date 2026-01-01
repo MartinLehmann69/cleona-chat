@@ -2,9 +2,10 @@
 /// owner S440 E-3 "5b, wenn Fable das auch so sieht", E-4 "4d" — variant d of
 /// `mycelium/berichte/S440-GUTACHTEN-F13-FABLE.md`).
 ///
-/// The rule, decided ONLY when the question to the own router for a family
-/// has ended at the edges start or network change (§7.3, §11.8;
-/// `HostRouter.onAnswered`) — no clock, no packet (working rule 5):
+/// The rule, decided when a result of the edges start or network change
+/// (§7.3, §8.1, §11.8) stands: the end of the router's answer
+/// (`HostRouter.onAnswered`) or the end of an open check
+/// (`OpenCheck.onEdgeCheckEnded`) — no clock, no packet (working rule 5):
 ///
 ///  1. the device is reachable from outside by no evidence at all
 ///     (`reachableEvidenced`, `mycelium/lib/host_media.dart`: a family open
@@ -29,7 +30,7 @@ import 'dart:io' show InternetAddressType;
 
 import 'package:mycelium/open_check.dart' show FamilyOpen;
 
-/// What the decision reads, gathered at the moment of the router's answer.
+/// What the decision reads, gathered at the moment of the decision.
 class NatOfferFacts {
   /// `reachableEvidenced` of the host (rule 1).
   final bool reachableEvidenced;

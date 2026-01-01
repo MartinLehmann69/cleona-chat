@@ -411,7 +411,8 @@ class CarriedFirstGeneration {
 ///     newest generation: a language or the opt-in the first generation did
 ///     not carry makes the pseudonym a candidate for it, or entitles it to
 ///     it, only once that newest generation has the minimum age"
-///     ([languageSinceMinute], [jurySinceMinute], [candidateMinutes]).
+///     ([languageSinceMinute], [jurySinceMinute], [candidateMinutes]; for
+///     the over-18 flag of a CSAM reporter [over18SinceAt]).
 ///
 /// All minutes are attested minutes (`attestedMinute`, §16.0); the caller
 /// turns them into a state with [RegistrationStatus.attested].
@@ -516,6 +517,22 @@ class RegistrationLineage {
     if (!current.juryOptIn) return null;
     final f = first;
     return f == null ? null : _since(f.juryOptIn);
+  }
+
+  /// The minute from which the over-18 declaration counts for an object of
+  /// age [minute] (§16.5): taken away "from that generation on", added "only
+  /// from the age of the newest generation". `null`: it does not count, or
+  /// the minute that decides is not known here yet. Generations between the
+  /// first and the current one are not known to a holder.
+  int? over18SinceAt(int minute, RegistrationAges ages) {
+    final f = first;
+    if (f == null) return null;
+    if (current.over18) return _since(f.over18);
+    if (!f.over18) return null;
+    final off = currentMinute;
+    if (off == null) return null;
+    DateTime unit(int m) => attestedStart(m, inMinutes: ages.ageInMinutes);
+    return unit(minute).isBefore(unit(off)) ? ageStartMinute : null;
   }
 
   /// The two minutes a jury candidate of [language] is judged by (the
@@ -740,11 +757,11 @@ class SelectionPeriods {
       startMinute(period) * Duration.millisecondsPerMinute,
       isUtc: true);
 
-  /// §16.5 "Feed-in" (2): "A device feeds in at most one registration or
-  /// renewal of its own per selection period; a further one waits for the
+  /// §16.5 "Feed-in" (2): "A device deposits at most one registration or
+  /// renewal of its own per selection period …; a further one waits for the
   /// first edge of §16.0 in a later period." Asked at an edge with the
   /// period of the device's last own registration ([lastFedPeriod], `null`
-  /// if it never fed one) and the edge's minute — for every identity of the
+  /// if it never sent one) and the edge's minute — for every identity of the
   /// device alike, so that two identities of one device never register in
   /// the same period (Q-9 problem (2): same witness, same minute, publicly
   /// linkable).

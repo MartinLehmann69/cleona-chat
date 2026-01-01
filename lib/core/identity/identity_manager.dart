@@ -14,6 +14,7 @@ import 'package:cleona/core/platform/app_paths.dart';
 import 'package:cleona/core/log/log_redaction.dart';
 import 'package:cleona/core/log/redacted_console.dart';
 import 'package:cleona/core/platform/first_start_wipe.dart';
+import 'package:cleona/core/platform/windows_file_holders.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/link/data_port.dart';
 
@@ -27,6 +28,16 @@ class IdentitiesFileCorruptException implements Exception {
   final String message;
   @override
   String toString() => 'IdentitiesFileCorruptException: $message';
+}
+
+/// The identity is gone from the list, but its profile directory could not be
+/// deleted (§14.7 row 17). A type of its own: for a host the change of state
+/// — this identity no longer exists, perhaps none does — has happened and
+/// must be carried out; only the directory is still pending. It is noted and
+/// removed at the next start ([IdentityManager.removeDirectoriesLeft]).
+class IdentityDirectoryLeft extends FileSystemException {
+  IdentityDirectoryLeft(FileSystemException cause)
+      : super(cause.message, cause.path, cause.osError);
 }
 
 /// Represents a single identity profile.
@@ -70,7 +81,7 @@ class Identity {
   /// freshly created second identity as for a recovered one — the log
   /// line said so itself ("kein Kontakt bekannt, Seed liegt vor").
   /// Consequence, measured in the lab on 12.09.2026: EVERY second identity
-  /// (AllyCat, Charly, WindowsTwo) fired a §13.3 search on EVERY attach —
+  /// (three of three) fired a §13.3 search on EVERY attach —
   /// up to 120 runs of three requests, about 16 minutes of pressure on the
   /// control queue, for something that never existed. And because
   /// `beginHarvest` resets the counter on every attach, this repeated on
@@ -162,6 +173,17 @@ class IdentityRunOpen implements Exception {
   @override
   String toString() => 'IdentityRunOpen: the search for the identities of '
       'these words is still running (§13.7)';
+}
+
+/// Thrown by the window when the daemon it is connected to did not create
+/// the identity it asked for (no answer within the wait, or a refusal). The
+/// window does not create it itself then: the daemon is the one writer of
+/// the identities (§22.5).
+class IdentityCreateFailed implements Exception {
+  const IdentityCreateFailed();
+  @override
+  String toString() => 'IdentityCreateFailed: the daemon did not create the '
+      'identity';
 }
 
 /// Thrown when an identity is to be created at an index that belonged to a
@@ -974,18 +996,100 @@ class IdentityManager {
         .removeEntry(DeviceStore.areaDevice, DeviceStore.keyIdentityRun);
   }
 
+  static final RegExp _identityIdRe = RegExp(r'^identity-(\d+)$');
+
   /// Monotonically increasing identity number — survives deletions.
-  /// Parses 'identity-N' ids to find max N, then returns N+1.
-  static int _nextIdentityNum(List<Identity> identities) {
+  /// Parses 'identity-N' ids to find max N, then returns the next number
+  /// whose directory is not still waiting for its removal.
+  ///
+  /// First removes what earlier deletions left behind, so that a number is
+  /// given again only with its old directory gone. A name that stays noted
+  /// ([DeviceStore.keyDirectoriesLeft]) is never given: the directory of a
+  /// new identity must not be one that [removeDirectoriesLeft] may delete,
+  /// and it must not inherit files of the deleted identity.
+  int _nextIdentityNum(List<Identity> identities) {
+    removeDirectoriesLeft();
     var maxNum = 0;
     for (final id in identities) {
-      final match = RegExp(r'^identity-(\d+)$').firstMatch(id.id);
+      final match = _identityIdRe.firstMatch(id.id);
       if (match != null) {
         final n = int.parse(match.group(1)!);
         if (n > maxNum) maxNum = n;
       }
     }
-    return maxNum + 1;
+    final left = _directoriesLeft();
+    var next = maxNum + 1;
+    while (left.contains('identity-$next')) {
+      next++;
+    }
+    return next;
+  }
+
+  // ── Directories a deletion had to leave behind (§14.7 row 17) ────────
+
+  String _directoryOf(String id) => '$baseDir/identities/$id';
+
+  Set<String> _directoriesLeft() {
+    final v = _deviceStoreIfPresent()
+        ?.entry(DeviceStore.areaDevice, DeviceStore.keyDirectoriesLeft)?['v'];
+    return {if (v is List) for (final e in v) if (e is String) e};
+  }
+
+  void _directoriesLeftSet(Set<String> ids) {
+    final store = _deviceStoreForWrite('the directories left');
+    if (ids.isEmpty) {
+      store.removeEntry(DeviceStore.areaDevice, DeviceStore.keyDirectoriesLeft);
+    } else {
+      store.putEntry(DeviceStore.areaDevice, DeviceStore.keyDirectoriesLeft,
+          {'v': ids.toList()..sort()});
+    }
+  }
+
+  /// Removes the directories of deleted identities that are still there:
+  /// held by another program when they should have gone (Windows), or the
+  /// process ended between the entry and the directory. Called at every
+  /// start and before an identity number is given; what still cannot be
+  /// deleted stays noted for the next time.
+  ///
+  /// ONLY noted names, never "every directory that is not in the list": a
+  /// list that reads empty for another reason would take every profile with
+  /// it. A noted name that IS in the list (a version that does not know the
+  /// note gave the number again) loses its note and keeps its directory.
+  ///
+  /// One transaction, the deletion included: of two programs on one profile
+  /// (daemon and GUI) the second finds the note of the first resolved and
+  /// cannot delete a directory created anew under that name meanwhile.
+  ///
+  /// Never throws — neither a start nor a new identity may fail on this.
+  void removeDirectoriesLeft() {
+    final log = CLogger.get('identity', profileDir: baseDir);
+    try {
+      if (_directoriesLeft().isEmpty) return;
+      _deviceStoreForWrite('the directories left').transaction(() {
+        final noted = _directoriesLeft();
+        final inUse = {for (final i in loadIdentities()) i.id};
+        final still = <String>{};
+        for (final id in noted) {
+          if (inUse.contains(id) || !_identityIdRe.hasMatch(id)) {
+            log.warn('Directory left over: $id is in use or not a directory '
+                'of an identity — note dropped, nothing deleted');
+            continue;
+          }
+          final dir = Directory(_directoryOf(id));
+          if (!dir.existsSync()) continue;
+          try {
+            dir.deleteSync(recursive: true);
+            log.info('Directory left over by a deleted identity removed: $id');
+          } on FileSystemException {
+            _deleteFailedMeasure(dir);
+            still.add(id);
+          }
+        }
+        _directoriesLeftSet(still);
+      });
+    } on Object catch (e, s) {
+      log.error('Directories left over could not be looked after: $e\n$s');
+    }
   }
 
   static String _bytesToHex(Uint8List bytes) {
@@ -1538,15 +1642,29 @@ class IdentityManager {
     }
   }
 
-  /// Delete an identity and its profile directory.
+  /// Delete an identity and its profile directory. Throws
+  /// [IdentityDirectoryLeft] if the identity is gone from the list but its
+  /// directory is still there. Hosts go through `deleteIdentityOfHost`
+  /// (`identity_remote_deletion.dart`), which carries on in that case.
   void deleteIdentity(String id) {
     Identity? identity;
+    var noted = false;
     _changeIdentities((identities) {
       identity = identities.cast<Identity?>().firstWhere(
             (i) => i!.id == id,
             orElse: () => null,
           );
       identities.removeWhere((i) => i.id == id);
+      // The directory is noted in the SAME transaction: from here on only
+      // the note knows it, also if this process ends before it is gone.
+      final dir = identity?.profileDir;
+      if (dir != null &&
+          _identityIdRe.hasMatch(id) &&
+          dir.replaceAll(r'\', '/') ==
+              _directoryOf(id).replaceAll(r'\', '/')) {
+        _directoriesLeftSet({..._directoriesLeft(), id});
+        noted = true;
+      }
     });
 
     // Remove profile directory
@@ -1579,11 +1697,30 @@ class IdentityManager {
       if (dir.existsSync()) {
         try {
           dir.deleteSync(recursive: true);
-        } on FileSystemException {
+        } on FileSystemException catch (e, s) {
           _deleteFailedMeasure(dir);
-          rethrow;
+          if (!noted) {
+            CLogger.get('identity', profileDir: baseDir).error(
+                'Identity directory left over and not noted — it does not '
+                'lie at identities/$id of this profile');
+          }
+          Error.throwWithStackTrace(IdentityDirectoryLeft(e), s);
         }
       }
+      if (noted) _directoryGone(id);
+    }
+  }
+
+  /// The directory of the deleted identity [id] is gone: its note goes. A
+  /// failure here costs nothing — the next start finds no directory and
+  /// drops the note ([removeDirectoriesLeft]).
+  void _directoryGone(String id) {
+    try {
+      _deviceStoreForWrite('the directories left').transaction(
+          () => _directoriesLeftSet(_directoriesLeft()..remove(id)));
+    } on Object catch (e) {
+      CLogger.get('identity', profileDir: baseDir)
+          .warn('Note of the removed directory $id not dropped: $e');
     }
   }
 
@@ -1592,13 +1729,19 @@ class IdentityManager {
   /// names only the directory). Each file still there is tried on its own
   /// and listed with its error — relative to [dir], never its content —
   /// so the log says which file was held. It deletes only what the
-  /// recursive call was to delete anyway, and the caller rethrows.
+  /// recursive call was to delete anyway, and the caller goes on.
+  ///
+  /// S469 00W12-D: on Windows the processes holding those files are asked
+  /// for as well, in the background — neither the deletion nor the caller
+  /// waits for the answer, a second log line brings it.
   void _deleteFailedMeasure(Directory dir) {
     // S430-NT00W12-2 measurement: read FIRST, before the per-file loop — an
     // append that ends meanwhile would otherwise be missing from the line.
     final own = CLogger.appendingUnder(dir.path);
     final log = CLogger.get('identity', profileDir: baseDir);
     final held = <String>[];
+    final heldPaths = <String>[];
+    final since = Stopwatch()..start();
     try {
       for (final e in dir.listSync(recursive: true).whereType<File>()) {
         final rel = e.path.substring(dir.path.length);
@@ -1606,6 +1749,7 @@ class IdentityManager {
           e.deleteSync();
         } on FileSystemException catch (x) {
           held.add('$rel (errno ${x.osError?.errorCode})');
+          heldPaths.add(e.absolute.path);
         }
       }
     } on FileSystemException catch (x) {
@@ -1615,6 +1759,17 @@ class IdentityManager {
         '${held.isEmpty ? "none (only directories)" : held.join(', ')}; '
         'this process appending under it: '
         '${own.isEmpty ? "none" : own.join(', ')}');
+    if (heldPaths.isEmpty || !Platform.isWindows) return;
+    final base = dir.absolute.path;
+    unawaited(windowsFileHolders(heldPaths).then((holders) {
+      if (holders == null) return;
+      log.warn('Identity directory not deleted — held by (Restart Manager, '
+          'answer ${since.elapsedMilliseconds} ms after the failure, this '
+          'process is #$pid): '
+          '${holders.map((h) => h.replaceFirst(base, '')).join(', ')}');
+    }).catchError((Object e) {
+      log.warn('Identity directory not deleted — holders not readable: $e');
+    }));
   }
 
   /// Rename an identity.

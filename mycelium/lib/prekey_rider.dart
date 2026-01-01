@@ -41,6 +41,7 @@ import 'package:mycelium/envelope_prekey.dart' show EnvelopeSelectorTiming, enve
 import 'package:mycelium/prekey_batch.dart';
 import 'package:mycelium/prekey_envelope.dart';
 import 'package:mycelium/prekey_pool.dart';
+import 'package:mycelium/prekey_shared_opened.dart' show prekeyDisplayKeep;
 import 'package:mycelium/prekey_stock.dart' show PrekeyTakeIn;
 
 /// A batch rides on the first two envelopes to the peer (§4.6).
@@ -61,8 +62,17 @@ abstract interface class MessagePrekeys {
   void batchCame(Address from, Uint8List batch, bool covered);
 
   /// The message under [identifier] in [envelope] is handed to the
-  /// application and stored (§4.6 item 3) — before its acknowledgement.
-  void stored(Uint8List envelope, Uint8List identifier);
+  /// application and stored (§4.6 item 3) — before its acknowledgement, whose
+  /// display mark is [withheld] (§21.5.5): kept for a second copy.
+  void stored(Uint8List envelope, Uint8List identifier, [bool? withheld]);
+
+  /// The display mark of the acknowledgement that went for the opened
+  /// [envelope] — for its second copy; `null`: none, or not known.
+  bool? displaySaid(Uint8List envelope);
+
+  /// The acknowledgement of [identifier] to [to] goes only now, with the
+  /// display mark [withheld] (`receiptSendHeld`): kept as by [stored].
+  void displayKeep(Address to, Uint8List identifier, bool withheld);
 
   /// The message in [envelope] was not handed over: its key stays.
   void dropped(Uint8List envelope);
@@ -203,16 +213,26 @@ class PrekeyRider implements MessagePrekeys {
     shown(pair);
     final r = pool.held.take(pair, b);
     // §9.3, U-28: what is open to it was sealed against a lower round.
-    if (r == PrekeyTakeIn.newRound) roundChanged?.call(from);
+    if (r.roundChanged) roundChanged?.call(from);
     if (r != PrekeyTakeIn.taken && r != PrekeyTakeIn.newRound) {
       report?.call('prekeys: batch of $short… not taken (${r.name})');
     }
   }
 
   @override
-  void stored(Uint8List envelope, Uint8List identifier) {
-    if (_selector(envelope)) port.stored(envelopeHash(envelope), identifier);
+  void stored(Uint8List envelope, Uint8List identifier, [bool? withheld]) {
+    if (_selector(envelope)) {
+      port.stored(envelopeHash(envelope), identifier, withheld: withheld);
+    }
   }
+
+  @override
+  bool? displaySaid(Uint8List envelope) =>
+      pool.copyOf(envelopeHash(envelope))?.mark.withheld;
+
+  @override
+  void displayKeep(Address to, Uint8List identifier, bool withheld) =>
+      prekeyDisplayKeep(pool, idOf(to), identifier, withheld);
 
   @override
   void dropped(Uint8List envelope) {

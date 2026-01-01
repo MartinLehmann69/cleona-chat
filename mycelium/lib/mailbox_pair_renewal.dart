@@ -249,6 +249,7 @@ extension MailboxPairRenewal on Mailbox {
       }
       return;
     }
+    placingsGo(only: from); // §9.3: before the part is stored
     final before = _currentKeys(id);
     r
       ..peerNumber = part.number

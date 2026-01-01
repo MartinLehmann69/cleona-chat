@@ -95,6 +95,15 @@ Uint8List _code(Uint8List id, Uint8List value, Uint8List content) =>
             .toBytes())
         .sublist(0, ProofOfWork.codeLength));
 
+/// Proofs of work for a deposit computing right now in this process (S462
+/// L10-8 measurement M-1, log only — nothing reads it to decide anything).
+int _running = 0;
+
+/// See [_running]; the daemon heartbeat names it in its DRIFT line.
+int get depositProofOfWorkRunning => _running;
+
+int _micros() => DateTime.now().microsecondsSinceEpoch;
+
 /// Computes the proof for a 0x30 and returns the 16 B wire form.
 ///
 /// In an isolate of its own: the node carries on the same event loop
@@ -102,19 +111,49 @@ Uint8List _code(Uint8List id, Uint8List value, Uint8List content) =>
 /// milliseconds would otherwise stop everything. If the isolate fails, the computation happens
 /// here — the same trade-off as `ProofOfWork.computeAsync`
 /// (`lib/core/crypto/proof_of_work.dart`, „FFI loading on Android").
+///
+/// [report] (S462 L10-8 measurement M-1, log only): one line at the start
+/// and one at the end. The end line splits the time into: `wait` (call until
+/// the isolate runs), `compute` (inside the isolate, with the number of
+/// hashes tried — hashes per ms show the share of a core the isolate got),
+/// `back` (isolate done until this event loop takes the result — the delay
+/// of the main loop at that moment).
 Future<Uint8List> depositProofOfWork(
-    Uint8List id, Uint8List value, Uint8List content) async {
+    Uint8List id, Uint8List value, Uint8List content,
+    {void Function(String)? report}) async {
   final code = _code(id, value, content);
+  final short =
+      id.take(4).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  final calledAt = _micros();
+  _running++;
+  report?.call('proof of work start $short: $_running running');
   (Uint8List, int) r;
+  var startedAt = calledAt, endedAt = calledAt;
+  var where = 'isolate';
   try {
-    r = await Isolate.run(() {
-      SodiumFFI();
-      return ProofOfWork.generate(code, kDifficultyDeposit);
-    });
-  } on Object catch (e) {
-    if (e is ProofOfWorkAborted) rethrow;
-    r = ProofOfWork.generate(code, kDifficultyDeposit);
+    try {
+      final m = await Isolate.run(() {
+        final s = _micros();
+        SodiumFFI();
+        final g = ProofOfWork.generate(code, kDifficultyDeposit);
+        return (g, s, _micros());
+      });
+      (r, startedAt, endedAt) = m;
+    } on Object catch (e) {
+      if (e is ProofOfWorkAborted) rethrow;
+      where = 'main loop';
+      startedAt = _micros();
+      r = ProofOfWork.generate(code, kDifficultyDeposit);
+      endedAt = _micros();
+    }
+  } finally {
+    _running--;
   }
+  final backAt = _micros();
+  report?.call('proof of work end $short ($where): $_running running, '
+      'wait ${(startedAt - calledAt) ~/ 1000} ms, compute '
+      '${(endedAt - startedAt) ~/ 1000} ms (${r.$2 + 1} hashes), back '
+      '${(backAt - endedAt) ~/ 1000} ms');
   final header = Uint8List(kProofOfWorkLength)..setRange(0, ProofOfWork.randomValueLength, r.$1);
   ByteData.sublistView(header).setUint64(ProofOfWork.randomValueLength, r.$2, Endian.little);
   return header;

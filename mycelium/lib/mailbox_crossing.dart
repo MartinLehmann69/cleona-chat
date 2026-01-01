@@ -140,6 +140,15 @@ extension MailboxCrossing on Mailbox {
   bool crossingWaits(Address who) =>
       !(_crossings[identifierFrom(who)]?.otherDone ?? true);
 
+  /// Whether the `s_AB` of the pair with [who] is fixed and [who] holds it, as
+  /// far as a doubling is concerned: none noted, or [who] has completed its
+  /// request and the own answer is known. With its mark the own answer is
+  /// still to come and may change the value; without one it cannot.
+  bool crossingSettled(Address who) {
+    final c = _crossings[identifierFrom(who)];
+    return c == null || (c.otherDone && (c.answer != null || c.mark == null));
+  }
+
   /// Whether envelopes to [to] go in the signed form (§4.4.3): during a
   /// doubling until [to] has shown that its own request is complete.
   bool crossingSigned(Address to) => crossingWaits(to);

@@ -195,7 +195,9 @@ class PublicChannelDirectory {
         DirectoryEntry.kMaxDescriptionBytes);
     final rating =
         channel.isAdult ? DirectoryRating.nsfw : DirectoryRating.general;
-    final language = channel.language.toLowerCase();
+    // §16.3 "the language never changes": the last own entry decides — every
+    // holder, this device included, refuses a renewal in another language.
+    final language = previous?.language ?? channel.language.toLowerCase();
     final admins = adminsOf(channel, ownerPseudonym: p.publicKey);
     if (previous != null &&
         row['m'] == mark &&
@@ -309,29 +311,38 @@ class PublicChannelDirectory {
   /// The directory view over the entries the device holds (§16.3).
   DirectoryService _view(ModerationDesk d,
       {bool Function(String channelIdHex)? tombstoned,
-      int? Function(String channelIdHex)? badgeOf}) {
+      int? Function(String channelIdHex)? badgeOf,
+      bool Function(String channelIdHex)? hidden,
+      bool Function(String channelIdHex)? nsfw}) {
     final v = DirectoryService(
         ageStart: DirectoryService.ageStartFrom(d.store),
         tombstoned: tombstoned,
-        badgeOf: badgeOf);
+        badgeOf: badgeOf,
+        hidden: hidden,
+        nsfw: nsfw);
     v.takeFromStore(d.store);
     return v;
   }
 
   /// Search over the directory entries this device holds (§16.3): [query]
-  /// in name or description, [language], NSFW only with [adultDeclared];
-  /// tombstoned channels gone, badge stage from the verdicts; sorted by
-  /// badge stage, then "last updated", newest first.
+  /// in name or description, [language], NSFW — by the entry or by a verdict
+  /// ([nsfw]) — only with [adultDeclared];
+  /// tombstoned channels and those [hidden] by the CSAM procedure (§16.6)
+  /// gone, badge stage from the verdicts; sorted by badge stage, then "last
+  /// updated", newest first.
   List<ChannelIndexEntry> search({
     String? query,
     String? language,
     required bool adultDeclared,
     bool Function(String channelIdHex)? tombstoned,
     int? Function(String channelIdHex)? badgeOf,
+    bool Function(String channelIdHex)? hidden,
+    bool Function(String channelIdHex)? nsfw,
   }) {
     final d = desk();
     if (d == null) return const [];
-    final v = _view(d, tombstoned: tombstoned, badgeOf: badgeOf);
+    final v = _view(d,
+        tombstoned: tombstoned, badgeOf: badgeOf, hidden: hidden, nsfw: nsfw);
     final age = DirectoryService.ageStartFrom(d.store);
     return [
       for (final e in v.search(

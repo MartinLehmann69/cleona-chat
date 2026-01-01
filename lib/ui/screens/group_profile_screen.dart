@@ -7,13 +7,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/ui/components/app_screenshot_button.dart';
+import 'package:cleona/ui/components/pick_media.dart';
 import 'package:cleona/ui/components/picture_shrink.dart';
 import 'package:cleona/ui/components/profile_avatar.dart';
 
@@ -60,11 +60,7 @@ class _GroupProfileScreenState extends State<GroupProfileScreen> {
   Future<void> _pick() async {
     final locale = AppLocale.read(context);
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.image,
-        allowMultiple: false,
-      );
-      final path = result?.files.firstOrNull?.path;
+      final path = await pickMediaPath(PickMediaKind.image);
       if (path == null) return;
       final Uint8List bytes =
           await pictureWithin(await File(path).readAsBytes(), kGroupPictureAtMost);

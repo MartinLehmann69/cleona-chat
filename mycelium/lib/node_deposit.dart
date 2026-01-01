@@ -22,6 +22,8 @@ import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/envelope.dart' show Address;
+import 'package:mycelium/door_route.dart' show doorRoutes;
+import 'package:mycelium/neighbour.dart' as nb;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_first_contact_box.dart' show NodeFirstContactBox;
 import 'package:mycelium/pair.dart' show dayValue, utcDay;
@@ -29,6 +31,9 @@ import 'package:mycelium/post_box_deposit.dart' show Neighbour;
 import 'package:mycelium/post_box_disk.dart' show kValueLength;
 import 'package:mycelium/post_box_holders.dart';
 import 'package:mycelium/post_box_log.dart' show holdersNamed;
+import 'package:mycelium/post_box_way.dart' show BoxWay;
+
+export 'package:mycelium/post_box_way.dart' show BoxWay;
 
 /// The day pubkey (32 B) of [contact] on UTC day [day], or `null`
 /// if none is known. Supplied by the mailbox (M1: contacts get
@@ -49,12 +54,29 @@ extension NodeDeposit on Node {
   /// The own holders of a deposit: [n] NODES (§8.2: three addressed, two
   /// suffice; B1) in the order of `ownHoldersRanked` (OP-19 part A, S398),
   /// none on the node of an address in [not] — the recipient's (part B).
-  List<Neighbour> ownHolders({Iterable<Neighbour> not = const [], int n = 3}) =>
+  /// [callers]: also those known only through the own door — for a path on
+  /// which THIS node asks (the update fetch), never for a deposit (S466
+  /// T-76P3-2, review S466-FABLE-T76P3-2.md K1).
+  List<Neighbour> ownHolders(
+          {Iterable<Neighbour> not = const [], int n = 3, bool callers = false}) =>
       readiness.different([
         for (final x in ownHoldersRanked(neighbourhood.all,
             live: linkLive, answered: readiness.answeredRecently)) // S398 L2-1
-          (address: x.address, port: x.port)
+          if (callers || !onlyThroughOwnDoor(x)) (address: x.address, port: x.port)
       ], n, not: not);
+
+  /// Whether this node knows [x] only as a caller of its own door (§11.6a): a
+  /// tunnel it admitted stands to an address of [x], and no other address of
+  /// [x] answered in this run (K2). Such a node is asked by this door and by
+  /// whatever other door it knocked at — nobody this node could name; it holds
+  /// no deposit of this node, for no recipient, least of all its own post
+  /// (§8.2 "chosen so that the recipient will ask them"; S466 T-76P3-2).
+  bool onlyThroughOwnDoor(nb.Neighbour x) {
+    final d = doorRoutes[coverStream];
+    if (d == null) return false;
+    bool t(nb.NeighbourAddress a) => d.caller(a.address, a.port);
+    return x.addresses.any(t) && !x.addresses.any((a) => !t(a) && a.answering);
+  }
   List<Neighbour> get depositNeighbours => ownHolders();
 
   /// Where the fixed neighbours of a contact come from — see [NeighboursFrom].
@@ -90,8 +112,13 @@ extension NodeDeposit on Node {
     // §8.2 (proposal 6.4): first the recipient's fixed neighbours, then ours
     // — never the recipient's own device (OP-19 part B).
     final f = _neighboursFrom[this]?.call(recipient);
-    return depositNamed(content, value, f?.named ?? const [],
-        at: f?.at ?? const [], ended: ended, sending: sending);
+    final named = f?.named ?? const <CardAddress>[], at = f?.at ?? const <CardAddress>[];
+    return depositNamed(content, value, named,
+        way: BoxWay.foreign(named: named, at: at),
+        at: at,
+        meeting: meetingFor(recipient), // §8.2: the answer to its request
+        ended: ended,
+        sending: sending);
   }
 
   /// [depositFor] for step 4 of the ladder by the identifier. A line join's
@@ -120,7 +147,8 @@ extension NodeDeposit on Node {
   /// `PostBoxDeposit.deposit`.
   Future<(bool done, int acknowledged)> deposit(Uint8List content,
       Uint8List underValue,
-      {List<Neighbour>? withWhom,
+      {required BoxWay way, // §8.2: every caller says through a hop or directly
+      List<Neighbour>? withWhom,
       List<Neighbour> reserve = const [],
       bool Function()? ended,
       Uint8List? sending}) {
@@ -141,6 +169,7 @@ extension NodeDeposit on Node {
             content: content,
             underValue: underValue,
             withWhom: to,
+            way: way,
             reserve: rest,
             ended: ended,
             sending: sending)

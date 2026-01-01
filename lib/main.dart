@@ -4,6 +4,7 @@ import 'package:cleona/core/calls/plane_d_host.dart';
 import 'package:cleona/core/service/mycelium_seam.dart';
 import 'package:cleona/core/update/data_port_http.dart';
 import 'package:cleona/core/util/network_metered.dart' as network_metered;
+import 'package:cleona/core/link_io/system_proxy.dart' as system_proxy;
 import 'package:mycelium/host.dart';
 import 'package:mycelium/host_codes.dart' show HostCodes;
 import 'dart:io';
@@ -31,6 +32,7 @@ import 'package:cleona/core/service/gui_device_setting.dart';
 import 'package:cleona/core/calls/call_integration_channel.dart';
 import 'package:cleona/core/calls/session_behaviour_channel.dart';
 import 'package:cleona/core/service/calendar_wiring.dart';
+import 'package:cleona/core/calendar/sync/local_caldav_hosting.dart';
 import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/channels/crash_report_builder.dart';
 import 'package:cleona/core/channels/system_channel_api.dart'
@@ -64,7 +66,11 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:cleona/core/calls/video_engine.dart';
 import 'package:cleona/core/calls/video_pipeline.dart' show VideoPipeline;
-import 'package:cleona/core/platform/apple_video_texture.dart';
+import 'package:cleona/core/platform/platform_video_texture.dart';
+import 'package:cleona/core/calls/group_video_receiver.dart'
+    show GroupVideoReceiver;
+import 'package:cleona/core/ipc/ipc_video_host.dart';
+import 'package:cleona/core/calls/video_lab_picture.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/crypto/oqs_ffi.dart';
 import 'package:cleona/core/platform/window_show.dart';
@@ -111,6 +117,7 @@ import 'package:cleona/ui/components/escape_pops_route.dart';
 import 'package:cleona/ui/components/connection_sheet.dart';
 import 'package:cleona/ui/components/transfer_progress_state.dart';
 import 'package:cleona/ui/components/crash_report_dialog.dart';
+import 'package:cleona/ui/crash_offer_queue.dart';
 import 'package:cleona/ui/components/pending_security_dialogs.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show LicenseEntryWithLineBreaks, LicenseRegistry;
@@ -140,6 +147,7 @@ const List<(String, String)> kThirdPartyLicenseEntries = [
   ('libvorbis', 'assets/licenses/libvorbis.txt'),
   ('webrtc-audio-processing', 'assets/licenses/webrtc_audio_processing.txt'),
   ('Abseil', 'assets/licenses/abseil.txt'),
+  ('libwebrtc', 'assets/licenses/libwebrtc.txt'),
   ('libsmb2', 'assets/licenses/libsmb2.txt'),
 ];
 
@@ -455,7 +463,8 @@ void main() async {
   // the same way. It waits while no place to send the report to exists
   // (else `handleCrash` would park it in `_pendingCrashes`, which the
   // connection drains regardless of the focus) and while another crash
-  // popup is open (`_scheduleCrashDialog` would drop it).
+  // popup is open (`_crashOffers` would open it right after that one,
+  // regardless of the focus as well).
   final deferredCrashOffer = DeferredCrashOffer(
     offer: (error, stack) =>
         CleonaAppState._instance?.handleCrash(error, stack),
@@ -1110,9 +1119,9 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Group call video (S442 GV-2): the texture each participant's picture is
   /// drawn into, by participant (UserID hex). Filled from
-  /// `CleonaService.onGroupVideoTexture` (in-process service only — the
-  /// desktop daemon has no video path, §17.5); a participant without an
-  /// entry shows its avatar.
+  /// `CleonaService.onGroupVideoTexture` (in-process service) or, on the
+  /// desktop, from the group receiver this window's video host runs
+  /// (S461 V-2); a participant without an entry shows its avatar.
   final Map<String, int> _groupVideoTextures = {};
   Map<String, int> get groupVideoTextures =>
       Map.unmodifiable(_groupVideoTextures);
@@ -1389,7 +1398,27 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
 
   // System channel crash reporting (§9.5)
   final List<(Object, StackTrace)> _pendingCrashes = [];
-  bool _crashDialogShowing = false;
+  bool get _crashDialogShowing => _crashOffers.showing;
+
+  /// The way of every crash report to its opt-in popup: it waits for
+  /// `ready` (§22.7.2), for a navigator and for the popup before it, and is
+  /// never discarded for want of a holder (§16.7 "the report rests").
+  /// Offered when a popup closes and at the next notification in which the
+  /// service is `ready` (every readiness change notifies, `onStateChanged`)
+  /// — no clock.
+  late final CrashOfferQueue<SystemChannelApi> _crashOffers = CrashOfferQueue(
+    api: () => _crashReportApi,
+    isReady: () => _crashReportService?.isReady ?? false,
+    canOpen: () => navigatorKey.currentContext != null,
+    // §16.7: the popup is the preview; a known fingerprint is shown in it
+    // with "+1" / "send my report as a variant" — the user decides.
+    open: (api, report) => showCrashReportDialog(
+      context: navigatorKey.currentContext!,
+      service: _crashReportService!,
+      api: api,
+      report: report,
+    ),
+  );
 
   // In-process multi-identity state (Android, iOS, macOS-no-daemon)
 
@@ -1406,6 +1435,16 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
   /// Reminders and the external-sync cadence of the in-process services
   /// (§18.1.6, §18.2, D-125) — the same wiring the daemon uses.
   CalendarWiring? _calendar;
+
+  /// The local CalDAV server of the app process — Android only, READ-ONLY
+  /// (§18.2 "no two-way Android sync", D-125 (5), S461 E-22). The
+  /// foreground service keeps the process and the listener alive (§12.6).
+  /// Null on iOS (a suspended app does not listen) and on the desktop (the
+  /// daemon hosts it).
+  LocalCalDavHosting? _localCalDav;
+
+  /// Read by the calendar sync screen for its in-process bridge.
+  LocalCalDavHosting? get localCalDav => _localCalDav;
 
   /// Is the app in the foreground? The edge counter for the catch-up harvest.
   ///
@@ -1490,7 +1529,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       _pendingCrashes.add((error, stack));
       return;
     }
-    _scheduleCrashDialog(api, _buildCrashReport(error, stack));
+    _crashOffers.offer(api, _buildCrashReport(error, stack));
   }
 
   /// When this state was created — the uptime a crash report of the desktop
@@ -1504,6 +1543,10 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
   /// appeared). Null while neither is there.
   SystemChannelApi? get _crashReportApi =>
       _activeCleonaService?.systemChannelApi ?? _ipcClient?.systemChannelApi;
+
+  /// The service behind [_crashReportApi] — its `ReadinessGate.isReady` is
+  /// the gate of §22.7.2 for the crash popup.
+  ICleonaService? get _crashReportService => _activeCleonaService ?? _ipcClient;
 
   CrashReport _buildCrashReport(Object error, StackTrace stack) {
     final service = _activeCleonaService;
@@ -1531,7 +1574,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     final pending = List<(Object, StackTrace)>.from(_pendingCrashes);
     _pendingCrashes.clear();
     for (final (error, stack) in pending) {
-      _scheduleCrashDialog(api, _buildCrashReport(error, stack));
+      _crashOffers.offer(api, _buildCrashReport(error, stack));
     }
   }
 
@@ -1539,34 +1582,13 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
   /// orderly stop ([_logDaemonCrash]) is offered now, in the same opt-in
   /// popup with its preview (§16.7). The record goes when the popup shows
   /// it — at most once per crash; when the popup cannot show it now (no
-  /// navigator yet, another crash popup open) it waits for the next start.
+  /// navigator yet, another crash popup open) it waits in [_crashOffers],
+  /// and the record stays for the next start should the window end first.
   void _offerDaemonExitReport(SystemChannelApi api) {
     final record = DaemonExitRecord.load(_baseDir);
     if (record == null) return;
-    _scheduleCrashDialog(api, record.toReport(),
+    _crashOffers.offer(api, record.toReport(),
         onShown: () => DaemonExitRecord.drop(_baseDir));
-  }
-
-  void _scheduleCrashDialog(SystemChannelApi api, CrashReport report,
-      {void Function()? onShown}) {
-    if (_crashDialogShowing) return;
-    _crashDialogShowing = true;
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctx = navigatorKey.currentContext;
-      if (ctx == null) {
-        _crashDialogShowing = false;
-        return;
-      }
-      onShown?.call();
-      // §16.7: the popup is the preview; a known fingerprint is shown in
-      // it with "+1" / "send my report as a variant" — the user decides.
-      showCrashReportDialog(
-        context: ctx,
-        api: api,
-        report: report,
-      ).whenComplete(() => _crashDialogShowing = false);
-    });
   }
 
   @override
@@ -1577,6 +1599,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     lastNotifyAt = DateTime.now();
     super.notifyListeners();
     if (Platform.isAndroid) _updateAndroidNotification();
+    _crashOffers.offerNext();
   }
 
   /// Updates the foreground service notification with current connection status.
@@ -1710,6 +1733,9 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       // S407-OLAPPW W-2: the edge also sends the day-key notices still due
       // (§8.2, §9.3) — `HostCodes.applicationOpened`.
       unawaited(host.applicationOpened());
+      // §16.2.5 "Delivery state": the posts on the shared key that are not
+      // placed yet are deposited again at this edge (§8.2, §9.3).
+      sharedKeyResendEdge(host);
       unawaited(_updateManifestAsk(moment: 'app opened'));
     }
 
@@ -2347,7 +2373,11 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The part of [_boot] that reads the profile.
   void _bootProfile() {
-    final hasIdentities = IdentityManager().loadIdentities().isNotEmpty;
+    final mgr = IdentityManager();
+    final hasIdentities = mgr.loadIdentities().isNotEmpty;
+    // Directories earlier deletions had to leave behind (§14.7 row 17), also
+    // with no identity left. On the desktop the daemon does it at its start.
+    if (Platform.isAndroid || Platform.isIOS) mgr.removeDirectoriesLeft();
     if (hasIdentities) {
       _hasProfile = true;
       initialize();
@@ -2538,7 +2568,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       buf.writeln(exitLine);
 
       // S417 W-1: this window notices an orderly stop of the daemon the
-      // same way as a crash (measured: node2 08.11.2026 17:29:25 "SIGTERM
+      // same way as a crash (measured: a test node 08.11.2026 17:29:25 "SIGTERM
       // received" -> 17:29:28 "Daemon crash detected", "Exit status: 0").
       // Only an end that was not orderly is offered as a crash report.
       final pidLeft = File('$_baseDir/cleona.pid').existsSync();
@@ -3098,6 +3128,9 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
         _daemonConnectedBefore = true;
         _ipcClient = ipcClient;
         _service = ipcClient;
+        // S461 V-2: this window carries camera, codec and picture of a call
+        // (the daemon registers it as its video host).
+        ipcClient.videoHost = _desktopVideoHost();
 
         // V-10-a = b: the language in which the daemon labels its tray.
         // Here, because the client has only just been created —
@@ -3123,6 +3156,10 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
         ipcClient.onGroupCallStarted = (_) => notifyListeners();
         ipcClient.onGroupCallEnded = (_) => notifyListeners();
         ipcClient.onGuiAction = (data) => _handleGuiAction(data);
+        // S466 L-IDGONE: an identity removed without this window deleting
+        // it (another IPC client, or Type 17 from another own device).
+        ipcClient.onIdentityRemoved = (removedId, nowShownId) =>
+            unawaited(_identityRemovedByDaemon(removedId, nowShownId));
         // §7.1 LD-2 / §7.5: see [refreshPendingSecurityRequests] doc for why
         // these funnel through the shared handlers instead of setting
         // per-transport UI logic here.
@@ -3239,6 +3276,16 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
             _retryTimer?.cancel();
             debugPrint('[main] No identity left on disk — '
                 'no reconnect, the initial setup takes over');
+            // S457 00W12-N1 measurement (beta only, output only): does a
+            // page opened before the lock-out (e.g. a chat) still lie above
+            // the root page that now becomes the setup screen?
+            if (activeNetworkChannel == NetworkChannel.beta) {
+              _guiUpdateLog('onIpcStalled: no identity left — routes above home: '
+                  '${navigatorKey.currentState?.canPop() ?? 'no navigator'}');
+            }
+            // After the measurement: it reads the old navigator.
+            _rootPageAlone();
+            notifyListeners();
           }
         };
 
@@ -3599,6 +3646,24 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       })
       ..start();
 
+    // Local CalDAV server on Android, READ-ONLY (§18.2, D-125 (5), S461
+    // E-22): loopback only, starts only if the user switched it on; the
+    // setting lies in the device database under the host's key, as in the
+    // daemon. A previous start's server goes first (it holds the port).
+    await _localCalDavStop();
+    if (Platform.isAndroid) {
+      final caldavLog = CLogger.get('caldav-server', profileDir: AppPaths.dataDir);
+      _localCalDav = LocalCalDavHosting(
+        baseDir: _baseDir,
+        key: () => hostKey(_baseDir, masterSeed),
+        identities: () => _inProcessServices.values.map(calDavIdentityOf),
+        info: caldavLog.info,
+        warn: caldavLog.warn,
+        readOnly: true,
+      );
+      await _localCalDav!.start();
+    }
+
     // ── THE ONE HOST, ONE MAILBOX PER IDENTITY (S387) ─────────────
     //
     // Replaces `startV41Node` + `attachV41` per identity. AFTER the
@@ -3614,6 +3679,13 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     // W1 (S391): the cover rate follows the same network kind as the update gate.
     network_metered.mobilMetered = () async =>
         _meteredDetermine(await Connectivity().checkConnectivity());
+    // S457 A (E-66 rule 1): the proxy Android names for a URL, PAC
+    // included, for a knock at a quiet door (`system_proxy.dart`).
+    if (Platform.isAndroid) {
+      system_proxy.androidProxyFor = (url) => const MethodChannel(
+              'chat.cleona/update')
+          .invokeListMethod<String>('proxyFor', {'url': url});
+    }
     for (var attempt = 0;; attempt++) {
       try {
         final deviceKey = hostKey(_baseDir, masterSeed);
@@ -4054,6 +4126,15 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     _inProcessServices[nodeIdHex] = service;
     _updateAndroidBadge();
     _calendar?.identityAdded(service); // null during the start loop
+    _localCalDav?.identityAdded(calDavIdentityOf(service));
+  }
+
+  /// Stops the app process's local CalDAV server (Android) — when the last
+  /// identity left, at `dispose`, and before a new start builds it again.
+  Future<void> _localCalDavStop() async {
+    final hosting = _localCalDav;
+    _localCalDav = null;
+    await hosting?.stop();
   }
 
   /// Stops reminders and calendar sync of this process (§18.1.6, §18.2) —
@@ -4098,6 +4179,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     _updateAndroidBadge();
     if (service != null) {
       _calendar?.identityRemoved(service);
+      _localCalDav?.identityRemoved(nodeIdHex);
       await service.stop();
     }
     _inProcessContexts.remove(nodeIdHex);
@@ -4340,9 +4422,10 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     };
 
-    // V2.3: video engine factory. No longer needs dart:ui — VideoEngine uses
-    // VideoPipeline (V0.3), so the daemon can load it too. Desktop video
-    // calls are no longer silently audio-only.
+    // V2.3: video engine factory of the in-process service (Android, iOS).
+    // On the desktop the service lives in the daemon; there the engine is
+    // built by this window's video host (`_desktopVideoHost`, S461 V-2),
+    // because camera, codec and texture belong to the window process.
     service.createVideoEngine = (sharedSecret, onFrame) =>
         _createVideoEngine(sharedSecret, onFrame);
 
@@ -4356,10 +4439,8 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     // S442 V-3 (owner E-13): on iOS and macOS only the app can register the
     // Flutter texture the remote picture is drawn into; every video session
     // of this process asks for one through this registrar. Android's backend
-    // registers its own (MainActivity.kt); the daemon has no engine.
-    if (Platform.isIOS || Platform.isMacOS) {
-      VideoPipeline.textureRegistrar ??= AppleVideoTextureRegistrar();
-    }
+    // registers its own (MainActivity.kt).
+    _installVideoTextureRegistrar();
 
     // V3.2 / §10.4 stage 7: CallKit (iOS) and the self-managed
     // ConnectionService (Android). Constructed here rather than inside
@@ -4553,6 +4634,36 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// The Runner's texture registrar for the remote picture: iOS and macOS
+  /// (S442 V-3), Linux and Windows (S461 V-3/V-4). Android's backend
+  /// registers its own texture (MainActivity.kt).
+  static void _installVideoTextureRegistrar() {
+    if (Platform.isIOS ||
+        Platform.isMacOS ||
+        Platform.isLinux ||
+        Platform.isWindows) {
+      VideoPipeline.textureRegistrar ??= ChannelVideoTextureRegistrar();
+    }
+  }
+
+  /// The desktop window's video host (S461 V-2, N-1): the daemon carries the
+  /// call, this window carries camera, codec and picture. The engine is the
+  /// same as in-process ([_createVideoEngine], which wires the remote
+  /// texture); the group receiver reports its textures to the group tiles.
+  IpcVideoHost _desktopVideoHost() {
+    _installVideoTextureRegistrar();
+    // S461 V-7: the lab picture switch lies in the device directory this
+    // window shares with its daemon (`video_lab_picture.dart`).
+    if (Platform.isLinux) VideoLabPicture.deviceDir = _baseDir;
+    return IpcVideoHost(
+      createEngine: _createVideoEngine,
+      createGroupReceiver: () =>
+          GroupVideoReceiver(profileDir: _baseDir)
+            ..onPeerTexture = groupVideoTextureChanged,
+      profileDir: _baseDir,
+    );
+  }
+
   /// V2.3: constructs the [VideoEngine] behind [CleonaService.createVideoEngine].
   /// No dart:ui, no Isolate, no pixel conversions — the native backend
   /// (VideoPipeline V0.3) handles capture, H.264 encode/decode, and renders
@@ -4639,6 +4750,48 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
+  /// Desktop (S466 L-IDGONE): the daemon removed [removedId] — deleted by
+  /// another IPC client or on another own device (Type 17, §14.7). If the
+  /// window showed it, it shows the identity the daemon moved its
+  /// connection to ([nowShownId]); otherwise only the identity list
+  /// changed.
+  ///
+  /// The window's own deletion ([deleteIdentity]) hears the event too,
+  /// before its answer: the switch below goes to the same identity the
+  /// daemon already shows (`switch_active` to it is answered as any other),
+  /// so the two paths do not pull against each other.
+  Future<void> _identityRemovedByDaemon(
+      String removedId, String? nowShownId) async {
+    final mgr = IdentityManager();
+    final shown = mgr.getActiveIdentity();
+    final showedRemoved = nowShownId != null ||
+        shown == null ||
+        shown.nodeIdHex == removedId;
+    if (!showedRemoved) {
+      notifyListeners();
+      return;
+    }
+    final targetId = nowShownId ?? _ipcClient?.activeIdentityId;
+    final List<Identity> identities;
+    try {
+      identities = mgr.loadIdentities();
+    } catch (e) {
+      debugPrint('[identityRemoved] identities not readable ($e)');
+      notifyListeners();
+      return;
+    }
+    final alive = identities.where((i) => i.nodeIdHex != removedId);
+    final target = alive.where((i) => i.nodeIdHex == targetId).firstOrNull ??
+        alive.firstOrNull;
+    if (target == null) {
+      notifyListeners();
+      return;
+    }
+    debugPrint('[identityRemoved] $removedId removed — '
+        'the window shows ${target.nodeIdHex}');
+    await switchIdentity(target);
+  }
+
   /// Deletes an identity — works on both Linux (IPC) and Android (in-process).
   /// Stops the running service, unregisters from node, deletes from disk.
   Future<bool> deleteIdentity(Identity identity) async {
@@ -4649,7 +4802,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     if (_ipcClient != null) {
       final ok = await _ipcClient!.deleteIdentity(nodeIdHex);
       if (ok) {
-        IdentityManager().deleteIdentity(identity.id);
+        deleteIdentityOfHost(IdentityManager(), identity.id, debugPrint);
         final remaining = IdentityManager().loadIdentities();
         if (remaining.isNotEmpty) {
           IdentityManager().setActiveIdentity(remaining.first);
@@ -4668,12 +4821,13 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
           await svc.broadcastIdentityDeleted().timeout(const Duration(seconds: 15));
         } catch (_) {}
       }
-      IdentityManager().deleteIdentity(identity.id);
+      await CLogger.retireProfileSettled(identity.profileDir);
+      deleteIdentityOfHost(IdentityManager(), identity.id, debugPrint);
       return deleteIdentityAndroid(nodeIdHex);
     }
 
     // Fallback (no daemon, no node): just delete from disk
-    IdentityManager().deleteIdentity(identity.id);
+    deleteIdentityOfHost(IdentityManager(), identity.id, debugPrint);
     final remaining = IdentityManager().loadIdentities();
     if (remaining.isNotEmpty) {
       await switchIdentity(remaining.first);
@@ -4854,7 +5008,9 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
                 if (_appLocale != null) ChangeNotifierProvider.value(value: _appLocale!),
               ],
               child: Scaffold(
-                appBar: AppBar(title: const Text('Network Stats')),
+                // The same title as the user's way there (rule 7: no fixed
+                // English text; S457-RCA-TUER-E2E-OPEN run 5).
+                appBar: AppBar(title: Text(_appLocale?.get('stats_title') ?? 'Network Statistics')),
                 body: SafeArea(top: false, child: NetworkStatsScreen(service: _service!)),
               ),
             ),
@@ -4939,6 +5095,9 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
         if (convId == null || _service == null) break;
         final conv = _service!.conversations[convId];
         if (conv == null) break;
+        // §16.3: a public channel offers no polls (S459 KS-3) — as its
+        // chat menu does not.
+        if (_service!.channels[convId]?.isPublic ?? false) break;
         nav.push(MaterialPageRoute(
           builder: (_) => ChangeNotifierProvider.value(
             value: this,
@@ -5278,7 +5437,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     try {
-      if (_ipcClient != null) {
+      if (_ipcClient != null && _ipcClient!.isConnected) {
         // Linux: daemon running — create + register identity via IPC
         final newNodeIdHex = await _ipcClient!.createIdentity(displayName);
         if (newNodeIdHex != null) {
@@ -5291,6 +5450,12 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
           return;
         }
+        // The daemon is the one writer of the identities (§22.5). A failed
+        // answer is a failure — never a reason to create the same identity a
+        // second time in this process, past the daemon (S467 L1-1: the
+        // window's own copy had no node id, the switch to it failed, and
+        // the daemon's identity was created anyway).
+        throw const IdentityCreateFailed();
       }
 
       // Android in-process: create identity and register with running node
@@ -5371,6 +5536,21 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     _host = null;
   }
 
+  /// The last identity left this device (locked out, §14.4 "the interface
+  /// says why"): the root page becomes the setup screen with the lock-out
+  /// notice — but a page opened before (a chat, the settings) lay above it,
+  /// and the window kept showing an empty chat (S459 00W12-N1, run
+  /// 20261209-021727, "routes above home: true"). `MaterialApp.home`
+  /// changing only rebuilds the root route; the routes above it stay. A new
+  /// navigator key builds the navigator anew with the root page alone, as
+  /// the transition from loading to home does. The ONE place for both hosts:
+  /// the desktop window (`onIpcStalled`, the daemon stopped its services)
+  /// and the in-process node (`_identityFernDeleted`, Android/iOS). The
+  /// caller notifies the listeners.
+  void _rootPageAlone() {
+    navigatorKey = GlobalKey<NavigatorState>();
+  }
+
   // ── P-12: THE REMOTE DELETION ALSO NEEDS A LISTENER IN-PROCESS ──
   //
   // The in-process path (Android/iOS) is the second host next to
@@ -5400,6 +5580,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       // for the host.
       final service = await _inProcessServiceRemove(nodeIdHex);
       final warActive = identical(_service, service);
+      if (profileDir != null) await CLogger.retireProfileSettled(profileDir);
 
       final remaining = remoteDeletionRemoveEntry(
         nodeIdHex: nodeIdHex,
@@ -5416,6 +5597,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
         // bound socket would turn that into a start error.
         _hostStop();
         _calendarStop();
+        await _localCalDavStop();
         _service = null;
         // `_isInitialized` and `_hasProfile` are the two switches
         // from which `CleonaApp` chooses its screen (`main.dart`
@@ -5426,6 +5608,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
         // next identity from the existing one.
         _isInitialized = false;
         _hasProfile = false;
+        _rootPageAlone();
       } else if (warActive) {
         _service = _inProcessServices.values.firstOrNull;
         final mgr = IdentityManager();
@@ -5459,6 +5642,7 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       // the still running host would deliver to a stopped service.
       _hostStop();
       _calendarStop(); // while the services are still in the map
+      unawaited(_localCalDavStop()); // dispose cannot wait; closes the port
       for (final service in _inProcessServices.values) {
         service.stop();
       }

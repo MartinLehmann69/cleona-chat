@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import 'package:cleona/main.dart' show CleonaAppState;
 import 'package:cleona/core/channels/system_channel_api.dart';
 import 'package:cleona/core/channels/system_channels.dart' show LogReport;
 import 'package:cleona/core/channels/system_object.dart' show SystemVote;
@@ -12,6 +14,7 @@ import 'package:cleona/ui/components/app_bar_scaffold.dart';
 import 'package:cleona/ui/components/system_channel_post.dart';
 import 'package:cleona/ui/components/system_deposit_dialog.dart';
 import 'package:cleona/ui/components/system_report_widgets.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// The page of a conversation from the home list: the two system channels
 /// open their own screen (§16.7), every other conversation returns null and
@@ -26,6 +29,7 @@ Widget? systemChannelPage(
   return SystemChannelScreen(
     channel: channel,
     title: title,
+    service: service,
     api: service.systemChannelApi,
     buildLogReport: channel == SystemChannel.bugLog
         ? service.buildLogReport
@@ -39,6 +43,10 @@ Widget? systemChannelPage(
 class SystemChannelScreen extends StatefulWidget {
   final int channel;
   final String title;
+
+  /// The readiness gate of §22.7.2 (`ReadinessGate.isReady`): posting is
+  /// possible from `ready` on.
+  final ICleonaService service;
   final SystemChannelApi api;
 
   /// Builds the manual log report (Bug Log only).
@@ -48,6 +56,7 @@ class SystemChannelScreen extends StatefulWidget {
     super.key,
     required this.channel,
     required this.title,
+    required this.service,
     required this.api,
     this.buildLogReport,
   });
@@ -117,6 +126,12 @@ class _SystemChannelScreenState extends State<SystemChannelScreen> {
   @override
   Widget build(BuildContext context) {
     final locale = AppLocale.read(context);
+    // §22.7.2: posting only from `ready` on. Rebuilt on every change of the
+    // readiness state — the app state notifies at each of its edges
+    // (`onStateChanged`); the value is read through the service, the same
+    // source `ReadinessGate.isReady` reads.
+    context.select<CleonaAppState, String>(
+        (_) => widget.service.readinessState);
     return AppBarScaffold(
       title: widget.title,
       subtitle: locale.get('channel_public'),
@@ -212,7 +227,7 @@ class _SystemChannelScreenState extends State<SystemChannelScreen> {
   /// One report: content, "new" mark, own state and retraction.
   Widget _report(AppLocale locale, SystemReportView r) {
     final cs = Theme.of(context).colorScheme;
-    final date = MaterialLocalizations.of(context).formatShortDate(r.created);
+    final date = df.formatDateNumeric(r.created, locale);
     return Column(
       key: ValueKey('sys_report_${r.idHex}'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -311,26 +326,51 @@ class _SystemChannelScreenState extends State<SystemChannelScreen> {
     child: Row(children: children),
   );
 
+  /// Why the posting buttons are off (§22.7.2), or null at `ready`.
+  Widget? _notReadyNote(AppLocale locale) {
+    if (widget.service.isReady) return null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        systemNotReadyText(locale, widget.service.readinessState),
+        key: const ValueKey('sys_not_ready_hint'),
+        style: TextStyle(
+          fontSize: 12,
+          color: Theme.of(context).colorScheme.error,
+        ),
+      ),
+    );
+  }
+
   Widget _bugLogBar(AppLocale locale) {
     final cs = Theme.of(context).colorScheme;
+    final ready = widget.service.isReady;
+    final note = widget.buildLogReport == null ? null : _notReadyNote(locale);
     return _bar([
       Icon(Icons.info_outline, size: 16, color: cs.outline),
       const SizedBox(width: 8),
       Expanded(
-        child: Text(
-          locale.get('sys_bug_log_info'),
-          style: TextStyle(
-            fontSize: 12,
-            color: cs.outline,
-            fontStyle: FontStyle.italic,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              locale.get('sys_bug_log_info'),
+              style: TextStyle(
+                fontSize: 12,
+                color: cs.outline,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+            ?note,
+          ],
         ),
       ),
       if (widget.buildLogReport != null) ...[
         const SizedBox(width: 8),
         FilledButton.tonalIcon(
           key: const ValueKey('sys_publish_log'),
-          onPressed: _publishLog,
+          onPressed: ready ? _publishLog : null,
           icon: const Icon(Icons.upload_outlined, size: 18),
           label: Text(locale.get('bug_log_publish')),
         ),
@@ -354,6 +394,7 @@ class _SystemChannelScreenState extends State<SystemChannelScreen> {
     if (!mounted) return;
     await showSystemDepositFlow(
       context: context,
+      service: widget.service,
       api: widget.api,
       draft: SystemDraft.log(report),
       titleKey: 'bug_log_publish_title',
@@ -500,18 +541,25 @@ class _SystemChannelScreenState extends State<SystemChannelScreen> {
     await _reload();
   }
 
-  Widget _requestBar(AppLocale locale) => _bar([
-    Expanded(
-      child: Center(
-        child: FilledButton.icon(
-          key: const ValueKey('sys_submit_request'),
-          onPressed: _submitRequest,
-          icon: const Icon(Icons.lightbulb_outline),
-          label: Text(locale.get('feature_request_submit')),
+  Widget _requestBar(AppLocale locale) {
+    final note = _notReadyNote(locale);
+    return _bar([
+      Expanded(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FilledButton.icon(
+              key: const ValueKey('sys_submit_request'),
+              onPressed: widget.service.isReady ? _submitRequest : null,
+              icon: const Icon(Icons.lightbulb_outline),
+              label: Text(locale.get('feature_request_submit')),
+            ),
+            ?note,
+          ],
         ),
       ),
-    ),
-  ]);
+    ]);
+  }
 
   Future<void> _submitRequest() async {
     final entered = await showDialog<(String, String)>(
@@ -521,6 +569,7 @@ class _SystemChannelScreenState extends State<SystemChannelScreen> {
     if (entered == null || !mounted) return;
     await showSystemDepositFlow(
       context: context,
+      service: widget.service,
       api: widget.api,
       draft: SystemDraft.featureRequest(entered.$1, entered.$2),
       titleKey: 'feature_request_submit',

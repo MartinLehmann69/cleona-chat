@@ -1,0 +1,9 @@
+/* libcleona_webrtc exports its C interface and nothing else: every symbol
+ * of libwebrtc.a (webrtc::, BoringSSL, libc++) stays local to the library
+ * (native/cleona_webrtc/CMakeLists.txt). */
+{
+  global:
+    cleona_webrtc_*;
+  local:
+    *;
+};

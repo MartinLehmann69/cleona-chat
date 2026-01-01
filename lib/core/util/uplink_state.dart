@@ -72,6 +72,17 @@ final class NetworkKind {
 
   DateTime? get readAt => _readAt;
 
+  /// v4_2 §25.4 "Connection type": which link carries the traffic now —
+  /// one of [kConnectionTypes]; `null`: the platform did not say. Read at
+  /// the same edges and by the same operating-system call as [metered]
+  /// (no call of its own, no clock).
+  String? connectionType;
+
+  /// Sets [connectionType]; a value outside [kConnectionTypes] counts as
+  /// "the platform did not say" and keeps nothing.
+  void noteConnectionType(String? type) =>
+      connectionType = kConnectionTypes.contains(type) ? type : null;
+
   /// The EDGE. [value] `null` means "the platform does not say" — then
   /// the last known value stays, instead of replacing it with a
   /// nothing.
@@ -94,7 +105,63 @@ final class NetworkKind {
     _metered = null;
     _readAt = null;
     readings = 0;
+    connectionType = null;
   }
+}
+
+/// The connection types of v4_2 §25.4 ("WLAN / Ethernet / VPN / cellular").
+const kConnectionWlan = 'wlan';
+const kConnectionEthernet = 'ethernet';
+const kConnectionVpn = 'vpn';
+const kConnectionCellular = 'cellular';
+const kConnectionTypes = <String>{
+  kConnectionWlan,
+  kConnectionEthernet,
+  kConnectionVpn,
+  kConnectionCellular,
+};
+
+/// NetworkManager's `GENERAL.TYPE` -> a connection type (§25.4).
+/// `GENERAL.TYPE:wifi` -> `wlan`; an unknown type -> `null`.
+String? nmcliConnectionType(String output) {
+  final line = output
+      .split('\n')
+      .map((z) => z.trim())
+      .firstWhere((z) => z.startsWith('GENERAL.TYPE:'), orElse: () => '');
+  if (line.isEmpty) return null;
+  final type = line.substring('GENERAL.TYPE:'.length).trim().toLowerCase();
+  return switch (type) {
+    'wifi' => kConnectionWlan,
+    'ethernet' => kConnectionEthernet,
+    'gsm' || 'cdma' || 'modem' => kConnectionCellular,
+    'tun' || 'wireguard' || 'vpn' => kConnectionVpn,
+    _ => null,
+  };
+}
+
+/// The second line of the Windows call: `wlan`, `wwan` or `other`.
+String? windowsConnectionType(String output) {
+  final lines = output.trim().split(RegExp(r'\r?\n'));
+  if (lines.length < 2) return null;
+  return switch (lines[1].trim().toLowerCase()) {
+    'wlan' => kConnectionWlan,
+    'wwan' => kConnectionCellular,
+    // `other` may be Ethernet or a VPN — Windows does not say which (§25.2
+    // rule 4: nothing that is not substantiated).
+    _ => null,
+  };
+}
+
+/// The connection kinds the app knows (`ConnectivityResult.name`) -> a
+/// connection type (§25.4). A VPN names the link that carries it; WLAN
+/// and Ethernet come before cellular, the order the system prefers.
+String? connectionTypeOutKinds(Iterable<String> kinds) {
+  final a = kinds.toSet();
+  if (a.contains('vpn')) return kConnectionVpn;
+  if (a.contains('wifi')) return kConnectionWlan;
+  if (a.contains('ethernet')) return kConnectionEthernet;
+  if (a.contains('mobile')) return kConnectionCellular;
+  return null;
 }
 
 /// How long a call of the operating system may take at most.
@@ -130,18 +197,21 @@ Future<bool?> networkKindFromSystem({
       final route = await run('ip', ['-o', 'route', 'show', 'default']);
       final device = _deviceOutRoute(route.exitCode == 0 ? '${route.stdout}' : '');
       if (device == null) return null;
-      final r = await run(
-          'nmcli', ['-t', '-f', 'GENERAL.METERED', 'device', 'show', device]);
+      // §25.4: the connection type comes along in the same call.
+      final r = await run('nmcli',
+          ['-t', '-f', 'GENERAL.METERED,GENERAL.TYPE', 'device', 'show', device]);
       if (r.exitCode != 0) return null;
+      NetworkKind.instance.noteConnectionType(nmcliConnectionType('${r.stdout}'));
       return _nmcliMetered('${r.stdout}');
     }
     if (Platform.isWindows) {
       final r = await run('powershell', [
         '-NoProfile',
         '-Command',
-        r'''[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime] > $null; $p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile(); if ($p -eq $null) { 'unbekannt' } else { $p.GetConnectionCost().NetworkCostType }''',
+        r'''[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime] > $null; $p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile(); if ($p -eq $null) { 'unbekannt' } else { $p.GetConnectionCost().NetworkCostType; if ($p.IsWlanConnectionProfile) { 'wlan' } elseif ($p.IsWwanConnectionProfile) { 'wwan' } else { 'other' } }''',
       ]);
       if (r.exitCode != 0) return null;
+      NetworkKind.instance.noteConnectionType(windowsConnectionType('${r.stdout}'));
       return _windowsMetered('${r.stdout}');
     }
   } on Object {
@@ -184,7 +254,8 @@ bool? _nmcliMetered(String output) {
 /// `Unknown` = 0. Fixed and Variable are metered — Windows reports exactly
 /// that for a hotspot and for a WLAN marked as metered.
 bool? _windowsMetered(String output) {
-  final value = output.trim().toLowerCase();
+  // The first line; the second carries the connection type (§25.4).
+  final value = output.trim().split(RegExp(r'\r?\n')).first.trim().toLowerCase();
   if (value.isEmpty || value == 'unbekannt') return null;
   if (value == 'unrestricted' || value == '1') return false;
   if (value == 'fixed' || value == '2') return true;

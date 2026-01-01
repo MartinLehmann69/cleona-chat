@@ -35,13 +35,21 @@ const Set<UiMessageType> _postTypes = {
 /// deleted. Only owner and admins can post in a channel (§16.3), so these
 /// are their posts. The id is the message id the report carries
 /// (`UiMessage.id`, hex).
-List<UiMessage> reportEvidenceCandidates(List<UiMessage> messages) {
+///
+/// [withReference]: the ids (lower case) of the posts this device can name in
+/// a report (`evidencePostIds` of `getChannelModerationInfo`) — the service
+/// refuses a report with any other. `null`: not known, nothing is left out
+/// and the service decides.
+List<UiMessage> reportEvidenceCandidates(List<UiMessage> messages,
+    {Set<String>? withReference}) {
   final posts = messages
       .where((m) =>
           !m.isDeleted &&
           m.senderNodeIdHex.isNotEmpty &&
           m.id.isNotEmpty &&
-          _postTypes.contains(m.type))
+          _postTypes.contains(m.type) &&
+          (withReference == null ||
+              withReference.contains(m.id.toLowerCase())))
       .toList()
     ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
   return posts;
@@ -91,10 +99,11 @@ class ReportEvidencePicker extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 4),
-        if (candidates.isEmpty)
+        if (candidates.length < kChannelReportMinEvidence)
+          // No report can come of fewer; say so instead of offering them.
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(locale.get('no_messages_yet'),
+            child: Text(locale.get('report_evidence_too_few'),
                 style: theme.textTheme.bodySmall),
           )
         else

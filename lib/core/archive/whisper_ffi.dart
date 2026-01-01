@@ -147,6 +147,36 @@ class WhisperFFI {
     _ensureLoaded();
   }
 
+  /// Whether `whisper_full` can be called from Dart only through
+  /// `whisper_full_from_ptr` (`native/whisper_wrapper.c`) on [abi].
+  ///
+  /// `whisper_full(ctx, params, samples, n)` takes the 304-byte parameter
+  /// struct BY VALUE; Dart hands over a pointer. The calling conventions
+  /// listed here pass a struct of that size as a pointer, so the direct call
+  /// is the same call. Everywhere else — x86_64 outside Windows copies it
+  /// onto the stack — every argument behind it shifts: the sample count is
+  /// then read from the address of the samples (S469 V-2, measured on the
+  /// shipped x86_64 library).
+  static bool fullNeedsWrapper(Abi abi) => !const {
+        Abi.androidArm64,
+        Abi.iosArm64,
+        Abi.linuxArm64,
+        Abi.macosArm64,
+        Abi.windowsArm64,
+        Abi.windowsX64,
+      }.contains(abi);
+
+  /// No wrapper was found: where the direct call would be wrong the library
+  /// counts as not available — voice messages go without text (§21.7).
+  static void _refuseWithoutWrapper(String missing) {
+    final abi = Abi.current();
+    if (!fullNeedsWrapper(abi)) return;
+    final message = 'the whisper wrapper ($missing) is missing, and $abi '
+        'cannot call whisper_full without it — no transcription';
+    _log.warn(message);
+    throw WhisperNotAvailableException(message);
+  }
+
   /// Load library. Searches in standard paths.
   void _ensureLoaded() {
     if (_lib != null) return;
@@ -161,6 +191,7 @@ class WhisperFFI {
           'whisper_free');
       final fullFnName = _lib!.providesSymbol('whisper_full_from_ptr')
           ? 'whisper_full_from_ptr' : 'whisper_full';
+      if (fullFnName == 'whisper_full') _refuseWithoutWrapper(fullFnName);
       _full = _lib!.lookupFunction<_WhisperFullNative, _WhisperFullDart>(fullFnName);
       _nSegments = _lib!.lookupFunction<_WhisperFullNSegmentsNative,
           _WhisperFullNSegmentsDart>('whisper_full_n_segments');
@@ -287,6 +318,7 @@ class WhisperFFI {
     _freeCtx = _lib!.lookupFunction<_WhisperFreeNative, _WhisperFreeDart>(
         'whisper_free');
     // Use wrapper for whisper_full (struct-by-value ABI issue)
+    if (wrapperLib == null) _refuseWithoutWrapper(wrapperName);
     final fullLib = wrapperLib ?? _lib!;
     final fullFnName = wrapperLib != null ? 'whisper_full_from_ptr' : 'whisper_full';
     _full = fullLib.lookupFunction<_WhisperFullNative, _WhisperFullDart>(fullFnName);
@@ -345,8 +377,9 @@ class WhisperFFI {
   /// Optional params setters from `libwhisper_wrapper` (see
   /// `native/whisper_wrapper.c`). When present they replace all Dart-side
   /// offset arithmetic, because the C compiler resolves the field positions
-  /// against the very `whisper.h` the library was built from. Absent on
-  /// Android, where no wrapper is shipped — there the runtime probe applies.
+  /// against the very `whisper.h` the library was built from. Where no
+  /// wrapper was found and the direct call is right ([fullNeedsWrapper]),
+  /// the runtime probe applies.
   void _lookupParamSetters(DynamicLibrary lib) {
     if (lib.providesSymbol('whisper_params_set_language')) {
       _setLanguage = lib

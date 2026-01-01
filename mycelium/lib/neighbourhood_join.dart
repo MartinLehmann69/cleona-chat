@@ -50,6 +50,12 @@ Join? joinOwn(List<Neighbour> list, InternetAddress from, int port,
       if (speaks(ip(o)) && possible(ip(o), o.port))
         NeighbourAddress(ip(o), o.port, kUnconfirmed),
   ];
+  // No address this node can use (each own address an impossible target —
+  // a private one outside the own segment — and no neighbour holding one):
+  // nothing to bind. Field 16.12.2026 19:44 (phone, S468 E-20): a packet
+  // from a private address of a foreign segment named only that address,
+  // and `Neighbour.of` threw in the receive path.
+  if (all.isEmpty) return null;
   final addresses = keepFrom ? _roomFor(all, from, port) : all;
   // The joined names first: a name that waits with its stamp keeps it.
   final names = <NeighbourAddress>[

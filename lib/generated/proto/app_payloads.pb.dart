@@ -7414,6 +7414,7 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
     $core.List<$core.int>? dCandidates,
     $core.Iterable<$core.List<$core.int>>? joinedParticipants,
     $core.List<$core.int>? dKemKeyId,
+    $core.bool? replyRequested,
   }) {
     final $result = create();
     if (callId != null) {
@@ -7446,6 +7447,9 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
     if (dKemKeyId != null) {
       $result.dKemKeyId = dKemKeyId;
     }
+    if (replyRequested != null) {
+      $result.replyRequested = replyRequested;
+    }
     return $result;
   }
   GroupCallSenderKey._() : super();
@@ -7463,6 +7467,7 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'dCandidates', $pb.PbFieldType.OY)
     ..p<$core.List<$core.int>>(9, _omitFieldNames ? '' : 'joinedParticipants', $pb.PbFieldType.PY)
     ..a<$core.List<$core.int>>(10, _omitFieldNames ? '' : 'dKemKeyId', $pb.PbFieldType.OY)
+    ..aOB(11, _omitFieldNames ? '' : 'replyRequested')
     ..hasRequiredFields = false
   ;
 
@@ -7622,6 +7627,20 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
   $core.bool hasDKemKeyId() => $_has(9);
   @$pb.TagNumber(10)
   void clearDKemKeyId() => clearField(10);
+
+  /// The sender of this message misses the RECIPIENT's current send_key and
+  /// asks for it (17.2: "it asks that sender once, by sending its own key").
+  /// The answer is an ordinary announcement WITHOUT this field, so an answer
+  /// is never answered. A 4.2.8 to 4.2.10 device skips the unknown field and
+  /// reads the message as the ordinary announcement it also is.
+  @$pb.TagNumber(11)
+  $core.bool get replyRequested => $_getBF(10);
+  @$pb.TagNumber(11)
+  set replyRequested($core.bool v) { $_setBool(10, v); }
+  @$pb.TagNumber(11)
+  $core.bool hasReplyRequested() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearReplyRequested() => clearField(11);
 }
 
 /// Whiteboard stroke data — real-time streaming via Overlay Multicast Tree.
@@ -10373,6 +10392,7 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
     $core.List<$core.int>? neighbours,
     $core.List<$core.int>? segmentAddresses,
     $core.List<$core.int>? node,
+    $core.List<$core.int>? keyProof,
   }) {
     final $result = create();
     if (syncId != null) {
@@ -10402,6 +10422,9 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
     if (node != null) {
       $result.node = node;
     }
+    if (keyProof != null) {
+      $result.keyProof = keyProof;
+    }
     return $result;
   }
   TwinSyncEnvelope._() : super();
@@ -10418,6 +10441,7 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(7, _omitFieldNames ? '' : 'neighbours', $pb.PbFieldType.OY)
     ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'segmentAddresses', $pb.PbFieldType.OY)
     ..a<$core.List<$core.int>>(9, _omitFieldNames ? '' : 'node', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(10, _omitFieldNames ? '' : 'keyProof', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -10536,6 +10560,21 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
   $core.bool hasNode() => $_has(8);
   @$pb.TagNumber(9)
   void clearNode() => clearField(9);
+
+  /// DELIVERY_MIRROR of a contact's routine key rotation only (§14.2, §4.4.3):
+  /// the key signature the contact's envelope bore, so that the receiving
+  /// device checks it itself against the signing keys it holds:
+  /// state 8 | SHA-256(key fields) 32 | Ed25519 64 | length 2 | ML-DSA-65
+  /// (`mycelium/lib/envelope_key_signature.dart`, `keyProofOf`). Added after
+  /// 4.2.10: an older device skips it and discards the mirrored type.
+  @$pb.TagNumber(10)
+  $core.List<$core.int> get keyProof => $_getN(9);
+  @$pb.TagNumber(10)
+  set keyProof($core.List<$core.int> v) { $_setBytes(9, v); }
+  @$pb.TagNumber(10)
+  $core.bool hasKeyProof() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearKeyProof() => clearField(10);
 }
 
 class DeviceRecord extends $pb.GeneratedMessage {
@@ -12090,6 +12129,8 @@ class PollCreateMsg extends $pb.GeneratedMessage {
     $core.List<$core.int>? createdBy,
     $core.String? createdByName,
     $fixnum.Int64? createdAt,
+    $core.List<$core.int>? voteBoxSeed,
+    $core.Iterable<$core.List<$core.int>>? voteBoxHolders,
   }) {
     final $result = create();
     if (pollId != null) {
@@ -12122,6 +12163,12 @@ class PollCreateMsg extends $pb.GeneratedMessage {
     if (createdAt != null) {
       $result.createdAt = createdAt;
     }
+    if (voteBoxSeed != null) {
+      $result.voteBoxSeed = voteBoxSeed;
+    }
+    if (voteBoxHolders != null) {
+      $result.voteBoxHolders.addAll(voteBoxHolders);
+    }
     return $result;
   }
   PollCreateMsg._() : super();
@@ -12139,6 +12186,8 @@ class PollCreateMsg extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'createdBy', $pb.PbFieldType.OY)
     ..aOS(9, _omitFieldNames ? '' : 'createdByName')
     ..aInt64(10, _omitFieldNames ? '' : 'createdAt')
+    ..a<$core.List<$core.int>>(11, _omitFieldNames ? '' : 'voteBoxSeed', $pb.PbFieldType.OY)
+    ..p<$core.List<$core.int>>(12, _omitFieldNames ? '' : 'voteBoxHolders', $pb.PbFieldType.PY)
     ..hasRequiredFields = false
   ;
 
@@ -12248,6 +12297,21 @@ class PollCreateMsg extends $pb.GeneratedMessage {
   $core.bool hasCreatedAt() => $_has(9);
   @$pb.TagNumber(10)
   void clearCreatedAt() => clearField(10);
+
+  /// §18.4.2 option B (S457): the vote box of an anonymous group poll — the
+  /// box secret s_v (32 B) and up to five holders (card address codec: type
+  /// + address + port). Empty: option A (pairwise legs).
+  @$pb.TagNumber(11)
+  $core.List<$core.int> get voteBoxSeed => $_getN(10);
+  @$pb.TagNumber(11)
+  set voteBoxSeed($core.List<$core.int> v) { $_setBytes(10, v); }
+  @$pb.TagNumber(11)
+  $core.bool hasVoteBoxSeed() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearVoteBoxSeed() => clearField(11);
+
+  @$pb.TagNumber(12)
+  $core.List<$core.List<$core.int>> get voteBoxHolders => $_getList(11);
 }
 
 class DateResponseMsg extends $pb.GeneratedMessage {
@@ -12459,6 +12523,9 @@ class PollUpdateMsg extends $pb.GeneratedMessage {
     $core.Iterable<$core.int>? removedOptions,
     $fixnum.Int64? newDeadline,
     $fixnum.Int64? updatedAt,
+    $core.List<$core.int>? voteBoxSeed,
+    $core.Iterable<$core.List<$core.int>>? voteBoxHolders,
+    $core.int? voteBoxGeneration,
   }) {
     final $result = create();
     if (pollId != null) {
@@ -12482,6 +12549,15 @@ class PollUpdateMsg extends $pb.GeneratedMessage {
     if (updatedAt != null) {
       $result.updatedAt = updatedAt;
     }
+    if (voteBoxSeed != null) {
+      $result.voteBoxSeed = voteBoxSeed;
+    }
+    if (voteBoxHolders != null) {
+      $result.voteBoxHolders.addAll(voteBoxHolders);
+    }
+    if (voteBoxGeneration != null) {
+      $result.voteBoxGeneration = voteBoxGeneration;
+    }
     return $result;
   }
   PollUpdateMsg._() : super();
@@ -12496,6 +12572,9 @@ class PollUpdateMsg extends $pb.GeneratedMessage {
     ..p<$core.int>(5, _omitFieldNames ? '' : 'removedOptions', $pb.PbFieldType.K3)
     ..aInt64(6, _omitFieldNames ? '' : 'newDeadline')
     ..aInt64(7, _omitFieldNames ? '' : 'updatedAt')
+    ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'voteBoxSeed', $pb.PbFieldType.OY)
+    ..p<$core.List<$core.int>>(9, _omitFieldNames ? '' : 'voteBoxHolders', $pb.PbFieldType.PY)
+    ..a<$core.int>(10, _omitFieldNames ? '' : 'voteBoxGeneration', $pb.PbFieldType.OU3)
     ..hasRequiredFields = false
   ;
 
@@ -12570,6 +12649,29 @@ class PollUpdateMsg extends $pb.GeneratedMessage {
   $core.bool hasUpdatedAt() => $_has(6);
   @$pb.TagNumber(7)
   void clearUpdatedAt() => clearField(7);
+
+  /// POLL_ACTION_VOTE_BOX (§18.4.2, S457 V-2 b): the new box secret, its
+  /// holders and the box generation.
+  @$pb.TagNumber(8)
+  $core.List<$core.int> get voteBoxSeed => $_getN(7);
+  @$pb.TagNumber(8)
+  set voteBoxSeed($core.List<$core.int> v) { $_setBytes(7, v); }
+  @$pb.TagNumber(8)
+  $core.bool hasVoteBoxSeed() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearVoteBoxSeed() => clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.List<$core.List<$core.int>> get voteBoxHolders => $_getList(8);
+
+  @$pb.TagNumber(10)
+  $core.int get voteBoxGeneration => $_getIZ(9);
+  @$pb.TagNumber(10)
+  set voteBoxGeneration($core.int v) { $_setUnsignedInt32(9, v); }
+  @$pb.TagNumber(10)
+  $core.bool hasVoteBoxGeneration() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearVoteBoxGeneration() => clearField(10);
 }
 
 class OptionCountMsg extends $pb.GeneratedMessage {
@@ -12817,6 +12919,7 @@ class PollVoteAnonymousMsg extends $pb.GeneratedMessage {
     $core.List<$core.int>? ringSignature,
     $core.Iterable<$core.List<$core.int>>? ringMembers,
     $fixnum.Int64? votedAt,
+    $fixnum.Int64? voteSeq,
   }) {
     final $result = create();
     if (pollId != null) {
@@ -12837,6 +12940,9 @@ class PollVoteAnonymousMsg extends $pb.GeneratedMessage {
     if (votedAt != null) {
       $result.votedAt = votedAt;
     }
+    if (voteSeq != null) {
+      $result.voteSeq = voteSeq;
+    }
     return $result;
   }
   PollVoteAnonymousMsg._() : super();
@@ -12850,6 +12956,7 @@ class PollVoteAnonymousMsg extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'ringSignature', $pb.PbFieldType.OY)
     ..p<$core.List<$core.int>>(5, _omitFieldNames ? '' : 'ringMembers', $pb.PbFieldType.PY)
     ..aInt64(6, _omitFieldNames ? '' : 'votedAt')
+    ..a<$fixnum.Int64>(7, _omitFieldNames ? '' : 'voteSeq', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
     ..hasRequiredFields = false
   ;
 
@@ -12921,6 +13028,17 @@ class PollVoteAnonymousMsg extends $pb.GeneratedMessage {
   $core.bool hasVotedAt() => $_has(5);
   @$pb.TagNumber(6)
   void clearVotedAt() => clearField(6);
+
+  /// §18.4.4 rule 1: monotonically increasing per key image; the highest wins.
+  /// 0: a sender of 4.2.10 or older (the two-stage revoke applies).
+  @$pb.TagNumber(7)
+  $fixnum.Int64 get voteSeq => $_getI64(6);
+  @$pb.TagNumber(7)
+  set voteSeq($fixnum.Int64 v) { $_setInt64(6, v); }
+  @$pb.TagNumber(7)
+  $core.bool hasVoteSeq() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearVoteSeq() => clearField(7);
 }
 
 /// Anonymous vote-revocation: owner proves ownership of a key image by
@@ -12932,6 +13050,7 @@ class PollVoteRevokeMsg extends $pb.GeneratedMessage {
     $core.List<$core.int>? ringSignature,
     $core.Iterable<$core.List<$core.int>>? ringMembers,
     $fixnum.Int64? revokedAt,
+    $fixnum.Int64? voteSeq,
   }) {
     final $result = create();
     if (pollId != null) {
@@ -12949,6 +13068,9 @@ class PollVoteRevokeMsg extends $pb.GeneratedMessage {
     if (revokedAt != null) {
       $result.revokedAt = revokedAt;
     }
+    if (voteSeq != null) {
+      $result.voteSeq = voteSeq;
+    }
     return $result;
   }
   PollVoteRevokeMsg._() : super();
@@ -12961,6 +13083,7 @@ class PollVoteRevokeMsg extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'ringSignature', $pb.PbFieldType.OY)
     ..p<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'ringMembers', $pb.PbFieldType.PY)
     ..aInt64(5, _omitFieldNames ? '' : 'revokedAt')
+    ..a<$fixnum.Int64>(6, _omitFieldNames ? '' : 'voteSeq', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
     ..hasRequiredFields = false
   ;
 
@@ -13023,6 +13146,16 @@ class PollVoteRevokeMsg extends $pb.GeneratedMessage {
   $core.bool hasRevokedAt() => $_has(4);
   @$pb.TagNumber(5)
   void clearRevokedAt() => clearField(5);
+
+  /// §18.4.4 rule 3: the withdrawal carries a vote_seq too.
+  @$pb.TagNumber(6)
+  $fixnum.Int64 get voteSeq => $_getI64(5);
+  @$pb.TagNumber(6)
+  set voteSeq($fixnum.Int64 v) { $_setInt64(5, v); }
+  @$pb.TagNumber(6)
+  $core.bool hasVoteSeq() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearVoteSeq() => clearField(6);
 }
 
 ///  S438 (inventory W3 C6): the V3 anonymous-vote re-broadcaster

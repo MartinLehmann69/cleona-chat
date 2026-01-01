@@ -5,6 +5,8 @@ import 'package:cleona/core/calls/group_media_admission.dart';
 import 'package:cleona/core/calls/group_call_broker.dart';
 import 'package:cleona/core/calls/group_call_crystal.dart';
 import 'package:cleona/core/calls/group_call_ringing.dart';
+import 'package:cleona/core/calls/group_call_star.dart';
+import 'package:cleona/core/calls/group_video_meter.dart';
 import 'package:cleona/core/calls/rtt_measurement.dart';
 import 'package:cleona/core/calls/collaboration/whiteboard_manager.dart';
 import 'package:cleona/core/calls/collaboration/call_chat_manager.dart';
@@ -75,6 +77,15 @@ class GroupCallSession {
   /// Participants we have already announced our current ownSendKey to (by
   /// userId-hex) — lets reciprocation avoid re-announcing on every inbound key.
   final Set<String> announcedSendKeyTo = {};
+
+  /// Whom we asked for a missing key (§17.2), and which version of THEIR key
+  /// we held then (0 = none). The next question needs a newer key of that
+  /// sender first — one question per missing key, never a cadence.
+  final Map<String, int> sendKeyAskedAt = {};
+
+  /// Whose question we answered, and with which version of OUR key — one
+  /// answer per asker and version, however often it is asked.
+  final Map<String, int> sendKeyAnsweredAt = {};
 
   // ── Mehrgeraete-Schiedsspruch (§17.2) ────────────────────────────
 
@@ -251,6 +262,11 @@ class GroupCallSession {
   /// call (`group_call_crystal.dart`).
   GroupCallCrystal? crystal;
 
+  /// The control plane's star above 25 participants (§17.1.1,
+  /// `group_call_star.dart`) — set when the call starts on this device; in
+  /// the mesh it sends nothing.
+  GroupCallStar? star;
+
   /// How [peerHex] is heard: in the mesh the broker says it; in the crystal
   /// a participant no tree link reaches is shown "No common contact in the
   /// call" (§17.7) — known for certain where nothing links this device at
@@ -290,6 +306,11 @@ class GroupCallSession {
 
   /// Monotonic video sequence number.
   int get nextVideoSeqNum => _videoSeqNum++;
+
+  /// M-G (§17.7 video ceiling): own video bytes, per-sender frames and
+  /// bytes, forwarded video — read over IPC and logged when the call ends
+  /// (`group_video_meter.dart`).
+  final GroupVideoMeter videoMeter = GroupVideoMeter();
 
   // ── In-Call Collaboration (§10.5) ────────────────────────────────
 
@@ -382,12 +403,21 @@ class GroupCallSession {
                   reach: p.state == ParticipantState.joined
                       ? reachOf(p.nodeIdHex)
                       : GroupPeerReach.direct,
+                  videoFramesFrom:
+                      videoMeter.received[p.nodeIdHex]?.frames ?? 0,
+                  videoFragmentsFrom:
+                      videoMeter.received[p.nodeIdHex]?.fragments ?? 0,
+                  videoBytesFrom:
+                      videoMeter.received[p.nodeIdHex]?.bytes ?? 0,
                 ))
             .toList(),
         totalFramesSent: totalFramesSent,
         totalFramesReceived: totalFramesReceived,
         videoFramesSent: videoFramesSent,
         videoFramesReceived: videoFramesReceived,
+        videoBytesSent: videoMeter.bytesSent,
+        videoFragmentsForwarded: videoMeter.fragmentsForwarded,
+        videoBytesForwarded: videoMeter.bytesForwarded,
         videoSwitchedOff: videoSwitchedOff,
         ownVideoAvailable: ownVideoAvailable && !videoSwitchedOff,
         ownVideoSending: ownVideoSending && !videoSwitchedOff,

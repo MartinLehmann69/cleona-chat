@@ -12,6 +12,7 @@ import 'package:mycelium/own_entries.dart' show cardOwnAddresses;
 import 'package:mycelium/node_helpers.dart';
 import 'package:mycelium/node_outside.dart' show NodeOutside;
 import 'package:mycelium/node_first_contact_box.dart';
+import 'package:mycelium/node_join_plea.dart' show NodeJoinPlea;
 import 'package:mycelium/bundle.dart'
     show invitationBoxFresh, invitationKemFresh;
 import 'package:mycelium/ladder.dart' show Shipment;
@@ -188,17 +189,15 @@ extension NodeInvitation on Node {
     _issued[waiting] = _nextNumber++;
   }
 
-  /// Give an arriving first-contact packet to the join or the invitation it
-  /// BELONGS to (until S385 the first open state of any identity got it):
-  /// (1) bundle by the join's 16 random bytes; (2) request by the proof,
-  /// bound to the code; (3) answer, (4) receipt by the seal (a trial
-  /// unsealing, no state changed); (0) bundle request by NOTHING (§15.1,
-  /// [_bundleFor]). If nothing fits, it is reported, not guessed.
-  ///
-  /// [origin] is WHERE the packet came from; [returnRoute] the same, but only
-  /// when the address belongs to the COUNTERPART — with a forwarded (§8.1) or
-  /// collected (§8.2) packet it belongs to the third party. A request that
-  /// came out of a post box is flagged ([feedingCollected], proposal E).
+  /// Give an arriving first-contact packet to the join or the invitation it BELONGS to (until S385
+  /// the first open state of any identity got it): (1) bundle by the join's 16 random bytes — once
+  /// checked it IS the answer to the plea (0) (§15.1, §11.3a), not the request (2), which waits for
+  /// its proof of work (S427 V-3) outside the plea's silence (S459 INVR-1); (2) request by the
+  /// proof, bound to the code; (3) answer, (4) receipt by the seal (a trial unsealing, no state
+  /// changed); (0) bundle request by NOTHING (§15.1, [_bundleFor]). If nothing fits, it is reported,
+  /// not guessed. [origin] is WHERE the packet came from; [returnRoute] the same, but only when the
+  /// address belongs to the COUNTERPART — with a forwarded (§8.1) or collected (§8.2) packet it
+  /// belongs to the third party. A request out of a post box is flagged ([feedingCollected], E).
   void firstContact(Uint8List data, CardAddress origin,
       [CardAddress? returnRoute]) {
     final kind = PacketKind.fromCode(data[0]);
@@ -206,7 +205,8 @@ extension NodeInvitation on Node {
       for (final b in i.joins) {
         if ((kind == PacketKind.bundle && b.expectedBundle(data)) ||
             (kind == PacketKind.answer && b.answerFits(data))) {
-          b.receive(data, returnRoute);
+          b.receive(data, returnRoute); // throws for a bundle that fails its checks
+          if (kind == PacketKind.bundle) joinPleaAnswered(b, from: returnRoute); // INVR-1
           return;
         }
       }

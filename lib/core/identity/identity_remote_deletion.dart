@@ -2,6 +2,30 @@ import 'dart:io';
 
 import 'identity_manager.dart';
 
+/// [IdentityManager.deleteIdentity] for a host — every way on which an
+/// identity leaves a running device: deleted by the user here, deleted or
+/// retired elsewhere (Type 17), locked out (§14.4). Returns whether the
+/// profile directory is gone as well.
+///
+/// A directory that cannot be deleted must not stop the host (S469 00W12-A):
+/// the entry is gone, so the services stop, "the interface says why"
+/// (§14.4) and a device without identities "returns to the first-start
+/// state" (§14.7 row 17). The error goes to [logError]; the directory is
+/// noted and goes at the next start
+/// ([IdentityManager.removeDirectoriesLeft]). Any other error — the list
+/// could not be changed — throws on: then nothing has happened yet.
+bool deleteIdentityOfHost(
+    IdentityManager mgr, String id, void Function(String)? logError) {
+  try {
+    mgr.deleteIdentity(id);
+    return true;
+  } on IdentityDirectoryLeft catch (e, s) {
+    logError?.call('The identity $id is deleted, but its profile directory is '
+        'still there — removed at the next start: $e\n$s');
+    return false;
+  }
+}
+
 /// ── THE HOST PART OF THE REMOTE DELETION (P-12) ───────────────────────────
 ///
 /// In response to the message TWIN_IDENTITY_DELETED, `CleonaService` clears
@@ -48,11 +72,16 @@ import 'identity_manager.dart';
 /// the host: go into the waiting state. What that means in each case is
 /// decided by the host, not by this function — the daemon holds a
 /// process and a tray, the UI holds a screen state.
+///
+/// A directory that cannot be deleted does NOT change that number and does
+/// not throw ([deleteIdentityOfHost]): the host's transition hangs on the
+/// list. [logError] takes that error; without it [log] does.
 int remoteDeletionRemoveEntry({
   required String nodeIdHex,
   required IdentityManager mgr,
   String? profileDir,
   void Function(String)? log,
+  void Function(String)? logError,
 }) {
   final identities = mgr.loadIdentities();
 
@@ -65,13 +94,15 @@ int remoteDeletionRemoveEntry({
     match = identities.where((i) => i.profileDir == profileDir).toList();
   }
 
+  var left = 0;
   for (final id in match) {
-    mgr.deleteIdentity(id.id);
+    if (!deleteIdentityOfHost(mgr, id.id, logError ?? log)) left++;
   }
 
   final remaining = mgr.loadIdentities().length;
   log?.call('Remote deletion carried out: ${match.length} entry/entries '
-      'removed from the list of identities, profile directory deleted — '
+      'removed from the list of identities, profile directory '
+      '${left == 0 ? 'deleted' : 'NOT deleted'} — '
       '$remaining identity(ies) remain');
 
   // Only a MEASUREMENT, not a second deletion path: if the directory stays

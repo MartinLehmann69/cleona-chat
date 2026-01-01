@@ -456,6 +456,7 @@ class GroupCallBroker {
       case ControlRecordType.treeOffer:
       case ControlRecordType.treeJoin:
       case ControlRecordType.treeAccept:
+      case ControlRecordType.starState:
         return; // not a broker record
     }
   }

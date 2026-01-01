@@ -559,6 +559,36 @@ class MainActivity : FlutterActivity() {
                         as android.net.ConnectivityManager
                     result.success(cm.isActiveNetworkMetered)
                 }
+                // S457 A (E-66 rule 1): the proxy the system names for a URL,
+                // PAC included (Android's own selector) — for a knock at a
+                // quiet door on TCP 443. One entry per way: "DIRECT" or
+                // "host:port"; SOCKS is not spoken. Off the main thread: a
+                // PAC evaluation may block.
+                "proxyFor" -> {
+                    val url = call.argument<String>("url")
+                    if (url == null) {
+                        result.success(null)
+                    } else {
+                        Thread {
+                            val names = try {
+                                java.net.ProxySelector.getDefault()
+                                    .select(java.net.URI(url))
+                                    .mapNotNull { p ->
+                                        when (p.type()) {
+                                            java.net.Proxy.Type.DIRECT -> "DIRECT"
+                                            java.net.Proxy.Type.HTTP ->
+                                                (p.address() as? java.net.InetSocketAddress)
+                                                    ?.let { "${it.hostString}:${it.port}" }
+                                            else -> null
+                                        }
+                                    }
+                            } catch (e: Exception) {
+                                null
+                            }
+                            runOnUiThread { result.success(names) }
+                        }.start()
+                    }
+                }
                 "openInstallPermissionSettings" -> {
                     val intent = android.content.Intent(
                         android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

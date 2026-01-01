@@ -11,8 +11,10 @@
 /// [kOpenWait] (repeated as §11.3a says). Count 0 or no answer: the share
 /// moves to the next unused candidate, else to a holder that accepted
 /// another share (B-30), else it stays unplaced — the result says so. Then
-/// the pieces, share by share, at `R_bulk`, so each holder sees ONE quiet
-/// after its last piece and reports ONE final count. Every `0x53` states
+/// the pieces to all accepted holders at once, each at its own rate
+/// (`bulk_place_run.dart`, S457 F-6): runs with a quiet after each, the
+/// holder's `0x53` after it judges the run; the last count is the final
+/// one. Every `0x53` states
 /// desktop or phone ([classOf], memory only, [kClassesAtMost]): the next
 /// transfer asks desktops first. Bounds (§20.2): one transfer at a time;
 /// [kPlaceWaitingAtMost] wait, one more evicts the OLDEST. Every wait ends
@@ -26,6 +28,7 @@ import 'dart:typed_data';
 
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/bulk_piece.dart';
+import 'package:mycelium/bulk_place_run.dart';
 import 'package:mycelium/bulk_place_trace.dart';
 import 'package:mycelium/card.dart' show CardAddress;
 import 'package:mycelium/silence.dart';
@@ -100,20 +103,22 @@ class _Job {
   _Job(this.object, this.holders, this.progress, this.transferKey, this.resume, this.onAssigned, this.only);
 }
 
-class _Final {
-  final int assigned;
-  int latest = 0;
-  final done = Completer<void>();
-  _Final(this.assigned);
-}
-
 class BulkPlacer {
-  final void Function(Uint8List packet, CardAddress to) _send;
-  final BulkPace _pace;
+  /// Where every packet of a placing leaves — the node's socket; a smoke
+  /// wraps it to drop pieces.
+  void Function(Uint8List packet, CardAddress to) send;
+
+  /// Set by a smoke only: a placing whose holders accepted sends its first
+  /// piece when this completes — held open by an event, not by a clock.
+  Future<void>? holdPieces;
   final void Function(String)? report;
   final List<_Job> _waiting = [];
   final Map<String, (int, Completer<int>)> _opens = {};
-  final Map<String, _Final> _finals = {};
+  final Map<String, PlaceHolder> _finals = {};
+
+  /// Each holder's rate at the end of the last placing, by address — for
+  /// the log and the smokes.
+  final Map<String, int> rates = {};
 
   /// Oldest first — the order of forgetting.
   final Map<String, BulkClass> _classes = {};
@@ -123,13 +128,10 @@ class BulkPlacer {
   final Silence silence;
 
   BulkPlacer({
-    required void Function(Uint8List packet, CardAddress to) send,
-    BulkPace? pace,
+    required this.send,
     this.report,
     Silence? silence,
-  })  : _send = send,
-        _pace = pace ?? BulkPace(),
-        silence = silence ?? Silence();
+  }) : silence = silence ?? Silence();
 
   /// Places [object] with the holders of [holdersInOrder] (deduplicated;
   /// the first eleven that accept). [progress] counts pieces sent.
@@ -208,10 +210,7 @@ class BulkPlacer {
       _opens.remove(key);
       return open.$2.complete(x.count);
     }
-    final f = _finals[key];
-    if (f == null) return;
-    f.latest = x.count;
-    if (x.count >= f.assigned && !f.done.isCompleted) f.done.complete();
+    _finals[key]?.held(x.count);
   }
 
   BulkPlaced _nothing(Uint8List object, String why) => BulkPlaced(
@@ -235,9 +234,14 @@ class BulkPlacer {
         candidates.add(c);
       }
     }
+    if (r == null && candidates.isEmpty) return _nothing(job.object, 'no holder known');
     // Resumed: the SAME number of shares, or piece i would change holder.
-    final h = r != null ? old.length : min(kHoldersAtMost, candidates.length);
-    if (h == 0) return _nothing(job.object, 'no holder known');
+    // Otherwise a share per candidate, and more where an open could not
+    // announce its count (u16): the surplus goes to holders that accepted,
+    // each with an open and a proof of its own (B-30 below).
+    final h = r != null
+        ? old.length
+        : min(kHoldersAtMost, max(candidates.length, (n + 0xFFFE) ~/ 0xFFFF));
     bulkTraceCandidates(report, tag, candidates, h, resumed: r != null);
     bool wanted(int i) => job.only?.contains(i ~/ kPiecesPerStripe) ?? true;
     final counts = List<int>.filled(h, 0);
@@ -251,7 +255,7 @@ class BulkPlacer {
     var cursor = r != null ? 0 : h;
     final assigned = List<CardAddress?>.filled(h, null);
     Future<void> negotiate(int j) async {
-      var c = r != null ? old[j] : candidates[j];
+      var c = r != null ? old[j] : candidates.elementAtOrNull(j);
       if (c == null) {
         if (cursor >= candidates.length) return;
         c = candidates[cursor++];
@@ -296,56 +300,48 @@ class BulkPlacer {
       }
     }
     final total = [for (var j = 0; j < h; j++) if (assigned[j] != null) counts[j]].fold(0, (a, b) => a + b);
-    // One final count per ADDRESS: a holder reports what it holds under the
-    // tag, all its shares together.
-    final perAddress = <String, (CardAddress, int)>{};
+    // One run and one final count per ADDRESS: a holder reports what it
+    // holds under the tag, all its shares together (share by share).
+    final finals = <String, PlaceHolder>{};
     for (var j = 0; j < h; j++) {
       final a = assigned[j];
       if (a == null) continue;
-      final was = perAddress['$a'];
-      perAddress['$a'] = (a, (was?.$2 ?? 0) + counts[j]);
+      final f = finals.putIfAbsent('$a', () => _finals['${tagHex(tag)}@$a'] = PlaceHolder(a));
+      for (var i = j; i < n; i += h) {
+        if (wanted(i)) f.pieces.add(i);
+      }
     }
-    final finals = <String, _Final>{
-      for (final e in perAddress.entries)
-        e.key: _finals['${tagHex(tag)}@${e.key}'] = _Final(e.value.$2),
-    };
     job.onAssigned?.call(List.of(assigned));
     // Resumed: EVERY piece again. A piece the last run counted as sent may
     // never have left the node (measured, S398-W1: 1216 counted, 887 held);
     // the holder keeps each (stripe, number) once and drops repeats.
     var sent = 0;
-    var wire = 0;
     final step = max(1, total ~/ 10);
-    report?.call('Bulk: placing ${tagHex(tag).substring(0, 8)}: $n pieces, '
-        '${perAddress.length} holder(s) ${perAddress.keys.join(', ')}'
+    final name = tagHex(tag).substring(0, 8);
+    report?.call('Bulk: placing $name: $n pieces, '
+        '${finals.length} holder(s) ${finals.keys.join(', ')}'
         '${r != null ? ', resumed with the same holders' : ''}');
-    for (var j = 0; j < h; j++) {
-      final to = assigned[j];
-      if (to == null) continue;
-      for (var i = j; i < n; i += h) {
-        if (!wanted(i)) continue;
-        final s = i ~/ kPiecesPerStripe, no = i % kPiecesPerStripe;
-        await _pace.turn();
-        _send(holdPiecePacket((tag: tag, stripe: s, no: no,
-            sealed: pieceSeal(seal, tag, s, no, blocks[i]))), to);
-        wire++;
-        sent++; // not inside `progress?.call`: no callback, no count (S422)
-        job.progress?.call(sent, total);
-        if (sent % step == 0 && sent < total) {
-          report?.call('Bulk: placing ${tagHex(tag).substring(0, 8)}: $sent '
-              'of $total pieces sent (holder $to)');
-        }
+    if (holdPieces case final hold?) await hold;
+    await placeAll([...finals.values], (i) {
+      final s = i ~/ kPiecesPerStripe, no = i % kPiecesPerStripe;
+      return holdPiecePacket((tag: tag, stripe: s, no: no,
+          sealed: pieceSeal(seal, tag, s, no, blocks[i])));
+    }, send, (to) {
+      sent++; // not inside `progress?.call`: no callback, no count (S422)
+      job.progress?.call(sent, total);
+      if (sent % step == 0 && sent < total) {
+        report?.call('Bulk: placing $name: $sent of $total pieces sent (holder $to)');
       }
-    }
+    }, report: report, name: name);
+    final wire = sent;
+    rates
+      ..clear()
+      ..addAll({for (final e in finals.entries) e.key: e.value.rate.rate});
     await Future.wait([for (final f in finals.values) f.done.future])
         .timeout(kFinalWait, onTimeout: () => const []);
     final shares = <BulkHolderShare>[
-      for (final e in finals.entries)
-        (
-          address: perAddress[e.key]!.$1,
-          assigned: e.value.assigned,
-          confirmed: e.value.latest
-        ),
+      for (final f in finals.values)
+        (address: f.to, assigned: f.assigned, confirmed: f.latest),
     ];
     for (final k in finals.keys) {
       _finals.remove('${tagHex(tag)}@$k');
@@ -387,7 +383,7 @@ class BulkPlacer {
     final at = await silence.ask(answer.future,
         to: InternetAddress.fromRawAddress(Uint8List.fromList(to.address)),
         port: to.port,
-        send: (_, __) => _send(open, to),
+        send: (_, __) => send(open, to),
         wait: kOpenWait ~/ kSendingsAtMost,
         others: false,
         what: 'media hold 0x52');

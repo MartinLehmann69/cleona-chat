@@ -24,6 +24,8 @@ import 'dart:typed_data';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/moderation/case_candidates.dart';
 import 'package:cleona/core/moderation/case_file.dart';
+import 'package:cleona/core/moderation/directory_entry.dart'
+    show carriedDirectoryEntryRefusal;
 import 'package:cleona/core/moderation/jury_selection.dart';
 import 'package:cleona/core/moderation/merkle.dart';
 import 'package:cleona/core/moderation/moderation_config.dart';
@@ -112,8 +114,10 @@ class _Counted {
 /// a CLOSED case of this channel and category (Q-10 a: "a report carried in
 /// a closed case is spent"). [earlierCases]: the cases of this channel the
 /// holder holds (no-repeat); a placement of this same procedure among them
-/// is not "earlier" and is skipped. [continuesTombstoned]: the halving of
-/// §16.4 "Limit of enforcement", decided by the verdict block (B8).
+/// is not "earlier" and is skipped. [earlierVerdicts]: the verdicts of this
+/// channel in effect, each with the jurors drawn in its case (hex) — the
+/// verdict stays when its case has left. [continuesTombstoned]: the halving
+/// of §16.4 "Limit of enforcement", decided by the verdict block (B8).
 CaseAssembly assembleCase({
   required Uint8List channelId,
   required ReportCategory category,
@@ -124,6 +128,7 @@ CaseAssembly assembleCase({
   required Iterable<CandidateRegistration> registrations,
   Set<String> spentReports = const {},
   Iterable<CaseFile> earlierCases = const [],
+  Iterable<({Uint8List caseId, Set<String> drawn})> earlierVerdicts = const [],
   bool continuesTombstoned = false,
   SelectionPeriods? periods,
   RegistrationAges? ages,
@@ -178,6 +183,10 @@ CaseAssembly assembleCase({
     for (final id in e.drawnRecordIds) {
       excludedHex.add(bytesToHex(id));
     }
+  }
+  for (final v in earlierVerdicts) {
+    earlierIds[bytesToHex(v.caseId)] = v.caseId;
+    excludedHex.addAll(v.drawn);
   }
 
   // 4. Threshold, and the doubling below 5 candidates (§16.4).
@@ -247,7 +256,10 @@ CaseAssembly assembleCase({
 /// The next replacement round (§16.4 "Voting and replacement"): `juryRound
 /// + 1` draws the next XOR candidates for the [openSeats] open seats, "but
 /// only as long as at least 5 seats are open" — below that it throws
-/// [StateError] and the case is to be closed with the state on hand.
+/// [StateError] and the case is to be closed with the state on hand. It
+/// throws [StateError] as well when the round would make the case larger
+/// than an object may be: no holder would take it, and its case head would
+/// name a case nobody has.
 /// [candidates] must be the candidate set of the case's language and day
 /// with the root the case carries. [basis]: what the case records about
 /// the votes and timeouts that freed the seats (B7 defines it).
@@ -274,8 +286,12 @@ CaseFile replacementRound(CaseFile c,
   if (next.length < CaseRules.minOpenSeats) {
     throw StateError('fewer than ${CaseRules.minOpenSeats} candidates left');
   }
-  return c.withRounds(
+  final grown = c.withRounds(
       [...c.rounds, CaseRound(round, basis, _draw(candidates, next))]);
+  if (grown.bytes.length + 2 > kDurableObjectAtMost) {
+    throw StateError('larger than an object may be');
+  }
+  return grown;
 }
 
 List<CaseDraw> _draw(CandidateSet candidates, List<Uint8List> ids) => [
@@ -320,7 +336,9 @@ int _byAge(_Counted x, _Counted y) {
 /// Checks a case body (§16.4) — what a holder runs before it keeps one,
 /// and a drawn juror before it votes. `null`: valid; else the refusal.
 ///
-/// Checked: the canonical encoding; category (never CSAM) and the band of
+/// Checked: the canonical encoding; category (never CSAM); the carried
+/// directory entry: signed, of this channel, in the case's language
+/// ([carriedDirectoryEntryRefusal]); the band of
 /// the report count; every carried report valid, of this channel and
 /// category, one per pseudonym, in the order of their age; `day` = the
 /// period of the latest; the evidence = 3..10 posts, exactly the most named
@@ -345,6 +363,9 @@ String? checkCase(Uint8List body,
       c.category == ReportCategory.illegalCSAM.index) {
     return 'no case category';
   }
+  final entryRefusal = carriedDirectoryEntryRefusal(c.channelEntry,
+      channelId: c.channelId, language: c.language);
+  if (entryRefusal != null) return entryRefusal;
   if (!CaseRules.plausibleJurySize(c.jurySize)) return 'implausible jurySize';
   final n = c.reports.length;
   if (n < CaseRules.carriedReportsAtLeast ||

@@ -73,13 +73,19 @@ class _CallScreenState extends State<CallScreen> {
     });
     _callService?.toggleSpeaker();
   }
-  /// Own video on? In-process the SERVICE decides (S399, O-4): it turns the
-  /// state off when the rate control gives up or the video never started,
-  /// which a local flag toggled only by taps could not follow. Over IPC the
-  /// daemon pushes no such change, so the tap-driven flag stays there.
+  /// Own video on? The SERVICE decides (S399, O-4): it turns the state off
+  /// when the rate control gives up, the video never started or the window
+  /// carrying it closed, which a local flag toggled only by taps could not
+  /// follow. Over IPC the daemon's call info names it
+  /// (`CallInfo.ownVideoOffReason`, null while sending; S461 V-2); the
+  /// tap-driven flag only bridges the moment before the first call info.
   bool get _videoEnabled {
     final s = _callService;
     if (s is CleonaService) return !s.isVideoMuted;
+    final call = s?.currentCall;
+    if (call != null && call.state == CallState.inCall) {
+      return call.ownVideoOffReason == null;
+    }
     return _videoEnabledLocal;
   }
 
@@ -101,16 +107,11 @@ class _CallScreenState extends State<CallScreen> {
 
   // ── V1.6: what the peer last said about its own video (§10.6, V1.12) ──
   //
-  // `onPeerCallMediaStateChanged`/`peerCallMediaState()` live on the
-  // concrete `CleonaService` (cleona_service.dart), not on the
-  // `ICleonaService` interface — `IpcClient` (the Linux/Windows daemon-split
-  // GUI's view of the service, see `lib/core/ipc/ipc_client.dart`) does not
-  // forward `CALL_MEDIA_STATE` yet. Gating on the concrete type (same
-  // pattern as `main.dart:544`'s `_service is CleonaService` check) keeps
-  // this correct rather than reaching for `dynamic`, which would throw on
-  // `IpcClient` at runtime instead of doing nothing. The IPC gap is open:
-  // BUGFIX_CURRENT.md AV-V1.12 §2.
-  CleonaService? _voiceCapableService;
+  // `onPeerCallMediaStateChanged`/`peerCallMediaState()` are on
+  // `ICleonaService` since S461 V-2: in-process the service fires them, on
+  // the desktop the daemon pushes each change over IPC
+  // (`peer_call_media_state`).
+  ICleonaService? _voiceCapableService;
   PeerCallMediaState? _peerVideoState;
 
   @override
@@ -135,11 +136,10 @@ class _CallScreenState extends State<CallScreen> {
     }
   }
 
-  /// Subscribes to peer video-off-reason updates when [service] is the
-  /// in-process `CleonaService` — see the field doc on
-  /// [_voiceCapableService] for why this is conditional.
+  /// Subscribes to the peer's video-off-reason updates (in-process service
+  /// and IPC client alike, see [_voiceCapableService]).
   void _wirePeerVideoState(ICleonaService? service) {
-    if (service is! CleonaService) return;
+    if (service == null) return;
     if (identical(_voiceCapableService, service)) return;
     _voiceCapableService = service;
     service.onPeerCallMediaStateChanged = _onPeerCallMediaStateChanged;
@@ -235,10 +235,12 @@ class _CallScreenState extends State<CallScreen> {
     final isRinging = currentCall?.state == CallState.ringing;
     final isIncoming = currentCall?.direction == CallDirection.incoming;
     final isVideo = currentCall?.isVideo ?? widget.callInfo.isVideo;
-    // §17.5 "desktop video calls remain audio-only": a device without a video
-    // path (the service named `notSupported`) shows no camera, no own-video
-    // toggle and no camera switch — the call runs as a voice call, and so is
-    // it shown (S422 N-W33).
+    // A device without a video path (the service named `notSupported`: no
+    // video backend at all) shows no camera, no own-video toggle and no
+    // camera switch — the call runs as a voice call, and so is it shown
+    // (S422 N-W33). The desktop is no longer such a device: its window
+    // carries camera, codec and picture (S461 V-1/V-2, N-1), so a desktop
+    // video call opens this video layout like a phone does.
     final noVideoPath =
         currentCall?.ownVideoOffReason == CallVideoOffReason.notSupported;
 
@@ -659,9 +661,9 @@ class _CallScreenState extends State<CallScreen> {
       debugPrint('[call] toggleCamera: no active service — no-op');
       return;
     }
-    // Android-only today (VideoCaptureAndroid.switchCamera). Returns false
-    // on platforms without a capture hook (Linux gray-frame isolate, iOS
-    // with no camera handler yet) — CallService logs why at debug level.
+    // Returns false on a device with one camera. On the desktop the engine
+    // runs in this window's process, and the IPC client switches it there
+    // (S461 V-2).
     service.switchCamera().then((switched) {
       if (switched && mounted) {
         setState(() {

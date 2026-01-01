@@ -14,7 +14,7 @@ import 'package:ffi/ffi.dart';
 /// because it discarded the return value of `Shell_NotifyIcon`. Both halves
 /// together produced a tray contract that nothing checks on Windows.
 ///
-/// Measured on 06.09.2026 on the Windows build VM 192.168.10.74:
+/// Measured on 06.09.2026 on the Windows build VM 192.0.2.74:
 ///
 ///   PS> Get-Process cleona-daemon | Select Id,SessionId  ->  5156, session 0
 ///   PS> Get-Process explorer      | Select Id,SessionId  ->  2264, session 3
@@ -79,5 +79,40 @@ int? windowsSessionIdOf(int processId) {
     return null;
   } finally {
     if (out != null) calloc.free(out);
+  }
+}
+
+/// Is the process [processId] running? Windows only; `false` when the process
+/// does not exist, has exited, or cannot be opened — the same answer the
+/// caller gave before for "cannot tell", so a real end is never mistaken for
+/// a running process.
+bool windowsProcessRunning(int processId) {
+  if (!Platform.isWindows || processId <= 0) return false;
+  const processQueryLimitedInformation = 0x1000;
+  const stillActive = 259;
+  Pointer<Uint32>? code;
+  try {
+    final kernel32 = DynamicLibrary.open('kernel32.dll');
+    final openProcess = kernel32.lookupFunction<
+        IntPtr Function(Uint32, Int32, Uint32),
+        int Function(int, int, int)>('OpenProcess');
+    final getExitCodeProcess = kernel32.lookupFunction<
+        Int32 Function(IntPtr, Pointer<Uint32>),
+        int Function(int, Pointer<Uint32>)>('GetExitCodeProcess');
+    final closeHandle = kernel32.lookupFunction<Int32 Function(IntPtr),
+        int Function(int)>('CloseHandle');
+    final handle = openProcess(processQueryLimitedInformation, 0, processId);
+    if (handle == 0) return false;
+    try {
+      code = calloc<Uint32>();
+      if (getExitCodeProcess(handle, code) == 0) return false;
+      return code.value == stillActive;
+    } finally {
+      closeHandle(handle);
+    }
+  } catch (_) {
+    return false;
+  } finally {
+    if (code != null) calloc.free(code);
   }
 }

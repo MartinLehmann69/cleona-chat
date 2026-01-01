@@ -31,6 +31,7 @@
 /// | all pieces together | [budget] B less [reserved] | oldest identifier's oldest pieces evicted |
 /// | pieces per identifier | the `count` of its open | the rest discarded |
 /// | identifiers | [kIdentifiersAtMost] | oldest identifier evicted |
+/// | piece numbers of a transfer in intake ([_Held.known]) | one per piece held, so the budget / 1040 | dropped with the transfer, at eviction and when it is complete |
 /// | answers to `0x54` running at once | [kAnswersAtMost] | the question ignored — it comes again at the asker's next edge |
 /// | one open larger than the budget | refused with count 0 | — |
 ///
@@ -51,6 +52,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mycelium/bulk_disk.dart';
+import 'package:mycelium/bulk_hand_out.dart';
 import 'package:mycelium/bulk_piece.dart';
 import 'package:mycelium/bulk_want.dart' show readCollectWanted;
 import 'package:mycelium/card.dart' show CardAddress;
@@ -76,6 +78,9 @@ class _Held {
   int allowed;
   int onDisk;
   final Map<int, Uint8List> fresh = {};
+
+  /// The pieces on disk, `stripe << 8 | no`; null until an intake needs it.
+  Set<int>? known;
   Timer? quiet;
 
   _Held(this.tag, this.inserted, this.allowed, [this.onDisk = 0]);
@@ -103,15 +108,16 @@ class BulkHolder {
   final bool Function() _proven;
   final bool Function() _serveAllowed;
   final BulkDisk? _disk;
-  final BulkPace _pace;
+
+  /// The passes for collectors, each at its rate (`bulk_hand_out.dart`).
+  final HandOuts handOuts;
   final void Function(Uint8List packet, CardAddress to) _send;
   final void Function(String)? report;
 
   /// The addresses under which this node knows itself (interfaces, the
   /// public address confirmed from outside or granted by the router). An
   /// open counts only with a proof bound to one of them (D-30: once per
-  /// transfer AND holder) — a proof paid for another holder opens nothing
-  /// here.
+  /// transfer AND holder) — a proof for another holder opens nothing.
   final List<CardAddress> Function() _own;
 
   /// Oldest first — the order of eviction.
@@ -142,7 +148,7 @@ class BulkHolder {
         _proven = proven ?? (() => false),
         _serveAllowed = serveAllowed ?? (() => true),
         _disk = budget > 0 ? disk : null,
-        _pace = pace ?? BulkPace() {
+        handOuts = HandOuts(pace ?? BulkPace(), send, report) {
     _load();
   }
 
@@ -180,9 +186,10 @@ class BulkHolder {
     if (p.isEmpty) return;
     if (p[0] == kinds.kBulkCollect) {
       final c = readCollectWanted(p);
-      if (c != null && !_resting) unawaited(_answer(c.tag, from, c.wants, c.says));
+      if (c != null && !_resting) unawaited(_answer(c.tag, from, c.wants, c.says, c.marks));
       return;
     }
+    if (p[0] == kinds.kBulkRate) return handOuts.mark(p, from);
     final open = readOpen(p);
     if (open != null) return _open(open, from);
     final piece = readHoldPiece(p);
@@ -201,9 +208,7 @@ class BulkHolder {
         .where((a) => holdProofCarries(o.tag, o.count, a, o.proof))
         .firstOrNull;
     if (to == null) return;
-    // Without evidenced reachability (§9.4, §11.8a): a phone needs the
-    // family of THIS address open from outside ("a phone whose address the
-    // check of §8.1 found open"), a desktop evidence at all.
+    // Without evidenced reachability (§9.4, §11.8a; rule in the header).
     if (_phone ? !_reachable(to) : !_proven()) {
       _send(heldPacket(o.tag, 0, cls), from);
       return;
@@ -254,18 +259,21 @@ class BulkHolder {
   void _flush(_Held h) {
     final disk = _disk;
     if (disk == null || h.fresh.isEmpty) return;
-    final stored = disk.piecesLoad(h.tag);
-    final have = {for (final s in stored) s.stripe << 8 | s.no};
-    for (final e in h.fresh.entries) {
-      if (have.add(e.key)) {
-        stored.add((stripe: e.key >> 8, no: e.key & 0xFF, sealed: e.value));
-      } else {
-        _used -= kSealedLength; // a repeat of a piece already on disk
-      }
-    }
+    final known = h.known ??= {
+      for (final s in disk.piecesLoad(h.tag)) s.stripe << 8 | s.no
+    };
+    final add = <StoredPiece>[
+      for (final e in h.fresh.entries)
+        if (!known.contains(e.key))
+          (stripe: e.key >> 8, no: e.key & 0xFF, sealed: e.value)
+    ];
+    // If this throws, nothing below ran: the pieces stay in [_Held.fresh].
+    if (add.isNotEmpty) disk.piecesAppend(h.tag, add);
+    _used += (known.length + add.length - h.held) * kSealedLength;
+    h.onDisk = known.length + add.length;
+    known.addAll(h.fresh.keys);
     h.fresh.clear();
-    h.onDisk = stored.length;
-    disk.piecesSave(h.tag, stored);
+    if (h.held >= h.allowed) h.known = null; // complete: nothing more comes
   }
 
   /// Frees [need] bytes by evicting the oldest pieces, never those of
@@ -296,11 +304,10 @@ class BulkHolder {
 
   void _shorten(_Held h, int n) {
     _flush(h);
-    final stored = _disk?.piecesLoad(h.tag) ?? [];
-    final rest = stored.sublist(min(n, stored.length));
-    _used -= (stored.length - rest.length) * kSealedLength;
-    h.onDisk = rest.length;
-    _disk?.piecesSave(h.tag, rest);
+    final left = _disk?.piecesShorten(h.tag, n) ?? 0;
+    _used -= (h.onDisk - left) * kSealedLength;
+    h.onDisk = left;
+    h.known = null;
   }
 
   void _evict(String k) {
@@ -314,8 +321,10 @@ class BulkHolder {
   /// One pass for [to]: every piece held under [tag] of a stripe it [wants],
   /// then the end of the pass (`0x55` with the count, `bulk_piece.dart`) —
   /// the recipient's event to ask again for what is still open (S398-W1).
+  /// [marks]: the collector showed the sign — the pass runs at its own rate
+  /// ([HandOuts], S457 F-6 stage 2).
   Future<void> _answer(Uint8List tag, CardAddress to,
-      bool Function(int stripe) wants, String says) async {
+      bool Function(int stripe) wants, String says, bool marks) async {
     final k = tagHex(tag);
     final h = _held[k];
     if (h == null || h.held == 0) {
@@ -323,37 +332,28 @@ class BulkHolder {
       return;
     }
     final running = '$k@$to';
+    if (marks && _answering.contains(running)) {
+      handOuts.askedAgain(running, wants, says);
+    }
     if (_answering.length >= kAnswersAtMost || !_answering.add(running)) return;
-    final began = DateTime.now();
-    final short = k.substring(0, 8);
-    var sent = 0;
     try {
-      final all = <StoredPiece>[
-        ...?_disk?.piecesLoad(tag),
-        for (final e in h.fresh.entries)
-          (stripe: e.key >> 8, no: e.key & 0xFF, sealed: e.value),
-      ];
-      if (all.isEmpty) {
-        _send(tagPacket(kinds.kBulkNothingHere, tag), to);
-        return;
-      }
-      final pass = [for (final s in all) if (wants(s.stripe)) s];
-      report?.call('Bulk: holder answers $short to $to $says: '
-          '${pass.length} of ${all.length} piece(s)');
-      final step = max(1, pass.length ~/ 10);
-      for (final s in pass) {
-        await _pace.turn();
-        _send(piecePacket((tag: tag, stripe: s.stripe, no: s.no, sealed: s.sealed)),
-            to);
-        if (++sent % step == 0 && sent < pass.length) {
-          report?.call('Bulk: holder $short to $to: $sent of ${pass.length} '
-              'piece(s) sent');
+      HandOutAgain? ask = (wants: wants, says: says, had: const {});
+      while (ask != null) {
+        final a = ask;
+        final all = <StoredPiece>[
+          ...?_disk?.piecesLoad(tag),
+          for (final e in h.fresh.entries)
+            (stripe: e.key >> 8, no: e.key & 0xFF, sealed: e.value),
+        ];
+        if (all.isEmpty) {
+          _send(tagPacket(kinds.kBulkNothingHere, tag), to);
+          return;
         }
+        ask = await handOuts.pass(running, tag, to, [
+          for (final s in all)
+            if (a.wants(s.stripe) && !a.had.contains(s.stripe << 8 | s.no)) s
+        ], all.length, a.says, marks: marks);
       }
-      _send(passEndPacket(tag, sent), to);
-      report?.call('Bulk: holder answered $short to $to: $sent piece(s) in '
-          '${DateTime.now().difference(began).inMilliseconds} ms, end of pass '
-          'sent');
     } finally {
       _answering.remove(running);
     }

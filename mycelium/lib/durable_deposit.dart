@@ -109,8 +109,13 @@ class DurableDeposit {
   int _next = 0;
   bool _over = false;
 
+  /// Acknowledgements this run still has to bring: an object that has one
+  /// from an earlier run lacks a single holder (§16.7).
+  final int need;
+
   DurableDeposit(this.channel, this.object, this._candidates,
-      {required bool Function(String node) isContact,
+      {this.need = kDepositPublished,
+      required bool Function(String node) isContact,
       required DurableSend send,
       required Silence silence,
       required bool Function(String node) capable,
@@ -200,7 +205,7 @@ class DurableDeposit {
           report, hash, channel, from, _acked.length, kDepositPublished);
       _events.add(DepositEvent(_acked.length,
           holder: k, contactHolder: _isContact(k)));
-      if (_acked.length >= kDepositPublished) {
+      if (_acked.length >= need) {
         _close();
       } else if (_next >= _candidates.length && _asks.isEmpty) {
         // S425 N4-2: the last open answer was a receipt and no candidate is
@@ -254,7 +259,7 @@ class DurableDeposit {
   }
 
   /// The node stops.
-  void stop() => _end('stopped');
+  void stop() => _end(kDepositStopped);
 
   bool get over => _over;
 }

@@ -111,7 +111,7 @@
 #include <codecapi.h>
 #include <icodecapi.h>  /* the ICodecAPI interface itself; codecapi.h only has the property GUIDs */
 #include <d3d11.h>
-#include <dxgi1_2.h>    /* IDXGIResource1::CreateSharedHandle, used by cleona_video_get_texture_id */
+#include <dxgi1_2.h>    /* IDXGIResource::GetSharedHandle, the app's texture (S461 V-4) */
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -392,6 +392,16 @@ struct cleona_video_session {
     ID3D11DeviceContext* d3d_ctx;
     ID3D11Texture2D*     tex;
     int32_t              tex_w, tex_h;
+
+    /* The Flutter texture of this run (S461 V-4): registered by the app's
+     * Runner (windows/runner/video_texture.cpp, a GPU surface texture of type
+     * DXGI shared handle) and handed in with
+     * cleona_video_windows_attach_texture(); valid from that call until
+     * stop(). After every upload frame_fn gets the shared handle of `tex`. */
+    int64_t texture_id;
+    int32_t texture_id_valid;
+    void  (*frame_fn)(void* ctx, void* shared_handle, int32_t width, int32_t height);
+    void*   frame_ctx;
 
     /* capture+encode thread */
     HANDLE   capenc_thread;
@@ -792,10 +802,38 @@ static HRESULT wv_ensure_texture(cleona_video_session_t* s, UINT32 w, UINT32 h) 
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    /* S461 V-4: the Flutter engine opens this texture on ITS device through
+     * a legacy DXGI shared handle (ANGLE's EGL_D3D_TEXTURE_2D_SHARE_HANDLE),
+     * which needs MISC_SHARED and a render-target-capable BGRA texture. */
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
     HRESULT hr = ID3D11Device_CreateTexture2D(s->d3d_device, &desc, NULL, &s->tex);
     if (SUCCEEDED(hr)) { s->tex_w = (int32_t)w; s->tex_h = (int32_t)h; }
     return hr;
+}
+
+/* The legacy shared handle of `tex` (IDXGIResource::GetSharedHandle) — owned
+ * by the texture, not to be closed. NULL when the texture has none. */
+static HANDLE wv_shared_handle_locked(cleona_video_session_t* s) {
+    if (!s->tex) return NULL;
+    IDXGIResource* res = NULL;
+    HANDLE shared = NULL;
+    if (SUCCEEDED(ID3D11Texture2D_QueryInterface(s->tex, &IID_IDXGIResource, (void**)&res)) && res) {
+        if (FAILED(IDXGIResource_GetSharedHandle(res, &shared))) shared = NULL;
+        IDXGIResource_Release(res);
+    }
+    return shared;
+}
+
+/* After an upload: the picture to the app's texture (S461 V-4). The flush
+ * hands the copy to the GPU before the engine's device reads the shared
+ * texture. Caller holds s->lock. */
+static void wv_publish_frame_locked(cleona_video_session_t* s) {
+    if (!s->frame_fn || !s->tex) return;
+    ID3D11DeviceContext_Flush(s->d3d_ctx);
+    HANDLE shared = wv_shared_handle_locked(s);
+    if (!shared) return;
+    s->frame_fn(s->frame_ctx, (void*)shared, s->tex_w, s->tex_h);
 }
 
 /* Plain BT.601 NV12 -> BGRA8, CPU-side. The only pixel-format conversion this
@@ -1309,6 +1347,11 @@ CLEONA_VIDEO_API void cleona_video_stop(cleona_video_session_t* s) {
     EnterCriticalSection(&s->lock);
     s->ring_head = s->ring_count = 0;
     s->awaiting_keyframe = 1; /* decoder keyframe state resets on stop (cleona_video.h) */
+    /* The texture belongs to one run (S461 V-4): after stop() the backend no
+     * longer calls the Runner, which may then drop it. */
+    s->texture_id_valid = 0;
+    s->frame_fn = NULL;
+    s->frame_ctx = NULL;
     LeaveCriticalSection(&s->lock);
     if (s->ring_event) SetEvent(s->ring_event); /* release any waiting reader */
 }
@@ -1460,6 +1503,7 @@ CLEONA_VIDEO_API int32_t cleona_video_submit_encoded(cleona_video_session_t* s,
                     if (s->tex) {
                         UINT32 y_stride = tw;   /* NV12 tightly packed, as requested from the decoder */
                         wv_nv12_to_bgra_upload(s, gp, tw, th, y_stride, y_stride);
+                        wv_publish_frame_locked(s);
                     }
                     LeaveCriticalSection(&s->lock);
                     IMFMediaBuffer_Unlock(gb);
@@ -1481,29 +1525,47 @@ CLEONA_VIDEO_API int32_t cleona_video_submit_encoded(cleona_video_session_t* s,
     return accepted_ok ? CLEONA_VIDEO_SUBMIT_ACCEPTED : CLEONA_VIDEO_ERR_DECODE;
 }
 
+/* The texture id is the FLUTTER texture id the app's Runner registered and
+ * handed in with cleona_video_windows_attach_texture() (S461 V-4). Until
+ * S461 this returned a freshly created DXGI NT handle on every call — no
+ * Flutter texture id (a Texture widget could not show it) and one leaked
+ * handle per call. Before the attach, and in every process without a Flutter
+ * engine (daemon, tests, the conformance harness), there is no texture
+ * path: ERR_UNSUPPORTED, as the ABI prescribes. */
 CLEONA_VIDEO_API int32_t cleona_video_get_texture_id(cleona_video_session_t* s, int64_t* out_id) {
     if (!s || !out_id) return CLEONA_VIDEO_ERR_INVALID;
     EnterCriticalSection(&s->lock);
     if (s->state != ST_RUNNING) { LeaveCriticalSection(&s->lock); return CLEONA_VIDEO_ERR_STATE; }
-    if (!s->tex) { LeaveCriticalSection(&s->lock); return CLEONA_VIDEO_ERR_UNSUPPORTED; }
-    /* A DXGI shared NT handle, not a raw pointer: it survives being handed to
-     * a different D3D11 device via IDXGIResource1::CreateSharedHandle /
-     * OpenSharedResource1, which is the realistic cross-process shape on
-     * Windows Desktop (daemon + GUI as separate processes, project structure
-     * "Windows Desktop (Daemon + GUI via IPC/TCP...)"). Wiring that handle
-     * through to the Flutter engine's external-texture registry is V2.3's
-     * job (lib/main.dart video factory, out of this package's ownership,
-     * SPEC §7 "V2.3 — Video-Integration"); this ABI only has to hand back a
-     * stable, meaningful id while running, which it does. */
-    IDXGIResource1* dxgi_res = NULL;
-    HANDLE shared = NULL;
-    if (SUCCEEDED(ID3D11Texture2D_QueryInterface(s->tex, &IID_IDXGIResource1, (void**)&dxgi_res)) && dxgi_res) {
-        IDXGIResource1_CreateSharedHandle(dxgi_res, NULL, DXGI_SHARED_RESOURCE_READ, NULL, &shared);
-        IDXGIResource1_Release(dxgi_res);
-    }
+    if (!s->texture_id_valid) { LeaveCriticalSection(&s->lock); return CLEONA_VIDEO_ERR_UNSUPPORTED; }
+    *out_id = s->texture_id;
     LeaveCriticalSection(&s->lock);
-    if (!shared) return CLEONA_VIDEO_ERR_UNSUPPORTED;
-    *out_id = (int64_t)(intptr_t)shared;
+    return CLEONA_VIDEO_OK;
+}
+
+/* Hands this run's Flutter texture to the session (S461 V-4; the Windows
+ * counterpart of cleona_video_apple_attach_texture). Not part of the ABI in
+ * cleona_video.h: only the app's Runner can register a texture. `on_frame`
+ * gets the legacy DXGI shared handle of the decoded picture after every
+ * upload (it changes when the picture's size changes). Returns OK,
+ * ERR_INVALID (NULL argument) or ERR_STATE (not running, or a texture is
+ * already attached for this run). */
+CLEONA_VIDEO_API int32_t cleona_video_windows_attach_texture(
+        cleona_video_session_t* s, int64_t texture_id,
+        void (*on_frame)(void* ctx, void* shared_handle, int32_t width, int32_t height),
+        void* ctx) {
+    if (!s || !on_frame || !ctx) return CLEONA_VIDEO_ERR_INVALID;
+    EnterCriticalSection(&s->lock);
+    if (s->state != ST_RUNNING || s->texture_id_valid) {
+        LeaveCriticalSection(&s->lock);
+        return CLEONA_VIDEO_ERR_STATE;
+    }
+    s->texture_id = texture_id;
+    s->texture_id_valid = 1;
+    s->frame_fn = on_frame;
+    s->frame_ctx = ctx;
+    /* A picture decoded before the texture existed is shown at once. */
+    if (s->frames_decoded > 0) wv_publish_frame_locked(s);
+    LeaveCriticalSection(&s->lock);
     return CLEONA_VIDEO_OK;
 }
 

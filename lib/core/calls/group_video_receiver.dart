@@ -63,13 +63,32 @@ class PeerVideoState {
   }
 }
 
+/// What the call service hands the group video side (S461 V-1): the members
+/// `CallService` uses, nothing more. In-process (Android, iOS) it is the
+/// [GroupVideoReceiver] itself; in the desktop daemon it is the relay's
+/// stand-in (`ipc_video_relay.dart`), which forwards every call to the
+/// window process, where the decoder and its textures live (§17.5, N-1:
+/// "camera, codec and picture in the window process").
+abstract interface class GroupVideoInput {
+  /// This peer's video is renderable under the texture id, or gone (null).
+  set onPeerTexture(void Function(String senderHex, int? textureId)? f);
+
+  /// This peer's decoder needs a keyframe (the caller signals the sender).
+  set onKeyframeNeeded(void Function(String senderHex)? f);
+
+  void setPeerSendKey(String senderUserHex, Uint8List key);
+  void addFragment(String senderHex, Uint8List body);
+  void removePeer(String nodeIdHex);
+  void dispose();
+}
+
 /// Receives and decodes video from multiple group call participants.
 ///
 /// Incoming frames are decrypted with the sender's own media key (§10.2.1) and
 /// handed to that peer's decoder. The decoded picture never enters Dart: it is
 /// rendered into the peer's texture below the ABI, and [onPeerTexture] reports
 /// the id the UI needs.
-class GroupVideoReceiver {
+class GroupVideoReceiver implements GroupVideoInput {
   // §10.2.1 per-sender media keys: senderUserId-hex -> their announced key.
   final Map<String, Uint8List> _peerSendKeys = {};
   final CLogger _log;
@@ -82,10 +101,12 @@ class GroupVideoReceiver {
 
   /// Callback: this peer's video is renderable under [textureId], or is gone
   /// again when [textureId] is null. Fires on change only.
+  @override
   void Function(String senderHex, int? textureId)? onPeerTexture;
 
   /// Callback: this peer's decoder needs a keyframe. The caller signals the
   /// peer — asking for one is signalling, not something the video ABI does.
+  @override
   void Function(String senderHex)? onKeyframeNeeded;
 
   GroupVideoReceiver({
@@ -93,6 +114,7 @@ class GroupVideoReceiver {
   }) : _log = CLogger.get('group-video-rx', profileDir: profileDir);
 
   /// Register an authenticated peer's secret media key (decrypt side, §10.2.1).
+  @override
   void setPeerSendKey(String senderUserHex, Uint8List key) {
     _peerSendKeys[senderUserHex] = key;
   }
@@ -106,6 +128,7 @@ class GroupVideoReceiver {
   /// Feeds one group media body — a whole serialized `VideoFrame` or one
   /// fragment of it. The decoder sees whole frames only; a keyframe that did
   /// not arrive whole asks its sender for a new one (no resend, §17.6).
+  @override
   void addFragment(String senderHex, Uint8List body) {
     if (_disposed) return;
     final reassembler = _reassemblers.putIfAbsent(
@@ -292,6 +315,7 @@ class GroupVideoReceiver {
   }
 
   /// Remove a peer (left/crashed).
+  @override
   void removePeer(String nodeIdHex) {
     final peer = _peers.remove(nodeIdHex);
     if (peer != null) {
@@ -314,6 +338,7 @@ class GroupVideoReceiver {
   int? textureIdFor(String nodeIdHex) => _peers[nodeIdHex]?.textureId;
 
   /// Dispose all sessions.
+  @override
   void dispose() {
     _disposed = true;
     for (final entry in _peers.entries) {

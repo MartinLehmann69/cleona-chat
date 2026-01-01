@@ -8,6 +8,7 @@ import 'package:cleona/core/service/harvest_event.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/generated/proto/app_payloads.pb.dart' as proto;
 import 'package:cleona/generated/proto/transport.pb.dart' as proto;
+import 'package:mycelium/mailbox.dart' show Mailbox;
 
 /// Shared context interface for extracted service modules.
 ///
@@ -118,11 +119,14 @@ abstract class ServiceContext {
   /// S366 — the collections that used to have a JSON file each.
   MessageStore get store;
 
+  /// [messageId]: the wire identifier of this leg, when a message of the own
+  /// history tracks it (`UiMessage.fanoutLegs`); otherwise one is drawn.
   Future<void> sendEncryptedPayload(
     Uint8List recipientUserId,
     proto.MessageType messageType,
     Uint8List payload, {
     Uint8List? groupId,
+    Uint8List? messageId,
   });
 
   void addMessageToConversation(String conversationId, UiMessage msg,
@@ -132,8 +136,17 @@ abstract class ServiceContext {
   /// key — once, deposited and nudged. Returns the members still to be
   /// served on pairwise legs, or `null` when the group or channel runs on
   /// pairwise legs here.
+  ///
+  /// [msg]: the message of the own history this post carries (the own poll
+  /// card, S459 KS-2) — it takes the state of the placing (§16.2.3).
   Future<Set<String>?> sharedKeyServe(
-      String groupIdHex, proto.MessageType messageType, Uint8List payload);
+      String groupIdHex, proto.MessageType messageType, Uint8List payload,
+      {UiMessage? msg});
+
+  /// §9.1, §16.2.3: the legs in `msg.fanoutLegs` were recorded or sent —
+  /// indexed for their receipts, the display set to the weakest leg (a post
+  /// on the shared key keeps the state of its placing), written to the store.
+  void outgoingLegsChanged(UiMessage msg);
 
   /// §16.2.2 (D-152): the epoch and hash a frame into [entityIdHex] carries
   /// (fields 18/19), so that a member that does not see the sender's role
@@ -157,4 +170,15 @@ abstract class ServiceContext {
   /// creator, who publishes the tally — a private channel, and a group in
   /// announcement mode on the shared key.
   bool tallyAtCreator(String entityIdHex);
+
+  /// §16.2.5 "Mixed operation within 4.2": the capability bits [hex] showed
+  /// in its last notice (0: none received).
+  int capabilitiesOf(String hex);
+
+  /// The capability bits this identity shows.
+  int get ownCapabilities;
+
+  /// The mycelium mailbox of this identity (§18.4.2 vote box), `null` while
+  /// none is attached.
+  Mailbox? get myceliumMailbox;
 }

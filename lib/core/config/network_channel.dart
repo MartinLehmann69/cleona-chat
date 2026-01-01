@@ -10,9 +10,8 @@
 /// V4 keeps the channel and drops the secret: `kNetworkChannel` is a public
 /// constant that feeds the link KDF (architecture v4 §2.7), and the
 /// separation it provides is operational, not a security boundary. Splitting
-/// it out is part of AP-1a (architecture v4_2 §30.4, WP-2) so that
-/// `clogger.dart` — the most-imported file in the project — can leave the
-/// network layer without dragging the secret material along.
+/// it out lets `clogger.dart` — the most-imported file in the project — do
+/// without the secret material.
 library;
 
 import 'dart:convert';

@@ -25,12 +25,24 @@
 /// nobody). Released at the next event of the flow — no clock of its own.
 ///
 /// **Nothing is evicted** (§20.2). Single-part packets never wait. The
-/// node's own transmissions wait in order, without a bound: what the node
-/// has accepted for sending (R-1). Others' transmissions — forwarding
+/// node's own transmissions wait without a bound: what the node has accepted
+/// for sending (R-1) — messages in order, acknowledgements in order, and a
+/// message before a waiting acknowledgement ([_queueMessage], owner S477
+/// E-13): behind hundreds of them an invitation waited 17 s (S477 U-1). The
+/// two take turns, so no acknowledgement waits for ever; the sender it is
+/// for would repeat its step 1 and count the address as failed (§11.3a). An
+/// acknowledgement for a message whose acknowledgement still waits does not
+/// join the row: both end with that one. Others' transmissions — forwarding
 /// (§8.1), a holder handing out (§8.2) — have a stated bound per target
 /// ([kForeignWaitingPerHop], [kForeignWaitingBytesPerHop]); beyond it the
 /// offer is refused at once ([SendEnd.refused]): the forwarder answers
 /// `0x21`, the holder hands out later — an open refusal, never a silent loss.
+///
+/// **Withdrawn is not evicted** (§7.1, §9.3; S473 TS-1). A waiting one whose
+/// sending has ended — acknowledged, or given up because a newer sending
+/// replaced it — has nothing left to carry. It is asked at the moment it
+/// would start ([Transmission.ended]), ends [SendEnd.withdrawn], and the
+/// next one starts at once. One that has begun is never withdrawn.
 ///
 /// **What it costs, named.** One packet (the end mark, 1200 B in the shell)
 /// per transmission of two or more parts; one round trip per transmission
@@ -42,26 +54,11 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:mycelium/split_trace.dart' show traceSplitEnd, traceSplitKeptEnd;
+import 'package:mycelium/split_trace.dart'
+    show traceSplitEnd, traceSplitKeptEnd, traceSplitWithdrawn;
+import 'package:mycelium/transmission.dart';
 
-/// How a send ended — what the caller of `Splitter.send` learns.
-enum SendEnd {
-  /// One part, handed to the shell under a standing link, or released by
-  /// the shell when its handshake completed; nothing waits for it.
-  sent,
-
-  /// The recipient's end mark arrived: it holds the transmission whole.
-  delivered,
-
-  /// Neither end mark nor request within the quiet period after the last part.
-  unconfirmed,
-
-  /// Others' transmission beyond the bound per target (§20.2): not taken.
-  refused,
-
-  /// The next hop did not answer the shell's handshake, or the node stopped.
-  unreachable,
-}
+export 'package:mycelium/transmission.dart';
 
 /// Others' transmissions waiting for one next hop — count and bytes
 /// (§20.2 row "others' transmissions waiting for their next hop").
@@ -74,64 +71,17 @@ enum SendEnd {
 const int kForeignWaitingPerHop = 128;
 const int kForeignWaitingBytesPerHop = 1 << 20;
 
-/// The flow key of a next hop — the same form as the shell's.
-String hopKey(InternetAddress a, int port) => '${a.address}:$port';
-
-/// One transmission of two or more parts on its way to one next hop.
-class Transmission {
-  final List<Uint8List> parts; // full packets incl. header, index = seq no.
-  final InternetAddress target;
-  final int targetPort;
-
-  /// The bytes the caller handed over — what the bound of others counts.
-  final int bytes;
-  final bool foreign;
-  final Completer<SendEnd> _end = Completer();
-  DateTime _started = DateTime(0);
-
-  /// How it ended; `null` while it runs or waits.
-  SendEnd? how;
-
-  /// Read only by the TRACE line of its end (`split_trace.dart`, S412 D-1):
-  /// when parts last went to the shell, requests answered, parts sent again,
-  /// parts the socket did not take.
-  DateTime lastOut = DateTime(0);
-  int requests = 0, again = 0, notTaken = 0;
-
-  /// Requests answered after it ended for its flow (D-90) — read only by
-  /// the TRACE line of its release.
-  int late = 0;
-  DateTime get started => _started;
-
-  /// The hop gave up, or the drop deadline passed: a send loop still handing
-  /// parts to the shell stops. The node's stop does not set it (R-1).
-  bool cut = false;
-
-  Transmission(this.parts, this.target, this.targetPort, this.bytes, this.foreign);
-
-  Future<SendEnd> get end => _end.future;
-  String get hop => hopKey(target, targetPort);
-
-  void _close(SendEnd end) {
-    if (_end.isCompleted) return;
-    how = end;
-    _end.complete(end);
-  }
-
-  bool isIdentifier(Uint8List id) {
-    for (var i = 0; i < 8; i++) {
-      if (parts.first[i] != id[i]) return false;
-    }
-    return true;
-  }
-}
-
 class _Row {
   Transmission? running;
   final Queue<Transmission> waiting = Queue();
   int foreignWaiting = 0;
   int foreignBytes = 0;
   Timer? quiet;
+
+  /// Whether the own transmission that began last was a message placed before
+  /// an acknowledgement ([Transmission.ahead]): then it is the
+  /// acknowledgement's turn.
+  bool ahead = false;
 
   /// The last transmission that ended unconfirmed, still answerable (D-90).
   Transmission? kept;
@@ -158,6 +108,8 @@ class SplitFlow {
   int unconfirmed = 0;
   int refused = 0;
   int unreachable = 0;
+  int withdrawn = 0;
+  int acknowledgements = 0, joined = 0; // own ones handed over; of these: one for the same message waited
 
   SplitFlow(this._start, this._held, this._report,
       {required this.quietAfter, required this.dropAfter});
@@ -184,8 +136,11 @@ class SplitFlow {
         row.foreignBytes + bytes > kForeignWaitingBytesPerHop;
   }
 
-  Future<SendEnd> offer(List<Uint8List> parts, InternetAddress target, int port,
-      int bytes, {bool foreign = false}) {
+  /// [ended]: whether the sending of these parts has ended — asked when a
+  /// waiting one would start (see the head of this file) and when an own
+  /// message looks for its place. [acknowledges], [same]: see [Transmission].
+  Future<SendEnd> offer(List<Uint8List> parts, InternetAddress target, int port, int bytes,
+      {bool foreign = false, bool Function()? ended, bool acknowledges = false, String? same}) {
     _sweep();
     if (foreign && refuses(target, port, bytes)) {
       refused++;
@@ -193,18 +148,57 @@ class SplitFlow {
           '${hopKey(target, port)} refused — the bound per target is reached (§20.2)');
       return Future.value(SendEnd.refused);
     }
-    final t = Transmission(parts, target, port, bytes, foreign);
+    final t = Transmission(parts, target, port, bytes, foreign,
+        ended: ended, acknowledges: acknowledges && !foreign, same: foreign ? null : same);
+    if (t.acknowledges) acknowledgements++;
     final row = _rows.putIfAbsent(t.hop, _Row.new);
     if (row.running == null) {
       _run(row, t);
       return t.end;
     }
-    row.waiting.add(t);
+    if (t.alreadyIn(row.waiting) case final w?) {
+      joined++;
+      return w.end;
+    }
+    foreign || t.acknowledges ? row.waiting.add(t) : _queueMessage(row, t);
     if (foreign) {
       row.foreignWaiting++;
       row.foreignBytes += bytes;
     }
     return t.end;
+  }
+
+  /// The own message [t] takes its place among what waits (§20.2): behind the
+  /// last own message, there in place of the first acknowledgement — or of
+  /// the second, when the own transmission before the first is itself a
+  /// message placed so. The acknowledgements from there on move back by one
+  /// of their places, the last to the end; without one [t] goes to the end.
+  ///
+  /// So between two messages placed ahead there is always an acknowledgement:
+  /// one with n others before it lets at most n + 1 later messages pass.
+  /// Others' transmissions keep their place exactly. One whose sending has
+  /// ended will not begin ([_finish]) and counts for nothing here.
+  void _queueMessage(_Row row, Transmission t) {
+    final all = row.waiting.toList();
+    final own = [
+      for (var i = 0; i < all.length; i++)
+        if (!all[i].foreign && !all[i].over) i
+    ];
+    final last = own.lastIndexWhere((i) => !all[i].acknowledges);
+    final turn = last < 0 ? row.ahead : all[own[last]].ahead;
+    final place = last + (turn ? 2 : 1); // behind [last] only acknowledgements
+    if (place >= own.length) return row.waiting.add(t);
+    t.ahead = true;
+    var moving = t;
+    for (final i in own.skip(place)) {
+      final was = all[i];
+      all[i] = moving;
+      moving = was;
+    }
+    row.waiting
+      ..clear()
+      ..addAll(all)
+      ..add(moving);
   }
 
   /// A single part the shell holds for [target]'s handshake: ends
@@ -251,6 +245,7 @@ class SplitFlow {
   void endMark(Transmission t) {
     final row = _rows[t.hop];
     if (row == null) return;
+    t.arrivedWhole(); // an answer, also for a kept one (§11.3a, §11.8.4)
     if (identical(row.running, t)) return _finish(t.hop, row, SendEnd.delivered);
     if (identical(row.kept, t)) _release(t.hop, row, 'its end mark');
   }
@@ -290,7 +285,7 @@ class SplitFlow {
     unreachable += all.length + row.held.length;
     for (final t in all) {
       t.cut = true;
-      t._close(SendEnd.unreachable);
+      t.close(SendEnd.unreachable);
     }
     _report('Split: $hop does not answer — ${all.length} transmission(s), '
         '${all.fold<int>(0, (a, t) => a + t.bytes)} B and ${row.held.length} '
@@ -304,7 +299,7 @@ class SplitFlow {
       row.quiet?.cancel();
       row.kept?.cut = true;
       for (final t in [if (row.running != null) row.running!, ...row.waiting]) {
-        t._close(SendEnd.unreachable);
+        t.close(SendEnd.unreachable);
       }
       for (final c in row.held) {
         c.complete(SendEnd.unreachable);
@@ -315,7 +310,8 @@ class SplitFlow {
 
   void _run(_Row row, Transmission t) {
     row.running = t;
-    t._started = DateTime.now();
+    if (!t.foreign) row.ahead = t.ahead;
+    t.started = DateTime.now();
     _quiet(t.hop, row);
     _start(t);
   }
@@ -326,7 +322,7 @@ class SplitFlow {
       row.quiet = null;
       final t = row.running;
       if (t == null || !identical(_rows[hop], row)) return;
-      final over = DateTime.now().difference(t._started) > dropAfter;
+      final over = DateTime.now().difference(t.started) > dropAfter;
       if (!over && _held(t.target, t.targetPort)) {
         _quiet(hop, row); // not left yet: the handshake decides
         return;
@@ -350,17 +346,19 @@ class SplitFlow {
       if (!t.cut) _keep(row, t); // still answerable until its 30 s (D-90)
     }
     traceSplitEnd(_report, t, how); // only when it was not clean (S412 D-1)
-    t._close(how);
-    if (row.waiting.isEmpty) {
-      if (row.empty) _rows.remove(hop);
-      return;
+    t.close(how);
+    while (row.waiting.isNotEmpty) {
+      final next = row.waiting.removeFirst();
+      if (next.foreign) {
+        row.foreignWaiting--;
+        row.foreignBytes -= next.bytes;
+      }
+      if (!next.over) return _run(row, next);
+      withdrawn++; // its sending ended while it waited (§7.1): no part leaves
+      traceSplitWithdrawn(_report, next);
+      next.close(SendEnd.withdrawn);
     }
-    final next = row.waiting.removeFirst();
-    if (next.foreign) {
-      row.foreignWaiting--;
-      row.foreignBytes -= next.bytes;
-    }
-    _run(row, next);
+    if (row.empty) _rows.remove(hop);
   }
 
   /// [t] ended unconfirmed and is kept; an earlier kept one gives way (D-90).

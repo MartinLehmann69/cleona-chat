@@ -3,11 +3,11 @@
 ///
 /// A separate file for the line budget of `mailbox.dart`, and because the
 /// book is a view onto the mailbox, not a second store: what it holds is
-/// [Mailbox.contacts], what it adopts goes through [Mailbox.contactRemember]
-/// — the ONE path that writes an address, with its adoption rule, its edge
-/// for the groups and its re-dispatch of what rests for that contact
-/// ("every open own message to that party is sealed again against the new
-/// address", §4.5.4).
+/// [Mailbox.contacts], what it adopts goes through [Mailbox.contactPut], with
+/// the adoption rule of the memory, between the two halves of the
+/// re-dispatch: first the placings go ([MailboxOutbound.placingsGo]), then
+/// the address is stored, then "every open own message to that party is
+/// sealed again against the new address" (§4.5.4).
 library;
 
 import 'dart:typed_data';
@@ -39,7 +39,11 @@ class _MailboxBook implements AnchorBook {
   void adopt(Address fresh) {
     _m.report?.call('keys of ${identifierFrom(fresh).substring(0, 8)} '
         'adopted by their rotation chain (${fresh.chain.length} link(s))');
-    _m.contactRemember(fresh);
+    final k = _contact(fresh.identifier);
+    if (k == null) return;
+    _m.placingsGo(only: k.address); // §9.3: before the new keys are stored
+    // Without an edge of its own: the one below seals everything again.
+    _m.contactPut(k.withAddress(fresh));
     // §4.5.4: "every open own message to that party is sealed again against
     // the new address" — also those still running under the old one.
     _m.giveUpAgain(only: fresh, reseal: true);

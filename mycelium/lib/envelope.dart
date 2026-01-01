@@ -326,7 +326,7 @@ class Envelope {
       held?.call(accepted);
       pairs.tagShown(accepted);
       if (pairs case final EnvelopeTagHeld h) h.tagHeld(accepted, under); // D-131
-      return (plaintext: plaintext, sender: accepted, tagged: true, keySigned: keySigned);
+      return (plaintext: plaintext, sender: accepted, tagged: true, keySigned: keySigned, keyProof: keySigned ? keyProofOf(sender, keyFieldsIn(keyFields, plaintext), keySig) : null);
     }
     if (p + _edSigLength > inside.length) {
       throw EnvelopeBroken('inside too short: ${inside.length} B');
@@ -355,7 +355,7 @@ class Envelope {
     final accepted = senderAccept(recipient.book, sender);
     held?.call(accepted);
     if (envelopePairsOf(recipient) case final EnvelopeSignedHeld h) h.signedHeld(accepted); // D-131
-    return (plaintext: plaintext, sender: accepted, tagged: false, keySigned: false);
+    return (plaintext: plaintext, sender: accepted, tagged: false, keySigned: false, keyProof: null);
   }
 
   /// What is signed: header code, the complete sender address, the

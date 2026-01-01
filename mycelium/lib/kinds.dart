@@ -4,12 +4,10 @@
 /// Every packet begins with a byte that says what it is. Whoever needs a
 /// new kind enters it HERE and nowhere else.
 ///
-/// That this file exists has a measured cause: three modules
-/// had independently of each other claimed 0x40 and 0x41 for themselves —
-/// the outside route, the media lane and the groups. On the same socket
-/// that means a packet lands at the wrong recipient. It was
-/// found only during wiring; as long as every module was an island,
-/// nobody could see it.
+/// That this file exists has a measured cause: three modules had independently of each other claimed
+/// 0x40 and 0x41 for themselves — the outside route, the media lane and the groups. On the same socket
+/// that means a packet lands at the wrong recipient. It was found only during wiring; as long as every
+/// module was an island, nobody could see it.
 ///
 /// Ranges, so that a new module does not have to guess again:
 ///
@@ -25,7 +23,8 @@
 /// | 0x70-0x7F | update (software update) |
 /// | 0x80-0x8F | enrolment of an own device (§14.6.1) |
 /// | 0x90-0x9F | durable objects (§16.0) |
-/// | 0xA0-0xFF | free |
+/// | 0xA0-0xAF | address records at stable neighbours, slice directory (S457) |
+/// | 0xB0-0xFF | free |
 ///
 /// The neighbour search (`neighbours.dart`) does NOT belong here: it has its
 /// own socket on port 41341 and thus its own number space.
@@ -42,32 +41,17 @@ const int kReceiptFirstContact = 0x05;
 const int kMessage = 0x10;
 const int kDeliveryReceipt = 0x11;
 
-// 0x15 (the publication of a new KEM generation, with its mode byte) is
-// gone (S398): the ONE rotation notice is the application's
-// KEY_ROTATION_BROADCAST, an ordinary message whose envelope carries the
-// new address and whose signed body carries the mode (§4.5.4). Nothing has
-// sent 0x15 since `f025ab9f`; a packet of this kind is now an unexpected
-// kind like any unassigned number. Not reused.
-
+// 0x15 (KEM generation notice) gone (S398): the one rotation notice is KEY_ROTATION_BROADCAST.
 /// Pair notices (proposal M, S391): ordinary sealed
 /// messages to ONE contact, receipted like any, without a history entry.
-/// Plaintext = identifier 8 B ‖ payload (`mailbox_pair.dart`).
-///
-/// The public day keys of the next 31 days (§8.2 of the
+/// Plaintext = identifier 8 B ‖ payload (`mailbox_pair.dart`). The public day keys of the next 31 days (§8.2 of the
 /// proposal): count 1 B, per day u32 ‖ 32 B.
 const int kDayKey = 0x16;
 
-// 0x17 (the notice "my new fixed neighbour") is gone: the fixed neighbours
-// ride sealed in every message and acknowledgement (`message.dart`,
-// proposal "contacts as fixed neighbours" rule 5). Not reused.
+// 0x17 ("my new fixed neighbour") is gone: the list rides in every message (`message.dart`).
 
 // ── Amendments to an existing message (amendment.dart) ─────────
-//
-// All three refer to a message that already exists, and
-// carry its identifier. They are NOT delivery states: there are four,
-// and that is how it stays. A read mark is a mark, not a state —
-// delivery and reading are two different statements, and a
-// read mark not sent is not a delivery error.
+// They refer to an existing message by its identifier and are NOT delivery states.
 const int kReaction = 0x12;
 const int kEdit = 0x13;
 const int kReadMark = 0x14;
@@ -86,9 +70,8 @@ const int kNothingThere = 0x34;
 const int kCollectTask = 0x35;
 /// The collector's answer: identifier, random value, bundle, Ed25519 signature.
 const int kCollectProof = 0x36;
-/// The holder's refusal of a proof — `0x37 | value (16 B) | request (8 B)`: this value is not
-/// handed out now (invalid, expired or unknown task, or the hand-out stopped).
-/// A holder never stays silent to a request (S399 step 4, owner 30.09.2026).
+/// Holder's refusal `0x37 | value 16 | request 8`: not handed out now (invalid, expired or
+/// unknown task, or stopped); a holder never stays silent to a request (S399, 30.09.2026).
 const int kRefused = 0x37;
 
 // ── Outside route (outside_route.dart) ────────────────────────────────────
@@ -157,6 +140,8 @@ const int kStreamJoin = 0x58;
 const int kStreamFrame = 0x59;
 /// Lane 2: the recipient's missing list, done, give-up or mark.
 const int kStreamMissing = 0x5A;
+/// Lane 3 hand-out rate (`bulk_rate.dart`, S457 F-6 stage 2): the holder's head, the collector's mark.
+const int kBulkRate = 0x5B;
 
 // ── Groups and channels on the shared key (§16.2.5, `channel_*.dart`) ──
 //
@@ -259,6 +244,13 @@ const int kDurableFingerprintAnswer = 0x98;
 const int kDurableAttested = 0x99;
 const int kDurableOpenFetch = 0x9A;
 const int kDurableOpenPart = 0x9B;
+// ── Stable records, slice directory (`stable_record.dart`, S457; 4.2.8–4.2.10 drop them) ──
+const int kRecordHold = 0xA0;
+const int kRecordHeld = 0xA1;
+const int kRecordLookup = 0xA2;
+const int kRecordFound = 0xA3;
+const int kSliceAsk = 0xA4;
+const int kSlice = 0xA5;
 /// All assigned numbers — the self-test records that none
 /// occurs twice.
 const List<int> allKinds = [
@@ -275,7 +267,7 @@ const List<int> allKinds = [
   kIsMyFamilyOpen, kTryFromHere, kOpen,
   kWhoAreYou, kIAm,
   kMediaAnnouncement, kMediaPiece,
-  kBulkHold, kBulkHeld, kBulkCollect, kBulkNothingHere,
+  kBulkHold, kBulkHeld, kBulkCollect, kBulkNothingHere, kBulkRate,
   kStreamAsk, kStreamAnswer, kStreamJoin, kStreamFrame, kStreamMissing,
   kChannelHold, kChannelHeld, kChannelQuestion, kChannelSame, kChannelList,
   kChannelFetch, kChannelEntry, kChannelEnd, kChannelNudge,
@@ -284,6 +276,7 @@ const List<int> allKinds = [
   kDurableDeposit, kDurableDeposited, kDurableFetch, kDurablePiece, kDurableNotHeld,
   kDurableStockAsk, kDurableStockAnswer, kDurableFingerprintAsk, kDurableFingerprintAnswer,
   kDurableAttested, kDurableOpenFetch, kDurableOpenPart,
+  kRecordHold, kRecordHeld, kRecordLookup, kRecordFound, kSliceAsk, kSlice,
 ];
 
 // ── Groups of kinds ────────────────────────────────────────────────
@@ -325,6 +318,7 @@ bool isGroup(int s) => s >= 0x60 && s <= 0x6F;
 bool isUpdate(int s) => s >= 0x70 && s <= 0x7F;
 bool isEnrolment(int s) => s >= 0x80 && s <= 0x8F;
 bool isDurable(int s) => s >= 0x90 && s <= 0x9F;
+bool isStableRecord(int s) => s >= kRecordHold && s <= kSlice;
 
 // ── Content bytes of the cover packet (cover_stream_content.dart, S391) ─────────
 //
@@ -334,20 +328,20 @@ bool isDurable(int s) => s >= 0x90 && s <= 0x9F;
 const int kCoverFill = 0x00;
 const int kCoverPiece = 0x01;
 const int kCoverEntries = 0x02;
-// 0x03 (code registration in a cover packet, S391) is gone (F-B, owner 06.10.2026): cover carries
-// update pieces and address entries only (§5.5); registration is `0x24`/`0x25`. Discarded, not reused.
+// 0x03 (code registration in cover, S391) is gone (F-B, 06.10.2026): registration is `0x24`/`0x25`; not reused.
 
 /// Keep-alive (§8.1): device code 16 B | token 8 B — so that the fixed
 /// neighbour can follow a move and report it (`mapping_echo.dart`).
 const int kCoverKeepAlive = 0x04;
-
 /// Durable-object identifiers (§5.5, §16.0): count 1 | count × 20 B.
 const int kCoverIdentifiers = 0x05;
-
-/// One whole object of the moderation channel (§5.5, §16.5 "Feed-in"):
-/// length u16 LE | the framed object without its attestations
-/// (`cover_moderation.dart`). Older 4.2 readers treat it as fill.
+/// One whole object of the moderation channel (§5.5, §16.5 "Feed-in"): length u16 LE | the framed
+/// object without its attestations (`cover_moderation.dart`). Older 4.2 readers treat it as fill.
 const int kCoverModeration = 0x06;
+/// Door entries (S457 A, `door_entry.dart`): the door list. 4.2.8–4.2.10 treat it as fill.
+const int kCoverDoors = 0x07;
+/// WebRTC door entries (S461, `webrtc_door_entry.dart`). 4.2.8–4.2.11 treat it as fill.
+const int kCoverWebrtcDoors = 0x08;
 
 // ── Forwarding via codes (forward.dart, S391 proposal M, §8.1) ──
 //
@@ -394,6 +388,9 @@ const int kBitReadsStampsRegistered = 0x20;
 /// §9.2), 0x20 "a prekey batch follows" (U-0, §4.6, §9.2).
 const int kBitNeighbourPartFollows = 0x10;
 const int kBitNeighbourBatchFollows = 0x20;
+/// The same byte in an acknowledgement (§9.2, §21.5.5): the display mark, and "the display is withheld".
+const int kBitNeighbourDisplayFollows = 0x08;
+const int kBitNeighbourDisplayWithheld = 0x04;
 
 /// S444 K1 (§16.3, §16.5): in the first count byte of the channel-3 attestation
 /// envelope, 0x80 "an appendix follows the attestations" (`durable_appendix.dart`, `durable_attestation.dart`).

@@ -197,8 +197,9 @@ extension GroupGateOps on CleonaService {
 
   /// Decides about [event] before the dispatcher sees it. Everything that
   /// names no group, or a group or channel this device holds, passes without
-  /// a question to the store.
-  GroupGateVerdict _groupGate(HarvestEvent event) {
+  /// a question to the store. [own]: a copy another own device mirrored
+  /// (§14.7 Type 18) — a frame that waits stays marked as one.
+  GroupGateVerdict _groupGate(HarvestEvent event, {bool own = false}) {
     final named = event.groupId;
     if (named == null) return GroupGateVerdict.pass;
     final gid = bytesToHex(named);
@@ -224,7 +225,9 @@ extension GroupGateOps on CleonaService {
       return GroupGateVerdict.discarded;
     }
     if (!kGroupWaitingKinds.contains(event.type)) return GroupGateVerdict.pass;
-    if (!_groupWaitingPut(gid, event)) return GroupGateVerdict.discarded;
+    if (!_groupWaitingPut(gid, event, own: own)) {
+      return GroupGateVerdict.discarded;
+    }
     _log.info('${event.type.name} from $sender for the group ${_short(gid)}, '
         'which this device does not hold yet — it waits for the invitation '
         '(§16.2.2)');
@@ -347,7 +350,8 @@ extension GroupGateOps on CleonaService {
   /// `named` (`cleona_service_role_wait.dart`; a build before D-152 reads
   /// the row by its other fields and ignores both).
   /// [own]: a copy another own device mirrored (§14.7) — it never counts
-  /// against the bound (row field `own`).
+  /// against the bound, and is handled as a copy when its turn comes (row
+  /// field `own`).
   bool _groupWaitingPut(String gid, HarvestEvent event,
       {int? named, bool own = false}) {
     final bytes = event.payload.length;
@@ -379,7 +383,7 @@ extension GroupGateOps on CleonaService {
             'receipt': ?receipt,
             if (named != null) 'held': true,
             'named': ?named,
-            if (named != null && own) 'own': true,
+            if (own) 'own': true,
           });
       return true;
     } catch (e) {
@@ -452,12 +456,18 @@ extension GroupGateOps on CleonaService {
         _groupWaitingRefused = false;
         // D-152: a row that waits for its role, not for its invitation.
         _groupWaitingRowHeld = rows[key]!['held'] == true;
+        // §14.7 Type 18: a copy from another own device stays one after the
+        // wait. This pass may run inside the handling of another frame,
+        // whose value is put back afterwards.
+        final own = rows[key]!['own'] == true;
+        final ownBefore = _roleOwnCopyEvent;
+        _roleOwnCopyEvent = own ? event : null;
         try {
           // §16.2.2: the announcement mode is checked as for a frame that
           // arrives now (`handleApplicationFrame`) — a waiting member's
           // post must not pass it (S447 V-1, side finding N-1).
           if (!_groupAnnouncementRefuses(event)) {
-            _applicationEventDispatch(event, wasDirect: false);
+            _applicationEventDispatch(event, wasDirect: false, mirrored: own);
             if (!_groupWaitingRefused) {
               _fileOrderReceived(event);
               applied++;
@@ -467,6 +477,7 @@ extension GroupGateOps on CleonaService {
           _log.warn('${event.type.name} that waited for the group '
               '${_short(gid)} could not be applied: $e');
         } finally {
+          _roleOwnCopyEvent = ownBefore;
           _groupWaitingRowHeld = false;
         }
         if (_groupWaitingRefused) {

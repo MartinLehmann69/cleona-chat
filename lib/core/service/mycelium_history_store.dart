@@ -24,8 +24,13 @@
 /// entry_key  <peer identifier, 64 hex>:<o|i>:<message identifier, 16 hex>
 /// data       {"t": <ms>, "s": <state 0..3, own entries only>,
 ///             "c": "<frame, base64 — only while the own entry is open>",
-///             "p": <ms — only on an open own entry that is placed>}
+///             "p": <ms — only on an open own entry that is placed>,
+///             "w": 1 — only on an open own entry whose placing was undone}
 /// ```
+///
+/// `w` (S477): the message was placed once and is sealed again under other
+/// keys (§9.3), so the 14-day limit for "found no way" is not for it. Also
+/// optional: a build before it reads the row as one that was never placed.
 ///
 /// `p` (S403, step 5 of the delivery path): the moment two holders had
 /// acknowledged the deposit of this message (§8.2 "placed at the second
@@ -161,6 +166,10 @@ class DeliveryHistoryStore implements HistoryStore {
         if (entry.outgoing) 's': entry.state!.index,
         if (entry.content.isNotEmpty) 'c': base64Encode(entry.content),
         if (entry.placedAt case final p?) 'p': p.millisecondsSinceEpoch,
+        if (entry.placedOnce) 'w': 1, // was placed once (§9.3); absent: not
+        // The app's identifier of a message whose copy was dropped (§9.2);
+        // 4.2.8–4.2.10 pass the field over.
+        if (entry.name case final n?) 'n': base64Encode(n),
       });
 
   @override
@@ -225,6 +234,8 @@ class DeliveryHistoryStore implements HistoryStore {
         instant: DateTime.fromMillisecondsSinceEpoch(at),
         state: s is int ? DeliveryState.values[s] : null,
         placedAt: p is int ? DateTime.fromMillisecondsSinceEpoch(p) : null,
+        placedOnce: data['w'] == 1,
+        name: data['n'] is String ? base64Decode(data['n'] as String) : null,
       );
     } on Object {
       return null;

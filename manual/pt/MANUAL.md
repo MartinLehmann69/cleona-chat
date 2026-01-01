@@ -593,9 +593,11 @@ para 12 membros ou menos, ele volta ao envio individual.
 
 ### Imagens em grupos e canais
 
-Nas configurações de um grupo ou de um canal, você define, com "Sempre
-carregar imagens", se as imagens são carregadas imediatamente ou só quando
-você toca em uma delas.
+Nas configurações de cada conversa, grupo e canal, você encontra em "Limites
+de auto-download" as mesmas linhas que em "Configurações de download". Cada
+linha segue primeiro o dispositivo; se você a alterar, a sua escolha vale só
+nessa conversa. Se ali você puser "Imagens" em "Não", as imagens só carregam
+quando você toca em uma delas.
 
 ### Convidar membros
 
@@ -657,6 +659,15 @@ perfil, tiver confirmado que tem mais de 18 anos.
 
 Em canais públicos, você pode definir se o conteúdo é classificado como
 "Não recomendado para menores".
+
+**Tempo de espera antes do primeiro canal público:** Para criar um canal
+público, denunciar conteúdos ou participar das decisões de um júri, Cleona
+precisa de um registro anônimo. Ele é criado assim que você ativa "Tenho mais
+de 18" nas configurações, e só passa a valer depois que outros dispositivos da
+rede o confirmam. Isso costuma levar alguns minutos, às vezes até meia hora.
+Por isso, o melhor é ativar a configuração cedo. Enquanto o registro ainda não
+estiver valendo, as configurações mostram em "Registo para denúncias e júri" o
+aviso "Registado, a idade ainda não foi confirmada".
 
 ### Denunciar conteúdos
 
@@ -1122,9 +1133,13 @@ o idioma (automático ou fixo), por identidade.
 
 ### Download automático
 
-Você pode definir a partir de que tamanho as mídias devem ser baixadas
-automaticamente. Assim você pode, por exemplo, deixar imagens carregarem
-automaticamente, mas decidir manualmente sobre vídeos grandes.
+Em "Configurações de download" você define por tipo -- imagens, vídeos,
+arquivos, mensagens de voz -- até que tamanho o Cleona carrega sozinho. Mídias
+maiores só carregam quando você toca nelas. "Imagens sem limite de tamanho"
+retira o limite apenas para imagens. Na rede móvel só carregam sozinhas as
+imagens pequenas abaixo de 256 KB, a não ser que você ative "Dados móveis". Se
+"Imagens" estiver em "Não", nenhuma imagem carrega sozinha. Em cada conversa
+você pode escolher de outro modo.
 
 ### Dispositivos
 

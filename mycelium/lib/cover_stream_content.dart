@@ -19,6 +19,8 @@
 ///   0x05 identifiers        content: count 1 | count × 20 (`durable_id.dart`, §16.0)
 ///   0x06 moderation object  content: length u16 LE | framed object, without
 ///                           its attestations (§5.5, §16.5 "Feed-in")
+///   0x07 door entries       content: `door_entry.dart` (S457 A, A-F4 b)
+///   0x08 WebRTC door entries content: `webrtc_door_entry.dart` (S461)
 /// ```
 ///
 /// A reader that does not know a content byte treats the packet as fill
@@ -56,12 +58,14 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mycelium/address_entries.dart';
+import 'package:mycelium/door_entry.dart';
 import 'package:mycelium/durable_id.dart';
 import 'package:mycelium/wire.dart' show PacketRoute;
 import 'package:mycelium/card_address.dart' show CardFormatError;
 import 'package:mycelium/shell_start.dart' show kPayloadAtMost;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/split.dart' show kHeader;
+import 'package:mycelium/webrtc_door_entry.dart';
 
 /// The three content kinds (W4). Not packet kinds: they lie in a separate
 /// number space behind the feature above and never reach the kind dispatch.
@@ -75,6 +79,11 @@ const int kContentKeepAlive = kinds.kCoverKeepAlive;
 const int kContentIdentifiers = kinds.kCoverIdentifiers;
 /// One whole moderation object (§5.5, §16.5 "Feed-in", `cover_moderation.dart`).
 const int kContentModeration = kinds.kCoverModeration;
+/// Door entries (S457 A, `door_entry.dart`); 4.2.8–4.2.10 read it as fill.
+const int kContentDoors = kinds.kCoverDoors;
+/// WebRTC door entries (S461, `webrtc_door_entry.dart`); 4.2.8–4.2.11 read
+/// it as fill.
+const int kContentWebrtcDoors = kinds.kCoverWebrtcDoors;
 
 /// Device code (16 B) + token (8 B) of a keep-alive.
 const int kKeepAliveContent = 24;
@@ -117,6 +126,8 @@ Uint8List coverPayloadBuild(
   AddressList? entries,
   List<DurableId>? identifiers,
   Uint8List? whole,
+  List<DoorEntry>? doors,
+  List<WebrtcDoorEntry>? webrtcDoors,
 }) {
   final b = BytesBuilder(copy: false);
   switch (kind) {
@@ -155,6 +166,11 @@ Uint8List coverPayloadBuild(
         ..addByte(s.length & 0xFF)
         ..addByte(s.length >> 8)
         ..add(s);
+    case kContentDoors:
+      doorsWrite(b, doors ?? (throw ArgumentError('Doors missing')));
+    case kContentWebrtcDoors:
+      webrtcDoorsWrite(
+          b, webrtcDoors ?? (throw ArgumentError('WebRTC doors missing')));
     default:
       throw ArgumentError('unknown content kind $kind');
   }
@@ -179,6 +195,8 @@ typedef CoverContent = ({
   Uint8List? keepAlive,
   List<DurableId>? identifiers,
   Uint8List? whole,
+  List<DoorEntry>? doors,
+  List<WebrtcDoorEntry>? webrtcDoors,
 });
 
 /// Reads a cover payload; `null` if it is not a valid one. An error
@@ -203,7 +221,9 @@ CoverContent? coverPayloadRead(Uint8List p) {
           entries: null,
           keepAlive: null,
           identifiers: null,
-          whole: null
+          whole: null,
+          doors: null,
+          webrtcDoors: null
         );
       case kContentPiece:
         final l = read(2);
@@ -215,7 +235,9 @@ CoverContent? coverPayloadRead(Uint8List p) {
           entries: null,
           keepAlive: null,
           identifiers: null,
-          whole: null
+          whole: null,
+          doors: null,
+          webrtcDoors: null
         );
       case kContentEntries:
         return (
@@ -224,7 +246,9 @@ CoverContent? coverPayloadRead(Uint8List p) {
           entries: addressListRead(read),
           keepAlive: null,
           identifiers: null,
-          whole: null
+          whole: null,
+          doors: null,
+          webrtcDoors: null
         );
       case kContentKeepAlive:
         return (
@@ -233,7 +257,9 @@ CoverContent? coverPayloadRead(Uint8List p) {
           entries: null,
           keepAlive: Uint8List.fromList(read(kKeepAliveContent)),
           identifiers: null,
-          whole: null
+          whole: null,
+          doors: null,
+          webrtcDoors: null
         );
       case kContentIdentifiers:
         final l = identifiersRead(read);
@@ -244,7 +270,9 @@ CoverContent? coverPayloadRead(Uint8List p) {
           entries: null,
           keepAlive: null,
           identifiers: l,
-          whole: null
+          whole: null,
+          doors: null,
+          webrtcDoors: null
         );
       case kContentModeration:
         final l = read(2);
@@ -256,7 +284,31 @@ CoverContent? coverPayloadRead(Uint8List p) {
           entries: null,
           keepAlive: null,
           identifiers: null,
-          whole: Uint8List.fromList(read(n))
+          whole: Uint8List.fromList(read(n)),
+          doors: null,
+          webrtcDoors: null
+        );
+      case kContentDoors:
+        return (
+          kind: kContentDoors,
+          piece: null,
+          entries: null,
+          keepAlive: null,
+          identifiers: null,
+          whole: null,
+          doors: doorsRead(read),
+          webrtcDoors: null
+        );
+      case kContentWebrtcDoors:
+        return (
+          kind: kContentWebrtcDoors,
+          piece: null,
+          entries: null,
+          keepAlive: null,
+          identifiers: null,
+          whole: null,
+          doors: null,
+          webrtcDoors: webrtcDoorsRead(read)
         );
       default:
         return null;

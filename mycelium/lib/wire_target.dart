@@ -17,7 +17,7 @@
 /// | Target                                 | Error                       | Socket after  |
 /// |----------------------------------------|-----------------------------|---------------|
 /// | 255.255.255.255 without broadcast perm.| errno 13, asynchronous      | **dead**      |
-/// | 192.168.10.255 without broadcast perm. | errno 13, asynchronous      | **dead**      |
+/// | 192.0.2.255 without broadcast perm. | errno 13, asynchronous      | **dead**      |
 /// | port 0                                 | errno 22, asynchronous      | **dead**      |
 /// | payload 70000 B                        | errno 90, asynchronous      | **dead**      |
 /// | 239.192.67.76 / 224.0.0.1 (group)      | none                        | alive         |
@@ -64,7 +64,7 @@
 /// price of noticing it here is one comparison per packet.
 ///
 /// What can NOT be recognised here: the broadcast of a segment
-/// (192.168.10.255). For that one needs the netmask, and Dart does not
+/// (192.0.2.255). For that one needs the netmask, and Dart does not
 /// provide it (`NetworkInterface` knows only addresses). Exactly for that reason
 /// a target check alone does not suffice — it is the first half, the
 /// self-healing in `wire.dart` is the second.

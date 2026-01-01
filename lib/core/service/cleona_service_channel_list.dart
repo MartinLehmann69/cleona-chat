@@ -49,9 +49,19 @@ extension CleonaServiceChannelList on CleonaService {
   bool _channelIsRole(ChannelMemberInfo? m) =>
       m != null && (m.role == 'owner' || m.role == 'admin');
 
-  bool _channelShows(ChannelMemberInfo m) =>
-      m.nodeIdHex == identity.userIdHex ||
-      m.capabilities & kChannelCapListAsChanges != 0;
+  /// Whether [m] showed the capability of the list as changes: in its entry
+  /// of this channel, or in a capability notice (§16.2.5 "shown" means the
+  /// notice, not a value per channel — as `_groupTakesChanges` reads it;
+  /// S457 LC-11: an admin appointed before its acceptance in a second channel
+  /// counted as not showing it, and every joining sent the full list to all).
+  bool _channelShows(ChannelMemberInfo m) {
+    if (m.nodeIdHex == identity.userIdHex ||
+        m.capabilities & kChannelCapListAsChanges != 0) {
+      return true;
+    }
+    _skLoadAll();
+    return (_capabilities[m.nodeIdHex]?.$1 ?? 0) & kCapMemberList != 0;
+  }
 
   /// Whether [c] runs the short list: private, and the owner and every
   /// admin showed the capability (this device builds it).
@@ -269,30 +279,31 @@ extension CleonaServiceChannelList on CleonaService {
     return Uint8List.fromList(ch.writeToBuffer());
   }
 
-  /// Every leg at once (§16.2 "Fan-out does not serialize"); a leg that
-  /// was not taken over at all is failed (§22.5.1).
+  /// Hands over the [legs], one per turn of the event loop, none waiting for
+  /// another ([_legsHandOver]); a leg that was not taken over at all is
+  /// failed (§22.5.1).
   Future<void> _channelLegsSend(ChannelInfo c, List<_ChannelLeg> legs) async {
     if (legs.isEmpty) return;
     final cid = hexToBytes(c.channelIdHex);
     // The changes of one channel are handed over one after the other (the
     // rule of [CleonaService._broadcastChannelUpdate], S406); the legs of
-    // one change at once.
+    // one change do not wait on each other.
     final before = _groupUpdateSending[c.channelIdHex];
     final turn = Completer<void>();
     _groupUpdateSending[c.channelIdHex] = turn.future;
     final List<bool> results;
     try {
       if (before != null) await before;
-      results = await Future.wait([
-      for (final (to, kind, bytes) in legs)
-        () {
-          _channelListBytesNote(to, bytes.length);
-          return sendToUser(
-              recipientUserId: hexToBytes(to),
-              messageType: kind,
-              payload: bytes,
-              groupId: cid);
-        }(),
+      results = await _legsHandOver([
+        for (final (to, kind, bytes) in legs)
+          () {
+            _channelListBytesNote(to, bytes.length);
+            return sendToUser(
+                recipientUserId: hexToBytes(to),
+                messageType: kind,
+                payload: bytes,
+                groupId: cid);
+          },
       ]);
     } finally {
       turn.complete();
@@ -465,10 +476,35 @@ extension CleonaServiceChannelList on CleonaService {
   }
 
   /// The signed entry of [x] arrived with its acceptance (membership epoch
-  /// already advanced): it goes to the other owner/admins only.
+  /// already advanced): a subscriber's joining goes to the other owner/admins
+  /// only; the joining of an owner or admin — appointed before its acceptance
+  /// arrived — touches every list, which names it (§16.2.2; S457 LC-10). The
+  /// subscribers hold their s_AB with it from the appointment: no new seeds,
+  /// which would replace the waiting one on the subscriber's side only.
   Future<void> _channelShortJoined(ChannelInfo c, ChannelMemberInfo x) async {
+    final xHex = x.nodeIdHex;
     final legs = _channelLegsToRoles(c,
-        upserted: [x], fullFor: {x.nodeIdHex}, except: {x.nodeIdHex});
+        upserted: [x], fullFor: {xHex}, except: {xHex});
+    if (_channelIsRole(x)) {
+      for (final s in c.members.values.toList()) {
+        if (_channelIsRole(s) || s.nodeIdHex == identity.userIdHex) continue;
+        if (_channelShows(s)) {
+          legs.add((
+            s.nodeIdHex,
+            proto.MessageType.MT_CHANNEL_MEMBERS_CHANGE,
+            _channelChangeBytes(c, s.nodeIdHex, upserted: [x], fullFor: {xHex}),
+          ));
+        } else {
+          s.viewEpoch = c.membershipEpoch;
+          legs.add((
+            s.nodeIdHex,
+            proto.MessageType.MT_CHANNEL_INVITE,
+            _channelShortInviteBytes(c, s.nodeIdHex, fullFor: {xHex}),
+          ));
+        }
+      }
+      _saveChannels();
+    }
     await _channelLegsSend(c, legs);
     _sendTwinChannelJoined(c);
   }
@@ -501,8 +537,13 @@ extension CleonaServiceChannelList on CleonaService {
     ];
     // The notice travels over the pair with [x]; it ends after it.
     await _channelLegsSend(c, legs);
-    _channelPairsSync(c);
-    _sendTwinChannelJoined(c);
+    // An update of [c] may have replaced it in `_channels` while the legs
+    // were being sent: pairs and the own devices follow the state held now
+    // (S462 LCE-2).
+    final now = _channels[c.channelIdHex];
+    if (now == null) return;
+    _channelPairsSync(now);
+    _sendTwinChannelJoined(now);
   }
 
   /// The owner changed the role of [x] from [oldRole] (membership epoch
@@ -549,7 +590,10 @@ extension CleonaServiceChannelList on CleonaService {
         seeds: seeds));
     _saveChannels();
     await _channelLegsSend(c, legs);
-    _channelPairsSync(c);
+    // The state held now, not the one the change was built from (S462
+    // LCE-2): an update may have replaced [c] meanwhile.
+    final now = _channels[c.channelIdHex];
+    if (now != null) _channelPairsSync(now);
   }
 
   /// This device, owner or admin of [c], leaves (§16.2.2). A change of the
@@ -703,12 +747,25 @@ extension CleonaServiceChannelList on CleonaService {
         if (w.address.isEmpty || held == null || held.hasSignedEntry) continue;
         if (_channelEntryTake(cid, w, held)) taken++;
       }
-      if (taken > 0) {
+      // S457 LC-9: its s_AB for the members it names count as well. A short
+      // list names owner and admins only (§16.2.2): there the members the
+      // change itself names count too — it came from an owner or admin of
+      // the held state, checked above (S462 LCE-1).
+      final named = <String>{
+        ...c.members.keys,
+        if (c.roleView)
+          for (final w in ch.upserted) w.nodeId.hex,
+      };
+      final seeded = _lateSeedsTake(ch.channelId, ch.pairSeeds, named);
+      if (taken > 0 || seeded > 0) {
         _saveChannels();
         _channelPairsSync(c);
       }
       _log.info('CHANNEL_MEMBERS_CHANGE at epoch $members/$role for '
-          '"${c.name}" — not newer, $taken entries taken');
+          '"${c.name}" — not newer, holds ${c.members.length} member(s)'
+          '${c.roleView ? ' (short list)' : ''}, ${ch.upserted.length} named, '
+          '${ch.pairSeeds.length} seed(s) on it — $taken entries, $seeded '
+          'seed(s) taken');
       return;
     }
     for (final w in ch.upserted) {

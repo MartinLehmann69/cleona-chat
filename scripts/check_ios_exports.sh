@@ -90,7 +90,28 @@ fi
 # are exported by the framework itself (built from lib/libsmb2.syms in
 # native/cleona_smb/cmake/CMakeLists.txt); listing them here would make the
 # Runner link demand symbols that are deliberately not in it.
-EXCLUDE_PATTERN="native_tray\.dart|native_tray_windows\.dart|windows_tray_thread\.dart|gobject_signal\.dart|native_send_path\.dart|dpapi_ffi\.dart|process_hardening\.dart|libsecret_ffi\.dart|keychain_ffi\.dart|clipboard_windows\.dart|smb_mpr_ffi\.dart|smb2_ffi\.dart"
+#
+# ADDED S457 (07.12.2026): `windows_session.dart` binds kernel32.dll
+# (ProcessIdToSessionId, OpenProcess, GetExitCodeProcess, CloseHandle) to ask
+# Windows about a process — the session of the daemon and, since LG-1, whether
+# the daemon process still runs (`windowsProcessRunning`, called from the
+# Windows branch of `IpcClient._isDaemonProcessAlive`). Every entry point
+# returns before the lookup unless `Platform.isWindows`. Win32 system symbols
+# cannot exist in the iOS image.
+#
+# ADDED S461 (09.12.2026): `mac_status_bar.dart` binds libcleona_mactray.dylib,
+# the macOS menu bar icon of the daemon (macos/cleona_mactray/, NSStatusBar,
+# v4_2 §22.6). It is built for macOS only (its CMakeLists refuses iOS) and
+# reached only from `native_tray_macos.dart` via the macOS branch of
+# `NativeTray.init` (`Platform.isMacOS`). iOS has no menu bar icon (§22.9);
+# its symbols cannot exist in the iOS image.
+#
+# ADDED S469 (19.12.2026): `windows_file_holders.dart` binds rstrtmgr.dll
+# (RmStartSession, RmRegisterResources, RmGetList, RmEndSession), the Windows
+# Restart Manager, to name the holder of a file that cannot be deleted.
+# `windowsFileHolders` returns before the lookup unless `Platform.isWindows`.
+# Win32 system symbols cannot exist in the iOS image.
+EXCLUDE_PATTERN="windows_file_holders\.dart|native_tray\.dart|native_tray_windows\.dart|windows_tray_thread\.dart|mac_status_bar\.dart|gobject_signal\.dart|native_send_path\.dart|dpapi_ffi\.dart|process_hardening\.dart|libsecret_ffi\.dart|keychain_ffi\.dart|clipboard_windows\.dart|smb_mpr_ffi\.dart|smb2_ffi\.dart|windows_session\.dart|system_proxy_apple\.dart|system_proxy_windows\.dart|sspi_proxy_login\.dart"
 
 # Symbols this gate deliberately does NOT require in the exports file.
 # Currently empty, and the bar for adding one is high.

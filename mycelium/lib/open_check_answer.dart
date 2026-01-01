@@ -38,6 +38,7 @@ import 'package:mycelium/neighbourhood.dart';
 import 'package:mycelium/node.dart';
 import 'package:mycelium/outside_address.dart' show fromOutsideReachable;
 import 'package:mycelium/outside_route.dart' show kIdentifierLength;
+import 'package:mycelium/own_segment.dart' show namedTargetAllowed;
 import 'package:mycelium/trace.dart' show traceOn;
 
 /// At most one answer per device, and one `0x4A` per target address.
@@ -194,6 +195,11 @@ class OpenCheckAnswer {
     if (at != packet.length || target.port == 0) return;
     final address = InternetAddress.fromRawAddress(target.address);
     if (!_k.speaks(address)) return;
+    if (!namedTargetAllowed(address, from)) {
+      _k.report('0x49 from ${from.address}:$fromPort names a loopback '
+          'address — no 0x4A');
+      return;
+    }
     _tried.removeWhere((_, v) => t.difference(v) >= kOpenAnswerEvery);
     if (_tried.containsKey(address.address)) {
       droppedRate++;

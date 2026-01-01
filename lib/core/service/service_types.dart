@@ -5,6 +5,7 @@ import 'package:cleona/core/util/hex.dart' show bytesToHex, hexToBytes;
 import 'package:cleona/core/log/log_redaction.dart';
 import 'package:cleona/core/moderation/moderation_config.dart' show ReportCategory;
 import 'package:cleona/core/services/key_change_policy.dart' show KeyChangeOutcome;
+import 'package:mycelium/media.dart' show kInlineLimit;
 
 /// Sender-side edit window (§21.5.1): the edit button disappears 15 minutes
 /// after the original. One value for the service and the chat screen.
@@ -297,18 +298,21 @@ int legStateRank(MessageStatus s) => switch (s) {
 
 /// What ONE leg of a group or channel message contributes to the display.
 ///
-/// * [receipted]: the member's delivery receipt arrived, proven (§9.2) —
-///   the member is in `UiMessage.deliveredBy`. It wins over the register: a
-///   leg that had no way and reached the member later (§9.5 catching up)
-///   is delivered.
-/// * [withheld]: that receipt carried "withhold" (§21.5.5) — the leg never
-///   contributes a visible `delivered`; it stands on `inTransit`.
+/// The one leg of a message in a conversation of two goes by the same rule.
+///
+/// * [receipted]: the member's acknowledgement for the display arrived,
+///   proven (§9.2) — the display mark on the acknowledgement of the delivery
+///   layer, or from a peer of an earlier 4.2 version its delivery receipt.
+///   In a group the member is then in `UiMessage.deliveredBy`. It wins over
+///   the register: a leg that had no way and reached the member later (§9.5
+///   catching up) is delivered.
+/// * [withheld]: it said that the display is withheld (§21.5.5) — the leg
+///   never contributes a visible `delivered`; it stands on `inTransit`.
 /// * [register]: the state of the leg in the delivery layer, `null` when
 ///   the leg is not known there (displaced, or a new run of the app).
-///   `delivered` there without the application's receipt (a 0x11 alone)
-///   is `inTransit` here: only the receipt carries the member's bit
-///   (§21.5.5 "`in transit` → `delivered` only on a received
-///   delivery-receipt cell **with** `disclose`").
+///   `delivered` there without the display mark is `inTransit` here
+///   (§21.5.5 "`in transit` → `delivered` only on an acknowledgement that
+///   carries the display mark and does not withhold").
 MessageStatus? legDisplayState({
   required bool receipted,
   required bool withheld,
@@ -637,6 +641,78 @@ enum CallVideoOffReason {
   startFailed,
 }
 
+/// What a peer last told us about **its own** video in a call (§10.6, V1.12).
+///
+/// Immutable on purpose. It is a report about the far side, never a lever on
+/// the near side: holding one of these must not change what this device
+/// captures or announces (I12). The one thing it changes is where our frames
+/// go: none to a peer that reports `notSupported`, i.e. has no decoder
+/// (owner S449 E-6, `CallService.peerVideoPathChanged`).
+///
+/// Lives here (not in `cleona_service.dart`) since S461 V-2: the desktop GUI
+/// reads it through `ICleonaService`, and the IPC event
+/// `peer_call_media_state` carries it as [toJson].
+class PeerCallMediaState {
+  const PeerCallMediaState({
+    required this.callIdHex,
+    required this.peerUserIdHex,
+    required this.sendingVideo,
+    required this.videoOffReason,
+    required this.stateSeq,
+    required this.receivedAt,
+  });
+
+  /// Call this state belongs to (hex of the 16-byte call id).
+  final String callIdHex;
+
+  /// The peer that announced it (hex of its 32-byte user id).
+  final String peerUserIdHex;
+
+  /// True while the peer says it is sending video.
+  final bool sendingVideo;
+
+  /// Only meaningful while [sendingVideo] is false;
+  /// `CallVideoOffReason.unspecified` otherwise.
+  final CallVideoOffReason videoOffReason;
+
+  /// Monotonic per (call, peer). Kept so a caller can tell a fresh state from
+  /// a repeat.
+  final int stateSeq;
+
+  final DateTime receivedAt;
+
+  /// The reason travels by NAME: a value added later must not shift the
+  /// meaning of an existing one (as [GroupPeerReach]).
+  Map<String, dynamic> toJson() => {
+        'callIdHex': callIdHex,
+        'peerUserIdHex': peerUserIdHex,
+        'sendingVideo': sendingVideo,
+        'videoOffReason': videoOffReason.name,
+        'stateSeq': stateSeq,
+        'receivedAt': receivedAt.millisecondsSinceEpoch,
+      };
+
+  /// An unknown reason name (a newer daemon) reads as
+  /// [CallVideoOffReason.unspecified] — never as a reason it did not say.
+  factory PeerCallMediaState.fromJson(Map<String, dynamic> json) =>
+      PeerCallMediaState(
+        callIdHex: json['callIdHex'] as String? ?? '',
+        peerUserIdHex: json['peerUserIdHex'] as String? ?? '',
+        sendingVideo: json['sendingVideo'] as bool? ?? false,
+        videoOffReason: CallVideoOffReason.values
+                .asNameMap()[json['videoOffReason']] ??
+            CallVideoOffReason.unspecified,
+        stateSeq: json['stateSeq'] as int? ?? 0,
+        receivedAt: DateTime.fromMillisecondsSinceEpoch(
+            json['receivedAt'] as int? ?? 0),
+      );
+
+  @override
+  String toString() => 'PeerCallMediaState(call=${callIdHex.length >= 8 ? callIdHex.substring(0, 8) : callIdHex}, '
+      'peer=${peerUserIdHex.length >= 8 ? peerUserIdHex.substring(0, 8) : peerUserIdHex}, '
+      'sendingVideo=$sendingVideo, reason=${videoOffReason.name}, seq=$stateSeq)';
+}
+
 /// Participant state in a group call.
 enum ParticipantState { invited, ringing, joined, left, crashed }
 
@@ -830,6 +906,13 @@ class GroupCallParticipantInfo {
   final int framesDuplicate;
   final double toneHz;
 
+  /// M-G (§17.7, `group_video_meter.dart`): this participant's video as
+  /// this device received it — frames begun, fragments, bytes. A reader
+  /// takes two readings for a bitrate. Absent field (older daemon) = 0.
+  final int videoFramesFrom;
+  final int videoFragmentsFrom;
+  final int videoBytesFrom;
+
   GroupCallParticipantInfo({
     required this.nodeIdHex,
     required this.displayName,
@@ -840,6 +923,9 @@ class GroupCallParticipantInfo {
     this.framesHeard = 0,
     this.framesDuplicate = 0,
     this.toneHz = 0.0,
+    this.videoFramesFrom = 0,
+    this.videoFragmentsFrom = 0,
+    this.videoBytesFrom = 0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -852,6 +938,9 @@ class GroupCallParticipantInfo {
         'framesHeard': framesHeard,
         'framesDuplicate': framesDuplicate,
         'toneHz': toneHz,
+        'videoFramesFrom': videoFramesFrom,
+        'videoFragmentsFrom': videoFragmentsFrom,
+        'videoBytesFrom': videoBytesFrom,
       };
 
   static GroupCallParticipantInfo fromJson(Map<String, dynamic> json) =>
@@ -867,6 +956,9 @@ class GroupCallParticipantInfo {
         framesHeard: json['framesHeard'] as int? ?? 0,
         framesDuplicate: json['framesDuplicate'] as int? ?? 0,
         toneHz: (json['toneHz'] as num?)?.toDouble() ?? 0.0,
+        videoFramesFrom: json['videoFramesFrom'] as int? ?? 0,
+        videoFragmentsFrom: json['videoFragmentsFrom'] as int? ?? 0,
+        videoBytesFrom: json['videoBytesFrom'] as int? ?? 0,
       );
 }
 
@@ -919,6 +1011,13 @@ class GroupCallInfo {
   final int videoFramesSent;
   final int videoFramesReceived;
 
+  /// M-G (§17.7, `group_video_meter.dart`): bytes of the own video frames
+  /// handed to the network (own bitrate from two readings), and the video
+  /// this device forwarded as a tree node or broker. Absent field = 0.
+  final int videoBytesSent;
+  final int videoFragmentsForwarded;
+  final int videoBytesForwarded;
+
   /// §17.7: video is off for this call because more participants joined
   /// than video is offered for ([GroupCallSession.applyVideoCap]).
   final bool videoSwitchedOff;
@@ -956,6 +1055,9 @@ class GroupCallInfo {
     this.totalFramesReceived = 0,
     this.videoFramesSent = 0,
     this.videoFramesReceived = 0,
+    this.videoBytesSent = 0,
+    this.videoFragmentsForwarded = 0,
+    this.videoBytesForwarded = 0,
     this.videoSwitchedOff = false,
     this.ownVideoAvailable = false,
     this.ownVideoSending = false,
@@ -976,6 +1078,9 @@ class GroupCallInfo {
         'totalFramesReceived': totalFramesReceived,
         'videoFramesSent': videoFramesSent,
         'videoFramesReceived': videoFramesReceived,
+        'videoBytesSent': videoBytesSent,
+        'videoFragmentsForwarded': videoFragmentsForwarded,
+        'videoBytesForwarded': videoBytesForwarded,
         'videoSwitchedOff': videoSwitchedOff,
         'ownVideoAvailable': ownVideoAvailable,
         'ownVideoSending': ownVideoSending,
@@ -1001,6 +1106,10 @@ class GroupCallInfo {
         totalFramesReceived: json['totalFramesReceived'] as int? ?? 0,
         videoFramesSent: json['videoFramesSent'] as int? ?? 0,
         videoFramesReceived: json['videoFramesReceived'] as int? ?? 0,
+        videoBytesSent: json['videoBytesSent'] as int? ?? 0,
+        videoFragmentsForwarded:
+            json['videoFragmentsForwarded'] as int? ?? 0,
+        videoBytesForwarded: json['videoBytesForwarded'] as int? ?? 0,
         videoSwitchedOff: json['videoSwitchedOff'] as bool? ?? false,
         ownVideoAvailable: json['ownVideoAvailable'] as bool? ?? false,
         ownVideoSending: json['ownVideoSending'] as bool? ?? false,
@@ -1039,11 +1148,40 @@ class UiMessage {
   /// an own message leaves can miss the start of its expiry deadline: the
   /// first time an own message is seen as sent — `inTransit`, or `delivered`
   /// where the receipt is the first thing known of it — [sentAt] is set.
+  ///
+  /// For the same reason this is the one place where an own message becomes
+  /// `delivered` for the first time (§25.4 "Delivery latency"): the moment
+  /// it became `in transit` ([sentAt] BEFORE this change) is noted for
+  /// [takeDeliveredFrom]. `delivered` is terminal
+  /// ([MessageStatus.canTransitionTo]), so a later receipt for the same
+  /// message notes nothing a second time; a message whose first known state
+  /// is `delivered` has no `in transit` moment and notes `null`.
   set status(MessageStatus next) {
+    if (isOutgoing &&
+        next == MessageStatus.delivered &&
+        _status != MessageStatus.delivered) {
+      _deliveredFrom = sentAt;
+    }
     _status = next;
     if (isOutgoing && sentAt == null && _hasLeft(next)) {
       sentAt = DateTime.now();
     }
+  }
+
+  /// The `in transit` moment noted when this own message became `delivered`
+  /// in this run, not yet taken. Memory only: a message read from the store
+  /// as `delivered` was counted when it got there.
+  DateTime? _deliveredFrom;
+
+  /// Hands out the moment noted by the [status] setter once and forgets it
+  /// — the latency sample of §25.4 (`in transit` → `delivered`). The
+  /// service takes it where every change of a message goes into the store
+  /// (`persistMessage`, §21.4.1). `null`: no first `delivered` since the
+  /// last call, or no `in transit` moment known.
+  DateTime? takeDeliveredFrom() {
+    final from = _deliveredFrom;
+    _deliveredFrom = null;
+    return from;
   }
 
   /// §9.1: `in transit` is "sent, no acknowledgement yet", `delivered` is
@@ -1576,6 +1714,10 @@ class MediaSettings {
   /// Whether to auto-download on mobile data (default: false = WiFi only).
   bool autoDownloadOnMobile;
 
+  /// "Images without size limit" (§9.4): lifts [maxAutoDownloadImage] and
+  /// nothing else. With that limit at 0 no image loads by itself.
+  bool imagesWithoutLimit;
+
   /// Custom download directory (null = platform default: ~/Downloads).
   String? downloadDirectory;
 
@@ -1585,14 +1727,37 @@ class MediaSettings {
     this.maxAutoDownloadFile = 25 * 1024 * 1024,    // 25 MB
     this.maxAutoDownloadVoice = 5 * 1024 * 1024,    // 5 MB
     this.autoDownloadOnMobile = false,
+    this.imagesWithoutLimit = false,
     this.downloadDirectory,
   });
 
-  /// Check if a media file should be auto-downloaded based on type and size.
-  bool shouldAutoDownload(String? mimeType, int fileSize) {
+  /// Whether a media file is fetched by itself (§9.4 "Automatic loading"):
+  /// within the threshold of its type — an image also above it while
+  /// [imagesWithoutLimit] is on —, and over a metered connection (§5.3) only
+  /// while [autoDownloadOnMobile] is on, except an image below 256 KB.
+  bool shouldAutoDownload(String? mimeType, int fileSize,
+      {required bool metered}) {
     final threshold = _thresholdForMime(mimeType);
-    return threshold > 0 && fileSize <= threshold;
+    if (threshold <= 0) return false;
+    final image = mimeType?.startsWith('image/') ?? false;
+    if (image && fileSize < kInlineLimit) return true;
+    if (metered && !autoDownloadOnMobile) return false;
+    return fileSize <= threshold || (image && imagesWithoutLimit);
   }
+
+  /// What applies in a chat with the deviations [chat]: what the chat does
+  /// not set follows these settings of the device (§9.4).
+  MediaSettings forChat(ChatAutoLoad? chat) => chat == null
+      ? this
+      : MediaSettings(
+          maxAutoDownloadImage: chat.maxImage ?? maxAutoDownloadImage,
+          maxAutoDownloadVideo: chat.maxVideo ?? maxAutoDownloadVideo,
+          maxAutoDownloadFile: chat.maxFile ?? maxAutoDownloadFile,
+          maxAutoDownloadVoice: chat.maxVoice ?? maxAutoDownloadVoice,
+          autoDownloadOnMobile: chat.onMobile ?? autoDownloadOnMobile,
+          imagesWithoutLimit: chat.imagesWithoutLimit ?? imagesWithoutLimit,
+          downloadDirectory: downloadDirectory,
+        );
 
   int _thresholdForMime(String? mimeType) {
     if (mimeType == null) return maxAutoDownloadFile;
@@ -1608,6 +1773,7 @@ class MediaSettings {
         'maxAutoDownloadFile': maxAutoDownloadFile,
         'maxAutoDownloadVoice': maxAutoDownloadVoice,
         'autoDownloadOnMobile': autoDownloadOnMobile,
+        if (imagesWithoutLimit) 'imagesWithoutLimit': true,
         if (downloadDirectory != null) 'downloadDirectory': downloadDirectory,
       };
 
@@ -1617,7 +1783,52 @@ class MediaSettings {
         maxAutoDownloadFile: json['maxAutoDownloadFile'] as int? ?? 25 * 1024 * 1024,
         maxAutoDownloadVoice: json['maxAutoDownloadVoice'] as int? ?? 5 * 1024 * 1024,
         autoDownloadOnMobile: json['autoDownloadOnMobile'] as bool? ?? false,
+        imagesWithoutLimit: json['imagesWithoutLimit'] as bool? ?? false,
         downloadDirectory: json['downloadDirectory'] as String?,
+      );
+}
+
+/// What one chat, group or channel sets differently from the device for
+/// automatic loading (§9.4). `null` in a field: as in the device settings
+/// ([MediaSettings.forChat]). Local to this device and never sent — not a
+/// part of [ChatConfig], which is negotiated (§21.5.4).
+class ChatAutoLoad {
+  /// Size limits in bytes; 0 = never by itself.
+  int? maxImage;
+  int? maxVideo;
+  int? maxFile;
+  int? maxVoice;
+  bool? onMobile;
+  bool? imagesWithoutLimit;
+
+  ChatAutoLoad({
+    this.maxImage,
+    this.maxVideo,
+    this.maxFile,
+    this.maxVoice,
+    this.onMobile,
+    this.imagesWithoutLimit,
+  });
+
+  /// Whether the chat deviates in nothing.
+  bool get isEmpty => toJson().isEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'maxImage': ?maxImage,
+        'maxVideo': ?maxVideo,
+        'maxFile': ?maxFile,
+        'maxVoice': ?maxVoice,
+        'onMobile': ?onMobile,
+        'imagesWithoutLimit': ?imagesWithoutLimit,
+      };
+
+  static ChatAutoLoad fromJson(Map<String, dynamic> json) => ChatAutoLoad(
+        maxImage: json['maxImage'] as int?,
+        maxVideo: json['maxVideo'] as int?,
+        maxFile: json['maxFile'] as int?,
+        maxVoice: json['maxVoice'] as int?,
+        onMobile: json['onMobile'] as bool?,
+        imagesWithoutLimit: json['imagesWithoutLimit'] as bool?,
       );
 }
 
@@ -1762,6 +1973,9 @@ class Conversation {
   bool? notificationsEnabled;
   /// Per-conversation notification sound (null = use identity default).
   String? notificationSoundName;
+  /// §9.4 "Automatic loading": what this chat sets differently from the
+  /// device (null = nothing).
+  ChatAutoLoad? autoLoad;
 
   Conversation({
     required this.id,
@@ -1779,6 +1993,7 @@ class Conversation {
     this.isFavorite = false,
     this.notificationsEnabled,
     this.notificationSoundName,
+    this.autoLoad,
   })  : messages = messages ?? [],
         lastActivity = lastActivity ?? DateTime.now(),
         config = config ?? ChatConfig();
@@ -1799,6 +2014,7 @@ class Conversation {
         if (isFavorite) 'isFavorite': true,
         if (notificationsEnabled != null) 'notificationsEnabled': notificationsEnabled,
         if (notificationSoundName != null) 'notificationSoundName': notificationSoundName,
+        if (autoLoad != null) 'autoLoad': autoLoad!.toJson(),
         'messages': messages.map((m) => m.toJson()).toList(),
       };
 
@@ -1831,6 +2047,9 @@ class Conversation {
       isFavorite: json['isFavorite'] as bool? ?? false,
       notificationsEnabled: json['notificationsEnabled'] as bool?,
       notificationSoundName: json['notificationSoundName'] as String?,
+      autoLoad: json['autoLoad'] == null
+          ? null
+          : ChatAutoLoad.fromJson(json['autoLoad'] as Map<String, dynamic>),
     );
   }
 }
@@ -1869,6 +2088,13 @@ class GroupMemberInfo {
   /// S407-UMSCHLAG (v4_2 §4.4.3, §1.2 principle 8): the member said in its own
   /// entry that it reads the envelope with the pair tag (`reads_pair_tag`).
   bool readsPairTag;
+
+  /// Whether THIS device took the member's `GROUP_JOIN` and counted it
+  /// (§16.2.2). Not stored and not mirrored: it only tells, when the state
+  /// of another own device at the SAME epoch lacks the entry, that this
+  /// joining is a step the other device has not seen
+  /// (`_groupEntriesKeep`).
+  bool joinTakenHere = false;
 
   /// Whether this member carries a checked, self-signed entry.
   bool get hasSignedEntry =>
@@ -1975,15 +2201,22 @@ class GroupInfo {
 
   /// Whether the question of [aloneQuestion] waits for the user.
   bool get aloneQuestionDue => aloneQuestion == kGroupAloneDue;
-  /// §9.4 "Loading images in a group or channel": "always load images" —
-  /// local, changeable at any time; on by default.
-  bool alwaysLoadImages;
+  /// Read from a profile of 4.2.10 or older: its switch for loading images
+  /// was off here. Moved into [Conversation.autoLoad] at start and then
+  /// `false` for good.
+  bool formerImagesOff;
 
   /// §16.2.2 (S407 group profile): members a change of name, description or
   /// image made on this device did not reach, because they had not shown
   /// the capability; each is told the whole profile when its capability
   /// notice arrives (`cleona_service_group_profile.dart`).
   final Set<String> profileOwed;
+
+  /// §16.2.2: the epoch that the last change of name, description or image
+  /// made or taken on this device named; 0: none yet. A member list of this
+  /// epoch or an older one was built before that change and does not undo it
+  /// (`_listBringsProfile`, S469 RCA27-1).
+  int profileEpoch;
 
   GroupInfo({
     required this.groupIdHex,
@@ -1998,8 +2231,9 @@ class GroupInfo {
     this.joined = true,
     this.inviterNodeIdHex,
     this.aloneQuestion,
-    this.alwaysLoadImages = true,
+    this.formerImagesOff = false,
     Set<String>? profileOwed,
+    this.profileEpoch = 0,
   })  : _name = name,
         members = members ?? {},
         profileOwed = profileOwed ?? {},
@@ -2023,8 +2257,9 @@ class GroupInfo {
         'joined': joined,
         if (inviterNodeIdHex != null) 'inviterNodeIdHex': inviterNodeIdHex,
         if (aloneQuestion != null) 'aloneQuestion': aloneQuestion,
-        if (!alwaysLoadImages) 'alwaysLoadImages': false,
+        if (formerImagesOff) 'alwaysLoadImages': false,
         if (profileOwed.isNotEmpty) 'profileOwed': profileOwed.toList(),
+        if (profileEpoch > 0) 'profileEpoch': profileEpoch,
       };
 
   static GroupInfo fromJson(Map<String, dynamic> json) {
@@ -2052,10 +2287,11 @@ class GroupInfo {
         kGroupAloneAnswered => kGroupAloneAnswered,
         _ => null,
       },
-      alwaysLoadImages: json['alwaysLoadImages'] as bool? ?? true,
+      formerImagesOff: json['alwaysLoadImages'] == false,
       profileOwed: {
         for (final h in json['profileOwed'] as List? ?? const []) h as String
       },
+      profileEpoch: json['profileEpoch'] as int? ?? 0,
     );
   }
 }
@@ -2086,6 +2322,9 @@ class ChannelMemberInfo {
   Uint8List? addressSigEd25519;
   Uint8List? addressSigMlDsa;
   Uint8List? neighbours;
+
+  /// As [GroupMemberInfo.joinTakenHere] (`_channelEntriesKeep`).
+  bool joinTakenHere = false;
 
   /// Whether this member carries a checked, self-signed entry.
   bool get hasSignedEntry =>
@@ -2221,12 +2460,17 @@ class ChannelInfo {
   bool roleView;
   int viewEpoch;
 
-  /// §9.4 "Loading images in a group or channel": "always load images" —
-  /// local, changeable at any time; on by default.
-  bool alwaysLoadImages;
+  /// Read from a profile of 4.2.10 or older: its switch for loading images
+  /// was off here. Moved into [Conversation.autoLoad] at start and then
+  /// `false` for good.
+  bool formerImagesOff;
 
   /// §16.2.2 (S407 group profile): as [GroupInfo.profileOwed].
   final Set<String> profileOwed;
+
+  /// §16.2.2: as [GroupInfo.profileEpoch], in the epoch this device orders
+  /// the lists of the channel by (`_roleHeldEpoch`).
+  int profileEpoch;
 
   ChannelInfo({
     required this.channelIdHex,
@@ -2260,8 +2504,9 @@ class ChannelInfo {
     this.roleEpoch = 0,
     this.roleView = false,
     this.viewEpoch = 0,
-    this.alwaysLoadImages = true,
+    this.formerImagesOff = false,
     Set<String>? profileOwed,
+    this.profileEpoch = 0,
   })  : _name = name,
         members = members ?? {},
         profileOwed = profileOwed ?? {},
@@ -2297,8 +2542,9 @@ class ChannelInfo {
         if (roleEpoch > 0) 'roleEpoch': roleEpoch,
         if (roleView) 'roleView': true,
         if (viewEpoch > 0) 'viewEpoch': viewEpoch,
-        if (!alwaysLoadImages) 'alwaysLoadImages': false,
+        if (formerImagesOff) 'alwaysLoadImages': false,
         if (profileOwed.isNotEmpty) 'profileOwed': profileOwed.toList(),
+        if (profileEpoch > 0) 'profileEpoch': profileEpoch,
       };
 
   static ChannelInfo fromJson(Map<String, dynamic> json) {
@@ -2340,10 +2586,11 @@ class ChannelInfo {
       roleEpoch: json['roleEpoch'] as int? ?? 0,
       roleView: json['roleView'] as bool? ?? false,
       viewEpoch: json['viewEpoch'] as int? ?? 0,
-      alwaysLoadImages: json['alwaysLoadImages'] as bool? ?? true,
+      formerImagesOff: json['alwaysLoadImages'] == false,
       profileOwed: {
         for (final h in json['profileOwed'] as List? ?? const []) h as String
       },
+      profileEpoch: json['profileEpoch'] as int? ?? 0,
     );
   }
 }
@@ -3772,6 +4019,15 @@ class DeviceRecord {
   /// contact receives.
   String? nodeOfDeviceHex;
 
+  /// When [deviceName] was last changed by a Type 10 (or by a rename on this
+  /// device), by the clock of the device that sent it (the twin-sync
+  /// envelope's `timestamp`, field 3, on the wire since 4.2.0); 0 = no rename
+  /// yet. §14.9.1 (S457 SF-1, owner E-8): the Type 9 that first enters a
+  /// device sets its name, afterwards only a Type 10 changes it, and of two
+  /// the later wins — since D-168 every twin sync also arrives later from
+  /// the post box. Stored only; an earlier 4.2 version ignores the key.
+  int nameAtMs;
+
   /// Whether this entry names all four device public keys.
   bool get namesDeviceKeys =>
       deviceKemHex != null &&
@@ -3795,6 +4051,7 @@ class DeviceRecord {
     this.deviceSigEd25519Hex,
     this.deviceSigMlDsaHex,
     this.nodeOfDeviceHex,
+    this.nameAtMs = 0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -3813,6 +4070,7 @@ class DeviceRecord {
         if (deviceSigEd25519Hex != null) 'deviceSigEd25519': deviceSigEd25519Hex,
         if (deviceSigMlDsaHex != null) 'deviceSigMlDsa': deviceSigMlDsaHex,
         if (nodeOfDeviceHex != null) 'node': nodeOfDeviceHex,
+        if (nameAtMs != 0) 'nameAtMs': nameAtMs,
       };
 
   static Map<String, String>? _identitySetOf(Object? v) => v is Map
@@ -3835,6 +4093,7 @@ class DeviceRecord {
         deviceSigEd25519Hex: json['deviceSigEd25519'] as String?,
         deviceSigMlDsaHex: json['deviceSigMlDsa'] as String?,
         nodeOfDeviceHex: json['node'] as String?,
+        nameAtMs: (json['nameAtMs'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -4146,6 +4405,10 @@ class PollVoteRecord {
   int votedAt;
   final bool anonymous;
 
+  /// §18.4.4 rule 1: the counter of an anonymous vote per key image; 0 for a
+  /// non-anonymous vote and for one of a sender of 4.2.10 or older.
+  final int voteSeq;
+
   PollVoteRecord({
     required this.pollId,
     required this.voterIdHex,
@@ -4156,6 +4419,7 @@ class PollVoteRecord {
     this.freeText = '',
     required this.votedAt,
     this.anonymous = false,
+    this.voteSeq = 0,
   })  : selectedOptions = selectedOptions ?? [],
         dateResponses = dateResponses ?? {};
 
@@ -4171,6 +4435,7 @@ class PollVoteRecord {
         if (freeText.isNotEmpty) 'freeText': freeText,
         'votedAt': votedAt,
         'anonymous': anonymous,
+        if (voteSeq != 0) 'voteSeq': voteSeq,
       };
 
   static PollVoteRecord fromJson(Map<String, dynamic> json) => PollVoteRecord(
@@ -4185,6 +4450,7 @@ class PollVoteRecord {
         freeText: json['freeText'] as String? ?? '',
         votedAt: json['votedAt'] as int,
         anonymous: json['anonymous'] as bool? ?? false,
+        voteSeq: json['voteSeq'] as int? ?? 0,
       );
 }
 
@@ -4210,6 +4476,27 @@ class Poll {
   /// For channel mode: cached snapshot from the creator.
   PollSnapshotCache? cachedSnapshot;
 
+  /// §18.4.2 option B (S457): the vote box of an anonymous group poll — its
+  /// secret `s_v` (hex), its holders (card address codec, hex) and its
+  /// generation (a member that left draws a new one, V-2 b). `null`: the
+  /// poll runs as option A.
+  String? voteBoxSeedHex;
+  List<String> voteBoxHolders;
+  int voteBoxGeneration;
+
+  /// When the own entry was last placed in the box (ms, 0: never) — renewed
+  /// at an edge after five days.
+  int voteBoxLastLaid;
+
+  /// The own entry was left directly: no relay answered (V-1 b) — a holder
+  /// could see this device's address. The card says so.
+  bool voteBoxDirect;
+
+  /// §18.4.4: the own counter, and per key image the counter of its latest
+  /// withdrawal (a vote with a lower or equal counter stays discarded).
+  int ownVoteSeq;
+  Map<String, int> revokedSeq;
+
   Poll({
     required this.pollId,
     required this.identityId,
@@ -4226,8 +4513,17 @@ class Poll {
     this.closed = false,
     Map<String, PollVoteRecord>? votes,
     this.cachedSnapshot,
+    this.voteBoxSeedHex,
+    List<String>? voteBoxHolders,
+    this.voteBoxGeneration = 0,
+    this.voteBoxLastLaid = 0,
+    this.voteBoxDirect = false,
+    this.ownVoteSeq = 0,
+    Map<String, int>? revokedSeq,
   })  : updatedAt = updatedAt ?? createdAt,
-        votes = votes ?? {};
+        votes = votes ?? {},
+        voteBoxHolders = voteBoxHolders ?? [],
+        revokedSeq = revokedSeq ?? {};
 
   Map<String, dynamic> toJson() => {
         'pollId': pollId,
@@ -4246,6 +4542,13 @@ class Poll {
         if (votes.isNotEmpty)
           'votes': votes.map((k, v) => MapEntry(k, v.toJson())),
         if (cachedSnapshot != null) 'cachedSnapshot': cachedSnapshot!.toJson(),
+        if (voteBoxSeedHex != null) 'voteBoxSeed': voteBoxSeedHex,
+        if (voteBoxHolders.isNotEmpty) 'voteBoxHolders': voteBoxHolders,
+        if (voteBoxGeneration != 0) 'voteBoxGeneration': voteBoxGeneration,
+        if (voteBoxLastLaid != 0) 'voteBoxLastLaid': voteBoxLastLaid,
+        if (voteBoxDirect) 'voteBoxDirect': true,
+        if (ownVoteSeq != 0) 'ownVoteSeq': ownVoteSeq,
+        if (revokedSeq.isNotEmpty) 'revokedSeq': revokedSeq,
       };
 
   static Poll fromJson(Map<String, dynamic> json) => Poll(
@@ -4272,6 +4575,14 @@ class Poll {
             ? null
             : PollSnapshotCache.fromJson(
                 (json['cachedSnapshot'] as Map).cast<String, dynamic>()),
+        voteBoxSeedHex: json['voteBoxSeed'] as String?,
+        voteBoxHolders: (json['voteBoxHolders'] as List?)?.cast<String>(),
+        voteBoxGeneration: json['voteBoxGeneration'] as int? ?? 0,
+        voteBoxLastLaid: json['voteBoxLastLaid'] as int? ?? 0,
+        voteBoxDirect: json['voteBoxDirect'] as bool? ?? false,
+        ownVoteSeq: json['ownVoteSeq'] as int? ?? 0,
+        revokedSeq: (json['revokedSeq'] as Map?)
+            ?.map((k, v) => MapEntry(k as String, v as int)),
       );
 }
 

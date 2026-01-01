@@ -28,9 +28,9 @@ import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
 import 'package:mycelium/mailbox_pair.dart' show suchContentOpen;
-import 'package:mycelium/node_bundle_plea_signed.dart' show NodeBundlePleaSigned;
-import 'package:mycelium/pair.dart'
-    show foundingPk, pairCode, pairSecretWith, utcDay;
+import 'package:mycelium/mailbox_recovery_plea_search.dart'
+    show MailboxRecoveryPleaSearch;
+import 'package:mycelium/pair.dart' show foundingPk, pairCode, pairSecretWith;
 
 /// A contact restored from the rescue bundle that waits for its first
 /// envelope (§13.2.1, E7-b): the `s_AB` and the founding Ed25519 key the
@@ -118,7 +118,10 @@ extension MailboxRecoveryPairs on Mailbox {
         final n = suchContentOpen(kAB, content)?.list;
         report?.call('0x23 from restored ${id.substring(0, 8)} (no anchor '
             'yet): ${n == null ? "seal does not open — discarded" : "${n.length} fixed neighbour(s); answered by registering anew (no address before its first envelope, E4)"}');
-        if (n != null) _heard[this]?.call(id, n);
+        if (n != null) {
+          _heard[this]?.call(id, n);
+          recoveryPleaAgain(id, n); // §13.2.1, D-203
+        }
         return n;
       }
     }
@@ -132,6 +135,7 @@ extension MailboxRecoveryPairs on Mailbox {
     final id = identifierFrom(from);
     if (list.isEmpty || recoveryPairOf(id) == null) return false;
     _heard[this]?.call(id, list);
+    recoveryPleaAgain(id, list); // §13.2.1, D-203: the answer to its 0x23 among them
     return true;
   }
 
@@ -146,11 +150,8 @@ extension MailboxRecoveryPairs on Mailbox {
       void Function(Address contact) onBundle) {
     final p = recoveryPairOf(identifier);
     if (p == null) return false;
-    final code = pairCode(recoveryKey(p, identifier),
-        fromPk: foundingPk(identity.postBox.address),
-        toPk: p.foundingPk,
-        day: utcDay(node.codeRoute.now()));
-    return node.signedPleaSend(identity, identifier, code, neighbours, onBundle);
+    // D-203: kept, so that a request without its bundle starts the one 0x23.
+    return recoveryPleaSend(identifier, p, neighbours, onBundle);
   }
 }
 

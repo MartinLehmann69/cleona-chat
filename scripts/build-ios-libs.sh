@@ -3,7 +3,7 @@
 # build-ios-libs.sh — Build native libraries for iOS
 #
 # Builds libsodium, liboqs, libzstd, liberasurecode, libopus, whisper.cpp,
-# the cleona_* shims (pow, link, voice, video) as STATIC libraries (.a) for iOS.
+# the cleona_* shims (link, voice, video) as STATIC libraries (.a) for iOS.
 #
 # iOS does not allow loading custom dynamic libraries — all native code must
 # be statically linked into the app binary. Flutter's dart:ffi then accesses
@@ -25,6 +25,8 @@
 #   ./scripts/build-ios-libs.sh sodium oqs            # only libsodium + liboqs
 #   ./scripts/build-ios-libs.sh smb2                  # only smb2.framework (DYNAMIC,
 #                                                     #   LGPL; not in "all", see build_smb2)
+#   ./scripts/build-ios-libs.sh --device-only translate  # only libcleona_translate (Bergamot +
+#                                                     #   CLD2; not in "all", see build_bergamot)
 ###############################################################################
 set -euo pipefail
 
@@ -316,29 +318,6 @@ build_whisper() {
     cd "$PROJECT_DIR"
 }
 
-build_cleona_pow() {
-    local platform="$1"
-    echo "── libcleona_pow ($platform) ─────────────────────────────────"
-    setup_env "$platform"
-    local src="$PROJECT_DIR/native/cleona_pow"
-    local build="$BUILD_DIR/cleona_pow"
-    rm -rf "$build" && mkdir -p "$build" && cd "$build"
-
-    cmake -GNinja \
-        -DCMAKE_SYSTEM_NAME=iOS \
-        -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
-        -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
-        -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DSODIUM_LIB="$INSTALL_DIR/sodium/lib/libsodium.a" \
-        -DSODIUM_INCLUDE="$INSTALL_DIR/sodium/include" \
-        "$src"
-    ninja -j"$NPROC"
-    mkdir -p "$INSTALL_DIR/cleona_pow/lib"
-    cp libcleona_pow.a "$INSTALL_DIR/cleona_pow/lib/"
-    cd "$PROJECT_DIR"
-}
-
 build_cleona_link() {
     local platform="$1"
     echo "── libcleona_link (Elligator2, V4 §4d) ($platform) ────────────"
@@ -347,11 +326,11 @@ build_cleona_link() {
     local build="$BUILD_DIR/cleona_link"
     rm -rf "$build" && mkdir -p "$build" && cd "$build"
 
-    # No SODIUM_LIB as with cleona_pow: Monocypher 4.0.3 is vendored
+    # No SODIUM_LIB: Monocypher 4.0.3 is vendored
     # (native/cleona_link/vendor/, migration plan §4d.5), no external
     # dependency. CMAKE_SYSTEM_NAME=iOS makes native/cleona_link/
-    # CMakeLists.txt choose STATIC by itself (same switch as
-    # cleona_pow). CLEONA_LINK_BUILD_SMOKE=OFF: the step-0 gate (smoke
+    # CMakeLists.txt choose STATIC by itself. CLEONA_LINK_BUILD_SMOKE=OFF:
+    # the step-0 gate (smoke
     # executables + the deliberately broken saboteur library) is a
     # standalone build artefact and would have no business on iOS anyway —
     # the saboteur exports the same three symbols and must never get
@@ -368,6 +347,93 @@ build_cleona_link() {
     mkdir -p "$INSTALL_DIR/cleona_link/lib"
     cp libcleona_link.a "$INSTALL_DIR/cleona_link/lib/"
     cd "$PROJECT_DIR"
+}
+
+build_cleona_webrtc() {
+    local platform="$1"
+    echo "── libcleona_webrtc (WebRTC door, caller side) ($platform) ──────"
+    setup_env "$platform"
+    local src="$PROJECT_DIR/native/cleona_webrtc"
+    local build="$BUILD_DIR/cleona_webrtc"
+    rm -rf "$build" && mkdir -p "$build" && cd "$build"
+
+    # iOS is a caller only (telephones are never a door, S457 E-30, D-174).
+    # S462 stage 3: on the device (iphoneos) native/cleona_webrtc/
+    # CMakeLists.txt loads the pinned libwebrtc m160.8195.0.1 for iOS through
+    # scripts/fetch-libwebrtc.sh ios-arm64 (SHA-256 checked, cache outside
+    # git, CLEONA_WEBRTC_CACHE), compiles the glue with the Chromium clang
+    # and prelinks it with libwebrtc into ONE object in which only
+    # cleona_webrtc_* is global (`ld -r` + exported symbols list) — so no
+    # symbol of webrtc::, BoringSSL or Chromium's libc++ meets libsodium,
+    # liboqs, libopus, … in the merged libcleona_all.a. The release has no
+    # simulator slice: the simulator builds the skeleton
+    # (cleona_webrtc_stack() == 0, the simulator does not knock).
+    cmake -GNinja \
+        -DCMAKE_SYSTEM_NAME=iOS \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
+        -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+        -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
+        -DCMAKE_BUILD_TYPE=Release \
+        "$src"
+    ninja -j"$NPROC"
+    verify_cleona_webrtc "$platform" libcleona_webrtc.a
+    mkdir -p "$INSTALL_DIR/cleona_webrtc/lib"
+    cp libcleona_webrtc.a "$INSTALL_DIR/cleona_webrtc/lib/"
+    cd "$PROJECT_DIR"
+}
+
+# Fail closed on what the merge gets from native/cleona_webrtc:
+#   - every platform: exactly the eight cleona_webrtc_* of the ABI
+#     (native/cleona_webrtc/include/cleona_webrtc.h) are defined globals —
+#     anything else would enter the static Runner link with the merge;
+#   - iphoneos: the stack is inside (local webrtc:: symbols of the prelinked
+#     object) and the prelink resolved libwebrtc (no undefined webrtc::
+#     reference left for the Runner link); the undefined references that
+#     remain (system libraries and frameworks) are printed for the CI log.
+#   - iphonesimulator: the skeleton, no webrtc:: at all.
+verify_cleona_webrtc() {
+    local platform="$1" archive="$2"
+    local want got
+    want="$(printf '%s\n' _cleona_webrtc_abi _cleona_webrtc_certificate_make \
+        _cleona_webrtc_free _cleona_webrtc_session_close _cleona_webrtc_session_input \
+        _cleona_webrtc_session_open _cleona_webrtc_session_send _cleona_webrtc_stack | sort)"
+    # -m prints the kind: a "private external" (hidden) symbol counts as
+    # global for nm -g but never leaves the object; only "external" does.
+    got="$(nm -gUm "$archive" 2>/dev/null | grep -v 'private external' \
+        | awk '{ print $NF }' | grep '^_' | sort -u || true)"
+    if [ "$got" != "$want" ]; then
+        echo "  [!] $archive: defined globals differ from the eight cleona_webrtc_* of the ABI:"
+        diff <(echo "$want") <(echo "$got") | sed 's/^/      /' || true
+        exit 1
+    fi
+    local webrtc_local
+    webrtc_local="$(nm -m "$archive" 2>/dev/null | grep -c 'non-external.*6webrtc19P2PTransportChannel' || true)"
+    if [ "$platform" = "iphoneos" ]; then
+        if [ "$webrtc_local" -eq 0 ]; then
+            echo "  [!] $archive: no libwebrtc inside (no local webrtc::P2PTransportChannel) — the skeleton was built for the device"
+            exit 1
+        fi
+        # Captured first: under pipefail a `grep -q` that stops early would
+        # turn nm's SIGPIPE into "no match".
+        local undef undef_webrtc
+        undef="$(nm -u "$archive" 2>/dev/null | grep -vE '^$|:$' | sort -u || true)"
+        undef_webrtc="$(echo "$undef" | grep '6webrtc' || true)"
+        if [ -n "$undef_webrtc" ]; then
+            echo "  [!] $archive: the prelink left webrtc:: references undefined (ld -r did not load libwebrtc.a members):"
+            echo "$undef_webrtc" | head -20 | sed 's/^/      /'
+            exit 1
+        fi
+        echo "  ✓ libcleona_webrtc.a: libwebrtc prelinked, 8 globals ($(du -h "$archive" | cut -f1))"
+        echo "    undefined C references left for the Runner link (system libraries/frameworks):"
+        echo "$undef" | grep -v '^__Z' | tr '\n' ' ' | fold -w 110 | sed 's/^/      /' || true
+        echo ""
+    else
+        if [ "$webrtc_local" -ne 0 ]; then
+            echo "  [!] $archive: libwebrtc found in a $platform build that has no pinned archive"
+            exit 1
+        fi
+        echo "  ✓ libcleona_webrtc.a: skeleton for $platform (no WebRTC door, cleona_webrtc_stack() == 0)"
+    fi
 }
 
 # Dart FFI bridge to whisper.cpp (S280).
@@ -529,6 +595,106 @@ build_smb2() {
     cd "$PROJECT_DIR"
 }
 
+# libcleona_translate — Bergamot + CLD2 behind the C ABI of
+# native/cleona_translate/cleona_translate.h (v4_2 §21.7a, D-64).
+#
+# NOT in ALL_LIBS and NOT on the merge list below yet: the iOS build of the
+# engine has never run (S407-BERGAMOT-PROBE.md §7, "baubar, Erfolg auf dem
+# ersten CI-Lauf unwahrscheinlich"). Its proof is the manual workflow
+# .github/workflows/translate-probe.yml (owner S457 E-17 "Ü1 b"). The release
+# workflow stays untouched until that proof is green; then `translate` joins
+# ALL_LIBS and `cleona_translate/lib` the merge list (preflight Check 12 A
+# then demands both together, because the XCFramework switches to make_xcfw).
+#
+# iOS-specific choices (S407-BERGAMOT-PROBE.md §7.2, §7.3):
+#   - deployment target 15.5 (owner, S457-VORLAGE-UEBERSETZUNG.md §1), arm64;
+#   - ruy for int8 and sgemm, Apple Accelerate off: the same arithmetic as on
+#     Android arm64, and Marian's Accelerate path is hardwired to the macOS
+#     SDK (marian-fork/CMakeLists.txt:652);
+#   - a toolchain file instead of -DCMAKE_SYSTEM_NAME=iOS, because ssplit's
+#     PCRE2 ExternalProject only inherits CMAKE_TOOLCHAIN_FILE; the file
+#     reads sysroot and deployment target from the environment;
+#   - PCRE2 without JIT (scripts/lib/translate-sources.sh);
+#   - the CFLAGS/CXXFLAGS/LDFLAGS that setup_env exports carry the -target
+#     triple of the global IOS_DEPLOYMENT_TARGET; they are removed for this
+#     build so the toolchain file alone decides;
+#   - STATIC library (CMakeLists switch); all engine archives are merged into
+#     one libcleona_translate.a with `xcrun libtool -static`.
+TRANSLATE_IOS_DEPLOYMENT_TARGET="15.5"
+
+build_bergamot() {
+    local platform="$1"
+    echo "── libcleona_translate (Bergamot + CLD2) ($platform) ──────────"
+    setup_env "$platform"
+    # shellcheck source=scripts/lib/translate-sources.sh
+    source "$SCRIPT_DIR/lib/translate-sources.sh"
+    translate_sources_fetch "$BUILD_DIR/translate-src"
+
+    local src="$PROJECT_DIR/native/cleona_translate"
+    local build="$BUILD_DIR/cleona_translate"
+    rm -rf "$build" && mkdir -p "$build"
+
+    export CLEONA_TRANSLATE_IOS_SYSROOT="$SDK_PATH"
+    export CLEONA_TRANSLATE_IOS_DEPLOYMENT_TARGET="$TRANSLATE_IOS_DEPLOYMENT_TARGET"
+    env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CC -u CXX \
+    cmake -GNinja -S "$src" -B "$build" \
+        -DCMAKE_TOOLCHAIN_FILE="$src/cmake/ios.toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCLEONA_TRANSLATE_BERGAMOT_SRC="$TRANSLATE_BERGAMOT_SRC" \
+        -DCLEONA_TRANSLATE_CLD2_SRC="$TRANSLATE_CLD2_SRC" \
+        -DGIT_SUBMODULE=OFF -DUSE_DOXYGEN=OFF -DUSE_MKL=OFF -DUSE_STATIC_LIBS=ON \
+        -DSSPLIT_USE_INTERNAL_PCRE2=ON -DCOMPILE_CPU=ON -DCOMPILE_CUDA=OFF \
+        -DCOMPILE_LIBRARY_ONLY=ON \
+        -DUSE_WASM_COMPATIBLE_SOURCE=OFF -DBUILD_ARCH=armv8-a \
+        -DUSE_APPLE_ACCELERATE=OFF -DUSE_RUY_SGEMM=ON
+    env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CC -u CXX \
+    ninja -C "$build" -j"$NPROC" cleona_translate
+
+    # Every archive the link of cleona_translate needs, once each: skip
+    # CMake's own probe trees and the PCRE2 ExternalProject build tree (its
+    # libpcre2-8.a is installed into $build/lib, which is taken instead), and
+    # PCRE2's POSIX wrapper, which nothing uses.
+    local archives=()
+    local a
+    while IFS= read -r a; do
+        case "$a" in
+            */CMakeFiles/*|*/pcre2/src/*|*/libpcre2-posix*.a) continue ;;
+        esac
+        archives+=("$a")
+    done < <(find "$build" -name '*.a' -type f | sort)
+    if [ ${#archives[@]} -eq 0 ]; then
+        echo "  [!] no archives found under $build"
+        exit 1
+    fi
+    echo "  merging ${#archives[@]} archives:"
+    printf '    %s\n' "${archives[@]#"$build"/}"
+    mkdir -p "$INSTALL_DIR/cleona_translate/lib" "$INSTALL_DIR/cleona_translate/include"
+    xcrun libtool -static -o "$INSTALL_DIR/cleona_translate/lib/libcleona_translate.a" "${archives[@]}"
+    cp "$src/cleona_translate.h" "$INSTALL_DIR/cleona_translate/include/"
+
+    local sym
+    for sym in _cleona_translate_abi _cleona_translate_model_load _cleona_translate_model_free \
+               _cleona_translate_text _cleona_translate_detect_language _cleona_translate_string_free; do
+        if ! nm -g "$INSTALL_DIR/cleona_translate/lib/libcleona_translate.a" 2>/dev/null | grep -q " T $sym\$"; then
+            echo "  [!] libcleona_translate.a does not define $sym"
+            exit 1
+        fi
+    done
+    echo "  -> $INSTALL_DIR/cleona_translate/lib/libcleona_translate.a ($(du -h "$INSTALL_DIR/cleona_translate/lib/libcleona_translate.a" | cut -f1))"
+    cd "$PROJECT_DIR"
+}
+
+# XCFramework of libcleona_translate. Through create_xcframework, not the
+# merging helper: preflight Check 12 A reads each of its calls as "merged
+# into libcleona_all.a", and this library is deliberately not merged yet
+# (see build_bergamot).
+create_translate_xcframework() {
+    local device_lib="" sim_lib=""
+    [ -f "$DEVICE_INSTALL/cleona_translate/lib/libcleona_translate.a" ] && device_lib="$DEVICE_INSTALL/cleona_translate/lib/libcleona_translate.a"
+    [ -f "$SIM_INSTALL/cleona_translate/lib/libcleona_translate.a" ] && sim_lib="$SIM_INSTALL/cleona_translate/lib/libcleona_translate.a"
+    create_xcframework libcleona_translate "$device_lib" "$sim_lib"
+}
+
 # XCFramework of the DYNAMIC smb2.framework (both slices when built).
 create_smb2_xcframework() {
     local outdir="$XCFW_DIR/smb2.xcframework"
@@ -549,7 +715,7 @@ PLATFORMS=()
 [ "$BUILD_DEVICE" -eq 1 ] && PLATFORMS+=(iphoneos)
 [ "$BUILD_SIM" -eq 1 ] && PLATFORMS+=(iphonesimulator)
 
-ALL_LIBS=(sodium oqs zstd erasurecode opus whisper cleona_pow cleona_link cleona_voice cleona_video)
+ALL_LIBS=(sodium oqs zstd erasurecode opus whisper cleona_link cleona_webrtc cleona_voice cleona_video)
 WANTED=("${TARGETS[@]}")
 if [ "${WANTED[0]}" = "all" ]; then
     WANTED=("${ALL_LIBS[@]}")
@@ -571,11 +737,12 @@ for platform in "${PLATFORMS[@]}"; do
             # therefore built in the same target — that way
             # `build-ios-libs.sh whisper` also covers it.
             whisper)       build_whisper "$platform"; build_whisper_wrapper "$platform" ;;
-            cleona_pow)    build_cleona_pow "$platform" ;;
             cleona_link)   build_cleona_link "$platform" ;;
+            cleona_webrtc) build_cleona_webrtc "$platform" ;;
             cleona_voice)  build_cleona_voice "$platform" ;;
             cleona_video)  build_cleona_video "$platform" ;;
             smb2)          build_smb2 "$platform" ;;
+            translate)     build_bergamot "$platform" ;;
             *) echo "Unknown target: $t"; exit 1 ;;
         esac
     done
@@ -624,12 +791,14 @@ for t in "${WANTED[@]}"; do
                     make_xcfw "$local_name" whisper "$ggml_lib" ""
             done
             ;;
-        cleona_pow)    make_xcfw libcleona_pow cleona_pow libcleona_pow.a ;;
         cleona_link)   make_xcfw libcleona_link cleona_link libcleona_link.a ;;
+        cleona_webrtc) make_xcfw libcleona_webrtc cleona_webrtc libcleona_webrtc.a ;;
         cleona_voice)  make_xcfw CleonaVoice cleona_voice libcleona_voice.a include ;;
         cleona_video)  make_xcfw CleonaVideo cleona_video libcleona_video.a include ;;
         # Dynamic framework, its own XCFramework, NOT on the merge list below.
         smb2)          create_smb2_xcframework ;;
+        # Static, but not merged yet — see build_bergamot.
+        translate)     create_translate_xcframework ;;
     esac
 done
 
@@ -681,7 +850,7 @@ for platform_tag in device simulator; do
     _index="$_symdir/index"
     : > "$_index"
 
-    for subdir in sodium/lib oqs/lib zstd/lib ec/lib opus/lib whisper/lib cleona_pow/lib cleona_link/lib cleona_voice/lib cleona_video/lib; do
+    for subdir in sodium/lib oqs/lib zstd/lib ec/lib opus/lib whisper/lib cleona_link/lib cleona_webrtc/lib cleona_voice/lib cleona_video/lib; do
         for a in "$INSTALL/$subdir"/*.a; do
             [ -f "$a" ] || continue
             _slug="$(echo "$a" | tr -c 'A-Za-z0-9' '_')"

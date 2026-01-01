@@ -31,6 +31,10 @@ const int kTwinSyncTypeFieldNumber = 4;
 /// `received_ids` table (§20.2) as the device that received it first.
 /// `null` (every other type) writes the field not at all.
 ///
+/// [keyProof] is only read by a [proto.TwinSyncType.DELIVERY_MIRROR] of a
+/// contact's key rotation: the key signature its envelope bore
+/// (`mycelium/lib/envelope_key_signature.dart`, `keyProofOf`).
+///
 /// [where]: the sending device's fixed neighbours and segment addresses in
 /// the delivery layer's wire form (`ownWhereWire`) — §14.7 "Every own-line
 /// deposit carries, sealed, the depositing device's fixed neighbours and its
@@ -44,6 +48,7 @@ Uint8List buildTwinSyncEnvelope({
   required proto.TwinSyncType syncType,
   required Uint8List payload,
   Uint8List? deliveryId,
+  Uint8List? keyProof,
   ({Uint8List neighbours, Uint8List segment, Uint8List node})? where,
 }) {
   final envelope = proto.TwinSyncEnvelope()
@@ -55,6 +60,7 @@ Uint8List buildTwinSyncEnvelope({
   if (deliveryId != null) {
     envelope.deliveryId = deliveryId;
   }
+  if (keyProof != null) envelope.keyProof = keyProof;
   if (where != null) {
     if (_listed(where.neighbours)) envelope.neighbours = where.neighbours;
     if (_listed(where.segment)) envelope.segmentAddresses = where.segment;

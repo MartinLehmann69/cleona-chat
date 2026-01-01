@@ -10,10 +10,11 @@ import 'package:cleona/core/util/host_interfaces.dart';
 import 'package:cleona/core/platform/process_hardening.dart';
 import 'package:mycelium/host.dart';
 import 'package:mycelium/host_codes.dart' show HostCodes;
+import 'package:mycelium/post_box_proof_of_work.dart'
+    show depositProofOfWorkRunning;
 import 'package:mycelium/start_step.dart';
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 import 'package:cleona/core/crypto/keyring_service.dart';
 import 'package:cleona/core/config/network_channel.dart';
@@ -38,8 +39,7 @@ import 'package:cleona/core/platform/profile_move.dart';
 import 'package:cleona/core/platform/daemon_stdio.dart';
 import 'package:cleona/core/platform/linux_native_libraries.dart';
 import 'package:cleona/core/service/calendar_wiring.dart';
-import 'package:cleona/core/calendar/sync/caldav_server.dart';
-import 'package:cleona/core/calendar/sync/caldav_server_setting.dart';
+import 'package:cleona/core/calendar/sync/local_caldav_hosting.dart';
 import 'package:cleona/core/platform/desktop_notifier.dart';
 import 'package:cleona/core/platform/windows_toast_notifier.dart';
 import 'package:cleona/core/platform/windows_firewall.dart';
@@ -553,7 +553,7 @@ void main(List<String> args) {
     // buffered and puts every following line on disk before the call
     // returns. A signalled daemon often does not live to the flush at the
     // end of `shutdownAll` (session logout: SIGTERM + SIGHUP, the X server
-    // goes at the same moment) — measured on node1 09.10.2026, the shutdown
+    // goes at the same moment) — measured on a test node 09.10.2026, the shutdown
     // lines existed only in the console copy, which S395-2 no longer keeps.
     ProcessSignal.sigint.watch().listen((_) {
       CLogger.writeThrough();
@@ -756,7 +756,6 @@ class _MultiServiceDaemon {
     };
   }
 
-  CalDAVServer? _caldavServer;
   Timer? _statusTimer;
   Timer? _networkPollTimer; // Windows-only: 30s poll fallback for network changes
   Process? _networkMonitor;
@@ -765,6 +764,7 @@ class _MultiServiceDaemon {
   Timer? _socketWatchdog;
   DateTime? _heartbeatLastAt;
   int _heartbeatTick = 0;
+  _CpuSample? _heartbeatCpu; // S462 L10-8 measurement M-3
   bool _running = false;
 
   _MultiServiceDaemon({
@@ -823,6 +823,10 @@ class _MultiServiceDaemon {
       _running = false;
       return;
     }
+    // Directories earlier deletions had to leave behind (§14.7 row 17).
+    // BEFORE the return below: a device that was locked out has no identity
+    // left, and it is the one with such a directory (S469 00W12-C).
+    startStep('directories left over', log.info, mgr.removeDirectoriesLeft);
     if (identities.isEmpty) {
       log.warn('No identities found — waiting for GUI setup (cleona.start trigger)');
       _running = false;
@@ -1176,12 +1180,17 @@ class _MultiServiceDaemon {
       },
       profileDir: config.baseDir,
     );
+    // §17.5 / N-1 (S461 V-1): camera, codec and picture of a desktop call
+    // run in the window process; the daemon carries the call and passes the
+    // frames through. Every identity's call service gets the relay's
+    // factories — without a window they answer `notSupported`.
+    ipcServer.enableVideoRelay();
     ipcServer.onCreateIdentity = _createIdentityAtRuntime;
     ipcServer.onDeleteIdentity = _deleteIdentityAtRuntime;
-    ipcServer.onCalDAVServerGetState = getCalDAVServerState;
-    ipcServer.onCalDAVServerSetEnabled = setCalDAVServerEnabled;
-    ipcServer.onCalDAVServerRegenerateToken = regenerateCalDAVServerToken;
-    ipcServer.onCalDAVServerSetPort = setCalDAVServerPort;
+    ipcServer.onCalDAVServerGetState = _localCalDav.state;
+    ipcServer.onCalDAVServerSetEnabled = _localCalDav.setEnabled;
+    ipcServer.onCalDAVServerRegenerateToken = _localCalDav.regenerateToken;
+    ipcServer.onCalDAVServerSetPort = _localCalDav.setPort;
     if (Platform.isWindows) {
       ipcServer.onWindowsFirewall = ({required bool recheck}) async {
         final running = _windowsFirewallCheck;
@@ -1244,7 +1253,12 @@ class _MultiServiceDaemon {
     ipcServer.onUserInterfaceOpened = () {
       final w = _host;
       // S407-OLAPPW W-2: post box AND the day-key notices still due (§8.2).
-      if (w != null) unawaited(w.applicationOpened());
+      if (w != null) {
+        unawaited(w.applicationOpened());
+        // §16.2.5 "Delivery state": the posts on the shared key that are
+        // not placed yet are deposited again at this edge (§8.2, §9.3).
+        sharedKeyResendEdge(w, report: log.info);
+      }
       unawaited(_updateManifestAsk(moment: 'app opened'));
     };
     await ipcServer.start();
@@ -1262,7 +1276,7 @@ class _MultiServiceDaemon {
     // a CalDAV endpoint on 127.0.0.1 so desktop calendar apps (Thunderbird
     // / Outlook / Apple Calendar / Evolution) can sync directly against
     // the daemon without any external server. Opt-in; disabled by default.
-    await _startLocalCalDAVServer();
+    await _localCalDav.start();
 
     // §26.5.4: 30 s after the start the daemon counts as healthy. Marker and
     // backup go only when no window started or the window is healthy too —
@@ -1315,12 +1329,27 @@ class _MultiServiceDaemon {
       _heartbeatLastAt = now;
       _heartbeatTick++;
       final dtMs = last == null ? 0 : now.difference(last).inMilliseconds;
+      final cpuBefore = _heartbeatCpu;
+      final cpuNow = _heartbeatCpu = _CpuSample.read();
       // Expected dt ≈ 5000ms. Log every tick at debug for post-mortem
       // reconstruction; escalate to WARN on drift so live-tail greppers
       // see it, and log INFO once per minute as a heartbeat marker that
       // survives level-filtered viewers.
       if (dtMs > 6500) {
         log.warn('heartbeat tick=$_heartbeatTick dt=${dtMs}ms (DRIFT — main loop delayed ${dtMs - 5000}ms)');
+        // S462 L10-8 measurement M-3, log only: busy or starved? Over the
+        // same interval: CPU of the whole process, and of the main thread
+        // on the CPU and waiting in the run queue (Linux schedstat).
+        if (cpuBefore != null && cpuNow != null) {
+          log.warn('heartbeat tick=$_heartbeatTick cpu over ${dtMs}ms: '
+              'process +${cpuNow.processTicks - cpuBefore.processTicks} '
+              'clock ticks, main thread on cpu '
+              '${(cpuNow.mainRunNs - cpuBefore.mainRunNs) ~/ 1000000}ms, '
+              'main thread waiting for a cpu '
+              '${(cpuNow.mainWaitNs - cpuBefore.mainWaitNs) ~/ 1000000}ms, '
+              'major page faults +${cpuNow.majorFaults - cpuBefore.majorFaults}, '
+              'deposit proofs of work running $depositProofOfWorkRunning');
+        }
       } else if (_heartbeatTick % 12 == 0) {
         // Every 60s: one info-level beat, sits alongside the 60s Status line.
         log.info('heartbeat tick=$_heartbeatTick dt=${dtMs}ms');
@@ -1491,11 +1520,7 @@ class _MultiServiceDaemon {
 
     // If the local CalDAV server is running, register the new identity
     // so desktop apps can immediately discover its calendar.
-    _caldavServer?.registerIdentity(CalDAVServerIdentity(
-      fullNodeId: ctx.userIdHex,
-      displayName: ctx.displayName,
-      calendar: service.calendarManager,
-    ));
+    _localCalDav.identityAdded(calDavIdentityOf(service));
 
     // S369: name on `debug`, identifier on `info` — reasoning at
     // "Service started" in `_startAllInner`.
@@ -1529,7 +1554,7 @@ class _MultiServiceDaemon {
     // display down permanently.
     _trayStatus.unregisterIdentity(nodeIdHex);
     _ipcServer?.removeService(nodeIdHex);
-    _caldavServer?.unregisterIdentity(nodeIdHex);
+    _localCalDav.identityRemoved(nodeIdHex);
     log.info('Identity removed: $nodeIdHex');
   }
 
@@ -1633,12 +1658,15 @@ class _MultiServiceDaemon {
       // into the profile directory — the directory falls after that, not
       // before (§21.4.1).
       await _hostStopping;
+      // Windows does not delete a file this process is appending to (S469).
+      if (profileDir != null) await CLogger.retireProfileSettled(profileDir);
 
       final remaining = remoteDeletionRemoveEntry(
         nodeIdHex: nodeIdHex,
         mgr: IdentityManager(baseDir: config.baseDir),
         profileDir: profileDir,
         log: log.info,
+        logError: log.error,
       );
 
       // ── THE TRANSITION INTO "ZERO IDENTITIES" (owner decision (b)) ──
@@ -1706,6 +1734,8 @@ class _MultiServiceDaemon {
     final profileDir = ctx?.profileDir;
 
     await removeIdentity(nodeIdHex);
+    // Windows does not delete a file this process is appending to (S469).
+    if (profileDir != null) await CLogger.retireProfileSettled(profileDir);
 
     // Find and remove from IdentityManager
     final mgr = IdentityManager(baseDir: config.baseDir);
@@ -1715,8 +1745,10 @@ class _MultiServiceDaemon {
     if (match.isEmpty && profileDir != null) {
       match = identities.where((i) => i.profileDir == profileDir).toList();
     }
+    // `true` also when the directory stayed: the identity is gone, and the
+    // window has to leave it.
     for (final id in match) {
-      mgr.deleteIdentity(id.id);
+      deleteIdentityOfHost(mgr, id.id, log.error);
     }
 
     return true;
@@ -1801,7 +1833,7 @@ class _MultiServiceDaemon {
     _heartbeatTimer = null;
     _calendar?.dispose();
     _calendar = null;
-    await _stopLocalCalDAVServer();
+    await _localCalDav.stop();
     _networkMonitor?.kill();
     _networkMonitor = null;
 
@@ -2127,147 +2159,23 @@ class _MultiServiceDaemon {
 
   // ── Local CalDAV server (§23.8.7) ───────────────────────────────────
 
-  /// Config of the local CalDAV server. The daemon writes this back
-  /// whenever the user changes it. Reader and writer of the setting — one
-  /// row of the device database since S403: `caldav_server_setting.dart`.
-  CalDavServerSetting? _caldavConfig;
-
-  /// The key of the device database the setting lies in: the host's
+  /// The device's local CalDAV server — setting, token, identities, life
+  /// (`local_caldav_hosting.dart`, shared with the Android app process
+  /// since S461). Read and write here on the desktop.
+  ///
+  /// The key of the device database the setting lies in is the host's
   /// (`hostKey`), like the port mapping — the server belongs to the device,
-  /// not to an identity.
-  /// `_masterSeedForHost` is set before the first caller runs: the start
-  /// reaches `_startLocalCalDAVServer` after the host is up, and the IPC
-  /// handlers are wired after that.
-  Uint8List get _caldavKey => hostKey(config.baseDir, _masterSeedForHost);
-
-  /// Read the local CalDAV server config; without a stored one, the
-  /// default (off, no token). A file an earlier build left is not read —
-  /// the start has removed it (`superseded_device_files.dart`).
-  CalDavServerSetting _loadCalDAVServerConfig() => calDavServerSettingLoad(
-        config.baseDir,
-        _caldavKey,
-        defaultPort: CalDAVServer.defaultPort,
-        warn: log.warn,
-      );
-
-  void _saveCalDAVServerConfig() {
-    final cfg = _caldavConfig;
-    if (cfg == null) return;
-    calDavServerSettingStore(config.baseDir, _caldavKey, cfg);
-  }
-
-  /// Generate a random 32-hex-char token (128 bits of entropy).
-  String _generateCalDAVToken() {
-    final rnd = Random.secure();
-    final bytes = List<int>.generate(16, (_) => rnd.nextInt(256));
-    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-  }
-
-  Future<void> _startLocalCalDAVServer() async {
-    _caldavConfig ??= _loadCalDAVServerConfig();
-    final cfg = _caldavConfig!;
-    if (!cfg.enabled) {
-      log.info('Local CalDAV server: disabled');
-      return;
-    }
-    if (cfg.token.isEmpty) {
-      cfg.token = _generateCalDAVToken();
-      _saveCalDAVServerConfig();
-    }
-    final server = CalDAVServer(port: cfg.port);
-    server.setToken(cfg.token);
-    for (final svc in _services.values) {
-      server.registerIdentity(CalDAVServerIdentity(
-        fullNodeId: svc.identity.userIdHex,
-        displayName: svc.displayName,
-        calendar: svc.calendarManager,
-      ));
-    }
-    try {
-      await server.start();
-      _caldavServer = server;
-      log.info('Local CalDAV server enabled on '
-          '127.0.0.1:${server.boundPort} with ${_services.length} identities');
-    } catch (e) {
-      log.warn('Failed to start local CalDAV server on port ${cfg.port}: $e');
-    }
-  }
-
-  Future<void> _stopLocalCalDAVServer() async {
-    await _caldavServer?.stop();
-    _caldavServer = null;
-  }
-
-  /// IPC-handler helper: current state (also used by UI to show the URL).
-  Map<String, dynamic> getCalDAVServerState() {
-    _caldavConfig ??= _loadCalDAVServerConfig();
-    final cfg = _caldavConfig!;
-    final running = _caldavServer?.isRunning ?? false;
-    final port = _caldavServer?.boundPort ?? cfg.port;
-    final identities = _caldavServer?.identities
-            .map((i) => {
-                  'shortId': i.shortId,
-                  'displayName': i.displayName,
-                  'calendarUrl':
-                      'http://127.0.0.1:$port/dav/calendars/${i.shortId}/default/',
-                })
-            .toList() ??
-        [];
-    return {
-      'enabled': cfg.enabled,
-      'running': running,
-      'port': port,
-      'hasToken': cfg.token.isNotEmpty,
-      'token': cfg.token, // daemon→UI handover; UI never leaves loopback
-      'baseUrl': 'http://127.0.0.1:$port/',
-      'identities': identities,
-    };
-  }
-
-  /// IPC-handler: enable / disable the server.
-  Future<Map<String, dynamic>> setCalDAVServerEnabled(bool enabled) async {
-    _caldavConfig ??= _loadCalDAVServerConfig();
-    final cfg = _caldavConfig!;
-    cfg.enabled = enabled;
-    if (enabled && cfg.token.isEmpty) {
-      cfg.token = _generateCalDAVToken();
-    }
-    _saveCalDAVServerConfig();
-    if (enabled) {
-      await _stopLocalCalDAVServer();
-      await _startLocalCalDAVServer();
-    } else {
-      await _stopLocalCalDAVServer();
-    }
-    return getCalDAVServerState();
-  }
-
-  Future<Map<String, dynamic>> regenerateCalDAVServerToken() async {
-    _caldavConfig ??= _loadCalDAVServerConfig();
-    final cfg = _caldavConfig!;
-    cfg.token = _generateCalDAVToken();
-    _saveCalDAVServerConfig();
-    // If already running, swap token without restarting the server.
-    _caldavServer?.setToken(cfg.token);
-    return getCalDAVServerState();
-  }
-
-  Future<Map<String, dynamic>> setCalDAVServerPort(int port) async {
-    if (port < 1024 || port > 65535) {
-      throw ArgumentError('Port must be in 1024..65535');
-    }
-    _caldavConfig ??= _loadCalDAVServerConfig();
-    _caldavConfig!.port = port;
-    _saveCalDAVServerConfig();
-    if (_caldavServer != null) {
-      try {
-        await _caldavServer!.setPort(port);
-      } catch (e) {
-        log.warn('Failed to rebind CalDAV server to port $port: $e');
-      }
-    }
-    return getCalDAVServerState();
-  }
+  /// not to an identity. `_masterSeedForHost` is set before the first
+  /// caller runs: the start reaches the server after the host is up, and
+  /// the IPC handlers are wired after that; the key is read only when the
+  /// setting is.
+  late final LocalCalDavHosting _localCalDav = LocalCalDavHosting(
+    baseDir: config.baseDir,
+    key: () => hostKey(config.baseDir, _masterSeedForHost),
+    identities: () => _services.values.map(calDavIdentityOf),
+    info: log.info,
+    warn: log.warn,
+  );
 
   /// Linux: `ip monitor address` — fires on every IPv4/IPv6 address add/delete.
   /// Windows **and macOS**: 30-s poll (no `ip monitor` available).
@@ -2542,7 +2450,7 @@ class _MultiServiceDaemon {
 /// Until S370 `Platform.environment['HOME']` stood here, and the fallback
 /// was thus DEAD on Windows — i.e. exactly where the comment below
 /// promises it ("so the tray icon is still found on deployed VMs"). Measured
-/// on 06.09.2026 on the Windows build VM (`192.168.10.74`):
+/// on 06.09.2026 on the Windows build VM (`192.0.2.74`):
 ///
 ///   PS> [Environment]::GetEnvironmentVariable("HOME","User")     -> empty
 ///   PS> [Environment]::GetEnvironmentVariable("HOME","Machine")  -> empty
@@ -2560,6 +2468,7 @@ List<String> trayIconCandidatePaths({
   required String sep,
   required bool beta,
   required bool windowsIcons,
+  bool macBundle = false,
 }) {
   // Beta builds prefer _beta icon variants; fall back to standard if not found.
   final suffixes = beta ? ['_beta', ''] : [''];
@@ -2570,9 +2479,21 @@ List<String> trayIconCandidatePaths({
   // cleona-app bundle under the user's home so the tray icon is still found on
   // deployed VMs.
   final homeBundleDir = '${AppPaths.home}${sep}cleona-app';
+  // macOS (S461, menu bar icon): the Flutter assets of a `.app` lie in
+  // `Contents/Frameworks/App.framework/Resources/flutter_assets`, not in
+  // `<bundleDir>/data/` — [exeDir] is `Contents/MacOS` there, so none of the
+  // six candidates below could hit.
+  final macAssets = '$exeDir$sep..${sep}Frameworks${sep}App.framework'
+      '${sep}Resources${sep}flutter_assets${sep}assets';
   final out = <String>[];
   for (final suffix in suffixes) {
     for (final ext in extensions) {
+      if (macBundle) {
+        out.addAll([
+          '$macAssets${sep}tray_icon$suffix.$ext',
+          '$macAssets${sep}app_icon$suffix.$ext',
+        ]);
+      }
       out.addAll([
         '$exeDir${sep}data${sep}flutter_assets${sep}assets${sep}tray_icon$suffix.$ext',
         '$exeDir${sep}data${sep}flutter_assets${sep}assets${sep}app_icon$suffix.$ext',
@@ -2607,6 +2528,7 @@ String? _findIconPath({bool beta = false}) {
     sep: sep,
     beta: beta,
     windowsIcons: Platform.isWindows,
+    macBundle: Platform.isMacOS,
   )) {
     if (File(path).existsSync()) return path;
   }
@@ -3005,3 +2927,47 @@ NetworkChangeDetection networkChangeDetectionFor({
     (isWindows || isMacOS)
         ? NetworkChangeDetection.poll
         : NetworkChangeDetection.ipMonitor;
+
+/// S462 L10-8 measurement M-3 (log only): CPU counters of this process at
+/// one heartbeat. `processTicks`: utime + stime of all threads from
+/// `/proc/self/stat` (fields 14 and 15, in clock ticks — `getconf CLK_TCK`).
+/// `mainRunNs` / `mainWaitNs`: the main thread (`/proc/self/schedstat` is
+/// the thread whose id is the process id), time on a CPU and time runnable
+/// but waiting for one. `null` where `/proc` does not have them (Windows,
+/// macOS, a kernel without schedstat).
+///
+/// S468 measurement M-4 (log only): `majorFaults` — the process's major page
+/// faults (`/proc/self/stat` field 12). A drift in which the main thread
+/// neither ran nor waited for a CPU is blocked in the kernel: faults > 0 say
+/// it waited for memory paged out to disk, 0 points to a synchronous write
+/// or read (`S468-RCA-LAUF-1216-REST.md`, R-07B).
+class _CpuSample {
+  final int processTicks;
+  final int mainRunNs;
+  final int mainWaitNs;
+  final int majorFaults;
+
+  const _CpuSample(
+      this.processTicks, this.mainRunNs, this.mainWaitNs, this.majorFaults);
+
+  static _CpuSample? read() {
+    if (!Platform.isLinux && !Platform.isAndroid) return null;
+    try {
+      final stat = File('/proc/self/stat').readAsStringSync();
+      // The name in field 2 may hold spaces; the fields after it start
+      // behind the last ')'.
+      final rest = stat.substring(stat.lastIndexOf(')') + 2).split(' ');
+      // rest[0] is field 3 (state); utime is field 14, stime field 15.
+      final ticks = int.parse(rest[11]) + int.parse(rest[12]);
+      final sched = File('/proc/self/schedstat')
+          .readAsStringSync()
+          .trim()
+          .split(' ');
+      // rest[9] is field 12 (majflt).
+      return _CpuSample(ticks, int.parse(sched[0]), int.parse(sched[1]),
+          int.parse(rest[9]));
+    } on Object {
+      return null;
+    }
+  }
+}

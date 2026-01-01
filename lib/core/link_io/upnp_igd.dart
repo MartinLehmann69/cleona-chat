@@ -23,8 +23,8 @@
 /// ── TWO SEARCH PATHS, AND WHY BOTH ARE NEEDED ──────────────────────
 ///
 /// SSDP multicast only reaches the own segment. If the IGD stands behind
-/// a second router — in this project's test network a Fritzbox behind
-/// an OPNsense —, the multicast never arrives there. That is why the same
+/// a second router — a home router in front of a firewall of one's
+/// own —, the multicast never arrives there. That is why the same
 /// `M-SEARCH` additionally goes as UNICAST to the detected gateways.
 ///
 /// ── PACKET COUNT (working rule #5) ─────────────────────────────────────
@@ -382,7 +382,7 @@ String buildGetExternalIpSoap({required String serviceType}) {
 /// and HAS the mapping nonetheless. The node concluded from this "no
 /// mapping" and suppressed its public address.
 ///
-/// MEASURED on the owner's FRITZ!Box 7590 AX, reading via curl:
+/// MEASURED on a home router, reading via curl:
 ///   AddPortMapping             -> 403 "Not available Action"
 ///   GetSpecificPortMappingEntry 8081/UDP
 ///     -> NewInternalClient (the bootstrap's LAN address, `192.168.178.x`), NewInternalPort 8081,
@@ -790,8 +790,8 @@ class UpnpIgdClient {
   ///
   /// FILTERING HAPPENS NONETHELESS (see [gatewayCandidates]): only those are taken
   /// whose first two octets match an own address. In
-  /// this project's measured double NAT situation (LAN 192.168.10.x
-  /// behind a Fritzbox on 192.168.178.1) this applies; a probe
+  /// a double NAT situation (LAN 192.168.2.x
+  /// behind a router on 192.168.178.1) this applies; a probe
   /// to 10.x from a 192.168 network on the other hand would only be traffic that
   /// perishes at the default gateway.
   static const List<String> kUsualRouterAddresses = <String>[
@@ -808,8 +808,8 @@ class UpnpIgdClient {
   static const int kMaxCandidates = 8;
 
   /// Further gateway candidates for the case "IGD behind a second
-  /// router" — in this project's test network a Fritzbox behind an
-  /// OPNsense.
+  /// router" — a home router in front of a firewall of one's
+  /// own.
   ///
   /// ── OPERATING-SYSTEM INDEPENDENT, OWNER DECISION 07.09.2026 ────────
   ///
@@ -922,8 +922,8 @@ class UpnpIgdClient {
                 onTimeout: () => ProcessResult(0, 1, '', ''));
         final hit = <String>[];
         for (final line in (r.stdout as String).split('\n')) {
-          // Covers both output forms: `1:  192.168.10.1` (tracepath)
-          // and `  1    <1 ms  192.168.10.1` (tracert/traceroute).
+          // Covers both output forms: `1:  192.0.2.1` (tracepath)
+          // and `  1    <1 ms  192.0.2.1` (tracert/traceroute).
           for (final m in RegExp(r'\b(\d{1,3}(?:\.\d{1,3}){3})\b')
               .allMatches(line)) {
             final ip = m.group(1)!;
@@ -1102,6 +1102,51 @@ class UpnpIgdClient {
       } catch (e) {
         log?.call('DeletePortMapping auf ${device.fullControlUrl}: $e');
       }
+    }
+    return false;
+  }
+
+  /// The quiet door's TCP mapping on its own (S457 A, E-17 A-F2): ONE
+  /// `AddPortMapping` per device of [knownDevices] — the devices of the
+  /// search that granted the data port's mapping, so no second search —
+  /// without asking the outer address again (it is settled by the data
+  /// port's mapping). A forwarding the operator entered by hand is adopted
+  /// as for the data port (`_existingMapping`). `true` only when exactly
+  /// [externalPort] is granted. [protocol] `'UDP'` asks the same for the
+  /// WebRTC door's own UDP port (S461 E-24 "g-14 b").
+  Future<bool> requestTcp({
+    required int internalPort,
+    required int externalPort,
+    required List<IgdDevice> knownDevices,
+    int leaseDuration = 7200,
+    String description = 'Cleona',
+    String protocol = 'TCP',
+  }) async {
+    if (knownDevices.isEmpty) return false;
+    final myIp = await detectOwnPrivateIpv4(
+        router: Uri.tryParse(knownDevices.first.baseUrl)?.host);
+    if (myIp == null) return false;
+    for (final device in knownDevices) {
+      final r = await _tryMapping(
+        device: device,
+        internalPort: internalPort,
+        externalPort: externalPort,
+        leaseDuration: leaseDuration,
+        description: description,
+        internalClient: myIp,
+        protocol: protocol,
+        fetchExternalIp: false,
+        // E-31: a mapping of 443 to another device is never taken over.
+        takeOver: false,
+      );
+      if (r == null) continue;
+      if (r.externalPort != externalPort) {
+        log?.call('UPnP: $protocol $externalPort granted as '
+            '${r.externalPort} — discarded');
+        return false;
+      }
+      log?.call('UPnP: $protocol $externalPort -> $myIp:$internalPort open');
+      return true;
     }
     return false;
   }
@@ -1294,6 +1339,7 @@ class UpnpIgdClient {
     required String internalClient,
     required String protocol,
     bool fetchExternalIp = true,
+    bool takeOver = true,
   }) async {
     try {
       final soap = buildAddPortMappingSoap(
@@ -1318,6 +1364,16 @@ class UpnpIgdClient {
       // Check for errors
       final errorCode = parseSoapErrorCode(response);
       if (errorCode != null) {
+        if (errorCode == upnpErrorConflict && !takeOver) {
+          // The door's TCP 443 (owner S457 E-31): 718 means the external
+          // port is mapped to ANOTHER internal client (a renewal by the same
+          // client is no conflict, UPnP IGD AddPortMapping). That is
+          // somebody else's service — a web server, a NAS — and is never
+          // deleted for a door.
+          log?.call('UPnP: TCP $externalPort is mapped to another device — '
+              'left alone, no door through this router (E-31)');
+          return null;
+        }
         if (errorCode == upnpErrorConflict) {
           // Conflict: delete existing mapping and retry
           log?.call('UPnP conflict on port $externalPort — '
@@ -1380,7 +1436,7 @@ class UpnpIgdClient {
           // refusal "no mapping" and the node suppressed
           // its public address.
           //
-          // MEASURED on the owner's FRITZ!Box: AddPortMapping 403,
+          // MEASURED on a home router: AddPortMapping 403,
           // GetSpecificPortMappingEntry 8081/UDP -> NewInternalClient
           // <the bootstrap's LAN address>, NewEnabled 1. The forwarding stood the whole
           // time; the program asked the wrong question.

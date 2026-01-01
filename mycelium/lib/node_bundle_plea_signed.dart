@@ -116,8 +116,11 @@ extension NodeBundlePleaSigned on Node {
   /// contact's fixed neighbours. [onBundle] gets the contact's address from
   /// its signed bundle. `true`: sent, or held until the first own fixed
   /// neighbour (§15.1). `false`: no neighbour of the contact, nothing sent.
+  /// [onOut]: once the request has left (the window of D-203 starts there,
+  /// `mailbox_recovery_plea_search.dart`).
   bool signedPleaSend(Identity asValue, String identifier, Uint8List code,
-      List<CardAddress> neighbours, void Function(Address contact) onBundle) {
+      List<CardAddress> neighbours, void Function(Address contact) onBundle,
+      {void Function()? onOut}) {
     final who = shortFrom(identifier);
     if (neighbours.isEmpty) {
       report('Signed bundle request to $who: no fixed neighbour of it known '
@@ -130,8 +133,8 @@ extension NodeBundlePleaSigned on Node {
     // could not be answered.
     final seat = _replySeat(neighbourhood);
     if (seat == null) {
-      _holdForSeat(() =>
-          signedPleaSend(asValue, identifier, code, neighbours, onBundle));
+      _holdForSeat(() => signedPleaSend(
+          asValue, identifier, code, neighbours, onBundle, onOut: onOut));
       report('Signed bundle request to $who held: no own fixed neighbour yet '
           '— it leaves once, with the first one confirmed (§15.1)');
       return true;
@@ -159,6 +162,7 @@ extension NodeBundlePleaSigned on Node {
       report('Signed bundle request to $who out under its code to '
           '${neighbours.length} fixed neighbour(s), way back under reply '
           'code ${shortFrom(hexFrom(reply))} via $via (§15.1)');
+      onOut?.call();
     }
 
     codeRoute.replyCodes = () => [

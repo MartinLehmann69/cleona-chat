@@ -33,6 +33,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:meta/meta.dart';
 
 import 'package:cleona/core/archive/archive_config.dart';
 import 'package:cleona/core/archive/archive_transport.dart';
@@ -63,12 +64,61 @@ enum SshHostKeyVerdict {
 String sshFingerprintText(List<int> sha256Digest) =>
     'SHA256:${base64.encode(sha256Digest).replaceAll('=', '')}';
 
+/// The fingerprint as dartssh2 4.1.0 hands it to `onVerifyHostKey`: already
+/// the UTF-8 text `SHA256:<base64 without padding>` (`ssh_transport.dart`
+/// `_hostkeyFingerprint`), not a digest. `null` for any other form — the
+/// host key is then refused, never pinned in an unknown notation.
+String? sshFingerprintFromLibrary(List<int> fingerprint) {
+  try {
+    final s = utf8.decode(fingerprint);
+    return s.startsWith('SHA256:') ? s : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// The notation [DartSftpTransport] pinned until S457: the library's text
+/// [fingerprint] base64-encoded once more (`SHA256:U0hBMjU2O…`). Read so
+/// that a share bound by an earlier 4.2 version stays bound; never written.
+String sshFingerprintDoubleEncoded(String fingerprint) =>
+    sshFingerprintText(utf8.encode(fingerprint));
+
+/// [text] with every pin line of [host]:[port] that holds [fingerprint] in
+/// the notation of [sshFingerprintDoubleEncoded] rewritten to [fingerprint];
+/// `null` if there is no such line.
+String? upgradeDoubleEncodedFingerprintPins(
+    String text, String host, int port, String fingerprint) {
+  final name = knownHostsName(host, port);
+  final doubled = sshFingerprintDoubleEncoded(fingerprint);
+  var hit = false;
+  final out = StringBuffer();
+  for (final raw in const LineSplitter().convert(text)) {
+    if (_fingerprintLineFor(raw.trim(), name) == doubled) {
+      hit = true;
+      out.writeln(raw.replaceFirst(doubled, fingerprint));
+    } else {
+      out.writeln(raw);
+    }
+  }
+  return hit ? out.toString() : null;
+}
+
+/// What an SSH share presents, for [decideShareIdentity]: [fingerprint] in
+/// OpenSSH notation; a setting pin [pinned] in the notation of
+/// [sshFingerprintDoubleEncoded] of the SAME key counts as that key and is
+/// replaced (`ShareIdentityProbe.supersedes`). Used by both SFTP transports.
+ShareIdentityProbe sshPresentedProbe(String fingerprint, String? pinned) =>
+    ShareIdentityProbe.presented(fingerprint,
+        supersedes: pinned != null && pinned == sshFingerprintDoubleEncoded(fingerprint)
+            ? pinned
+            : null);
+
 /// The fingerprints pinned for [host]:[port] in the pin file [text].
 ///
 /// Reads both line forms the file can hold: the one OpenSSH writes
 /// (`name keytype base64-key`, fingerprint computed) and the one
 /// [DartSftpTransport] writes (`name keytype SHA256:…`; the library hands
-/// out the key's digest, not the key). OpenSSH skips a line of the second
+/// out the key's fingerprint, not the key). OpenSSH skips a line of the second
 /// form as unreadable, so a file never misleads the other transport into
 /// trusting a key.
 List<String> pinnedSshFingerprints(String text, String host, int port) {
@@ -108,7 +158,7 @@ SshHostKeyVerdict sshHostKeyVerdict(
 //
 // On the desktop both transports serve the same identity: the programs
 // without a password, [DartSftpTransport] with one. The Dart transport can
-// only write a fingerprint line (the library hands out the digest, not the
+// only write a fingerprint line (the library hands out the fingerprint, not the
 // key). OpenSSH does not read such a line — with `accept-new` it would treat
 // the host as unknown, pin WHATEVER key answers and log in to it. So the
 // program side never meets a fingerprint line unprepared: before a call it
@@ -166,7 +216,11 @@ String? _fingerprintLineFor(String line, String name) {
     final f = line.split(RegExp(r'\s+'));
     if (f.length < 3 || !f[0].split(',').contains(name)) continue;
     final fp = sshFingerprintFromKnownHosts('$name ${f[1]} ${f[2]}', host, port);
-    if (fp != null) scanned[fp] = '$name ${f[1]} ${f[2]}';
+    if (fp != null) {
+      scanned[fp] = '$name ${f[1]} ${f[2]}';
+      // A line pinned in the notation written until S457 names the same key.
+      scanned[sshFingerprintDoubleEncoded(fp)] = '$name ${f[1]} ${f[2]}';
+    }
   }
   if (scanned.isEmpty) return (result: SshPinUpgrade.unconfirmed, text: null);
   if (!pins.every(scanned.containsKey)) {
@@ -251,6 +305,15 @@ class DartSftpTransport extends ArchiveTransport {
   /// The fingerprint the server presented in the last session.
   String? _presented;
 
+  /// Measurement (S456 RCA 23.A01, M-2): the phase the running session is
+  /// in and the time since it started, for the phase log lines.
+  String _phase = 'connect';
+  Stopwatch? _sessionWatch;
+
+  String get _elapsed => _sessionWatch == null
+      ? ''
+      : ' after ${_sessionWatch!.elapsedMilliseconds} ms';
+
   @override
   ArchiveProtocol get protocol => ArchiveProtocol.sftp;
 
@@ -272,19 +335,37 @@ class DartSftpTransport extends ArchiveTransport {
   @override
   Future<void> disconnect() async {}
 
-  /// Called inside the key exchange, before authentication.
-  Future<bool> _verifyHostKey(String type, Uint8List digest) async {
-    final fp = sshFingerprintText(digest);
+  /// Called inside the key exchange, before authentication, with the
+  /// fingerprint as the library hands it ([sshFingerprintFromLibrary]).
+  /// Public for the smoke only (no SSH server on the workbench).
+  @visibleForTesting
+  Future<bool> verifyHostKey(String type, Uint8List fingerprint) async {
+    final fp = sshFingerprintFromLibrary(fingerprint);
+    if (fp == null) {
+      _log.warn('SFTP host key: fingerprint in an unknown form — refused');
+      return false;
+    }
     _presented = fp;
+    _phase = 'login';
     final f = File(knownHostsFile);
-    final text = f.existsSync() ? f.readAsStringSync() : null;
+    var text = f.existsSync() ? f.readAsStringSync() : null;
+    // A pin of this key in the notation written until S457: the same key,
+    // rewritten to the OpenSSH notation before the decision.
+    final upgraded = text == null
+        ? null
+        : upgradeDoubleEncodedFingerprintPins(text, _host, _port, fp);
+    if (upgraded != null) {
+      f.writeAsStringSync(upgraded, flush: true);
+      text = upgraded;
+      _log.info('SFTP host-key pin rewritten to the OpenSSH form: $fp');
+    }
     switch (sshHostKeyVerdict(text, _host, _port, fp)) {
       case SshHostKeyVerdict.known:
         return true;
       case SshHostKeyVerdict.pinNew:
         f.writeAsStringSync('${knownHostsName(_host, _port)} $type $fp\n',
             mode: FileMode.append, flush: true);
-        _log.info('SFTP host key pinned on first contact: $fp');
+        _log.info('SFTP host key pinned on first contact: $fp$_elapsed');
         return true;
       case SshHostKeyVerdict.changed:
         _refusedChangedKey = true;
@@ -322,11 +403,18 @@ class DartSftpTransport extends ArchiveTransport {
       Future<T> Function(SftpClient sftp) body) async {
     _refusedChangedKey = false;
     _presented = null;
+    final sw = Stopwatch()..start();
+    _sessionWatch = sw;
+    _phase = 'connect';
+    _log.info('SFTP $op: connecting ($_host:$_port, deadline '
+        '${deadline.inSeconds}s)');
     SSHClient? client;
     try {
       return await () async {
         final socket =
             await _connectSocket(_host, _port, timeout: kConnectTimeout);
+        _phase = 'key exchange';
+        _log.info('SFTP $op: TCP connected after ${sw.elapsedMilliseconds} ms');
         final password = _password;
         client = SSHClient(
           socket,
@@ -334,7 +422,7 @@ class DartSftpTransport extends ArchiveTransport {
               Platform.environment['USER'] ??
               Platform.environment['USERNAME'] ??
               '',
-          onVerifyHostKey: _verifyHostKey,
+          onVerifyHostKey: verifyHostKey,
           identities: _identities(),
           onPasswordRequest: password == null ? null : () => password,
           // Servers that offer only keyboard-interactive ask for the same
@@ -347,12 +435,20 @@ class DartSftpTransport extends ArchiveTransport {
                   : null,
           keepAliveInterval: null,
         );
-        return await body(await client!.sftp());
+        unawaited(client!.authenticated.then((_) {
+          _phase = 'channel';
+          _log.info('SFTP $op: authenticated after '
+              '${sw.elapsedMilliseconds} ms');
+        }, onError: (_) {}));
+        final r = await body(await client!.sftp());
+        _log.info('SFTP $op: done after ${sw.elapsedMilliseconds} ms');
+        return r;
       }()
           .timeout(deadline);
     } on TimeoutException {
       _log.warn('SFTP $op: no answer within ${deadline.inSeconds}s '
-          '($_host:$_port)');
+          '($_host:$_port, last phase: $_phase, '
+          '${sw.elapsedMilliseconds} ms)');
       rethrow;
     } catch (e) {
       _log.warn('SFTP $op failed ($_host:$_port): ${_describe(e)}');
@@ -396,7 +492,7 @@ class DartSftpTransport extends ArchiveTransport {
       return const ShareIdentityProbe.unavailable(
           'host key not seen in the key exchange');
     }
-    return ShareIdentityProbe.presented(fp);
+    return sshPresentedProbe(fp, pinned);
   }
 
   @override
@@ -417,7 +513,7 @@ class DartSftpTransport extends ArchiveTransport {
   /// `sftp()`) raised an unhandled
   /// `SSHStateError(SSH client closed)` — the crash dialog covered the result
   /// of "Verbindung testen" although the login had been accepted (S429 run 5,
-  /// AVM 23.A01: Gen8 "Accepted password for cleona" 00:45:57;
+  /// AVM 23.A01: server log "Accepted password" 00:45:57;
   /// S429-RCA-L5-23A01-60A06.md).
   static Future<void> _awaitHandshake(SftpClient sftp) async {
     await sftp.handshake;

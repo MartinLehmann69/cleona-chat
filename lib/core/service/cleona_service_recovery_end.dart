@@ -9,7 +9,10 @@
 //     bundle of the new keys at once (§13.3.4 "At a rotation"). Without a
 //     bundle the rotation took place at the choice (§13.2.2, `enrolRecover`).
 //   * A PREVIOUS DEVICE reads, before it renews its bundle, the values of
-//     the days since its own last placement (`BundleBox.retiredBy`). A
+//     the days since its own last placement (`BundleBox.retiredBy`) — and
+//     once at its start and at every network change, that day included
+//     (owner S449 E-14: it learns the lock-out as soon as it is online,
+//     `BundleBox.lockReadDue`). A
 //     bundle whose keys continue its own along the rotation chain means, for
 //     a device that holds no other own device: a device that was not yet in
 //     its set has locked it out. It deletes every identity on itself as a
@@ -22,7 +25,8 @@
 //     it collects; without one it says it was offline too long (§14.6.3).
 //
 // No timer, no packet of its own (rule 5): the rotation happens at the
-// takeover, the check at the renewal that is due anyway.
+// takeover, the check at the renewal that is due anyway and at the edges
+// start and network change (§8.2) — one question each.
 
 part of 'cleona_service.dart';
 

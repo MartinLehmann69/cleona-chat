@@ -182,8 +182,9 @@ class SystemDraft {
 }
 
 /// Why the own device will not deposit a draft (the per-pseudonym limits of
-/// §16.7, checked before the preview).
-enum SystemRefusal { perHour, perDay, featurePerDay, share, tooLarge }
+/// §16.7, checked before the preview; [notReady]: §22.7.2 — posting to the
+/// system channels is possible from `ready` on).
+enum SystemRefusal { perHour, perDay, featurePerDay, share, tooLarge, notReady }
 
 /// The preview before a deposit (§16.7 "Before a deposit the device asks").
 class SystemDepositPreview {

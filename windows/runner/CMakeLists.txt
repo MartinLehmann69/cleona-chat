@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
+  "video_texture.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
@@ -33,6 +34,10 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
+# S462: the video texture of a desktop call registers through a plugin
+# registrar of the runner itself (flutter_window.cpp, PluginRegistrarManager);
+# plugin_registrar.cc lives in the plugin wrapper only.
+target_link_libraries(${BINARY_NAME} PRIVATE flutter_wrapper_plugin)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 # §23.10 own screenshot: SHGetKnownFolderPath (shell32), CoTaskMemFree (ole32).
 target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib" "ole32.lib")
@@ -56,32 +61,13 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
     COMMENT "Copying cleona_net.dll into Windows bundle"
 )
 
-# === cleona_pow shim (cleona_pow.dll) ===
-# PoW SHA-256 iteration loop. Without it proof_of_work.dart falls back to the
-# Dart loop — measured ~561 ms median at difficulty 20 versus <10 ms native.
-# Built from native/cleona_pow/ and copied next to cleona.exe, where
-# proof_of_work.dart looks for "cleona_pow.dll".
-#
-# The subdirectory also resolves the libsodium MSVC package (import library +
-# matching DLL) and exports CLEONA_SODIUM_DLL, which the libsodium bundle copy
-# below prefers — that is what keeps libsodium.lib and libsodium.dll from
-# drifting apart. It must therefore be added BEFORE the NATIVE_DLLS block.
-add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_pow" "${CMAKE_BINARY_DIR}/cleona_pow_build")
-add_dependencies(${BINARY_NAME} cleona_pow)
-add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_FILE:cleona_pow>
-            $<TARGET_FILE_DIR:${BINARY_NAME}>
-    COMMENT "Copying cleona_pow.dll into Windows bundle"
-)
-
 # === cleona_link shim (cleona_link.dll) ===
 # V4 Elligator2 link-handshake shim — architecture v4_2 §27.4.1 (build history:
 # deleted plan docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4d, git e5ce37ece), V4-Doc
 # §20.4.1. Monocypher 4.0.3 is vendored inside native/cleona_link/vendor/, so
-# unlike cleona_pow this subdirectory resolves no external package. Built from
+# this subdirectory resolves no external package. Built from
 # native/cleona_link/ and copied next to cleona.exe — same OUTPUT pattern as
-# cleona_net/cleona_pow ($<TARGET_FILE:...>), deliberately NOT in NATIVE_DLLS
+# cleona_net ($<TARGET_FILE:...>), deliberately NOT in NATIVE_DLLS
 # below: that list is for build INPUTS with a provenance script, and preflight
 # Check 14 fails if an add_subdirectory output is listed there.
 # CLEONA_LINK_BUILD_SMOKE=OFF: keeps the step-0 smoke executables and the
@@ -95,6 +81,26 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
             $<TARGET_FILE:cleona_link>
             $<TARGET_FILE_DIR:${BINARY_NAME}>
     COMMENT "Copying cleona_link.dll into Windows bundle"
+)
+
+# === cleona_webrtc (cleona_webrtc.dll) — WebRTC door, D-176 (2) ===
+# Windows is door and caller (S461 E-20 "g-8 b": libwebrtc). Built from
+# native/cleona_webrtc/ and copied next to cleona.exe — same OUTPUT pattern as
+# cleona_link, deliberately NOT in NATIVE_DLLS below. Since S462 stage 2 it
+# links libwebrtc m160.8195.0.1 statically: configuring runs
+# scripts/fetch-libwebrtc.sh windows-x86_64 through the bash of Git for
+# Windows (pinned webrtc.lib + Chromium clang-cl, SHA-256 verified, cache in
+# <CLEONA_LIBS_DIR>/cleona-webrtc, ≈ 850 MB once, network) and fails the
+# configure if that fails — no silent skeleton. The result is ONE DLL with
+# libwebrtc, BoringSSL, libc++ and the static MSVC runtime inside; it imports
+# system DLLs only (native/cleona_webrtc/CMakeLists.txt).
+add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_webrtc" "${CMAKE_BINARY_DIR}/cleona_webrtc_build")
+add_dependencies(${BINARY_NAME} cleona_webrtc)
+add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:cleona_webrtc>
+            $<TARGET_FILE_DIR:${BINARY_NAME}>
+    COMMENT "Copying cleona_webrtc.dll into Windows bundle"
 )
 
 # === cleona_voice backend (cleona_voice.dll) ===
@@ -231,10 +237,146 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
     COMMENT "Copying Xiph license texts into Windows bundle"
 )
 
+# === libsodium MSVC package (import library + matching DLL) ===
+# Resolves the official pre-built libsodium package and sets CLEONA_SODIUM_DLL,
+# which the libsodium bundle copy below prefers. Until S461 this lived in the
+# CMakeLists of the native PoW shim (removed with F-11, v4_2 §27-O-7); it moved
+# here unchanged because the bundled libsodium.dll still has to come from it.
+# It must stay BEFORE the NATIVE_DLLS block.
+#
+# Always the Release/dynamic variant of ONE package: libsodium.lib and
+# libsodium.dll come out of the same archive directory, so they cannot drift
+# apart. The package is provisioned on demand exactly like
+# scripts/build-android-libs.sh clones libsodium and scripts/build-macos-libs.sh
+# downloads the pinned tarball.
+if(MSVC AND NOT SODIUM_LIB)
+
+  # 1) Locate the package root (the "libsodium" directory inside the archive).
+  set(_sp_root "")
+  if(SODIUM_ROOT)
+    set(_sp_root "${SODIUM_ROOT}")
+  elseif(DEFINED ENV{SODIUM_ROOT})
+    set(_sp_root "$ENV{SODIUM_ROOT}")
+  endif()
+
+  set(_sp_libs_dir "$ENV{CLEONA_LIBS_DIR}")
+  if(NOT _sp_libs_dir)
+    set(_sp_libs_dir "$ENV{LOCALAPPDATA}/cleona-libs")
+  endif()
+  file(TO_CMAKE_PATH "${_sp_libs_dir}" _sp_libs_dir)
+
+  set(_sp_provision "${CMAKE_CURRENT_SOURCE_DIR}/../provision-libsodium.ps1")
+
+  function(_sp_find_package_root outvar)
+    file(GLOB _cands "${_sp_libs_dir}/libsodium-*-stable-msvc/libsodium")
+    list(SORT _cands)
+    set(_hit "")
+    foreach(_c ${_cands})
+      if(EXISTS "${_c}/include/sodium.h")
+        set(_hit "${_c}")   # sorted glob: last match wins = highest version
+      endif()
+    endforeach()
+    set(${outvar} "${_hit}" PARENT_SCOPE)
+  endfunction()
+
+  if(NOT _sp_root)
+    _sp_find_package_root(_sp_root)
+  endif()
+
+  option(CLEONA_AUTO_PROVISION
+         "Download the pinned libsodium MSVC package when it is missing" ON)
+
+  if(NOT _sp_root AND CLEONA_AUTO_PROVISION AND EXISTS "${_sp_provision}")
+    message(STATUS "runner: libsodium MSVC package missing — provisioning into ${_sp_libs_dir}")
+    execute_process(
+      COMMAND powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass
+              -File "${_sp_provision}" -Root "${_sp_libs_dir}"
+      RESULT_VARIABLE _sp_rc
+      OUTPUT_VARIABLE _sp_out
+      ERROR_VARIABLE  _sp_err)
+    if(NOT _sp_rc EQUAL 0)
+      message(WARNING "runner: provisioning failed (exit ${_sp_rc}):\n${_sp_out}\n${_sp_err}")
+    endif()
+    _sp_find_package_root(_sp_root)
+  endif()
+
+  if(NOT _sp_root)
+    message(FATAL_ERROR
+      "libsodium MSVC package not found.\n"
+      "  Run:  powershell -NoProfile -ExecutionPolicy Bypass -File "
+      "windows\\provision-libsodium.ps1\n"
+      "  Or point SODIUM_ROOT at an extracted libsodium-<ver>-stable-msvc/libsodium "
+      "directory (-DSODIUM_ROOT=... or environment variable).")
+  endif()
+
+  # 2) Architecture directory. The archive names them exactly like MSVC's
+  #    generator platform (x64 / Win32 / ARM64).
+  if(CMAKE_GENERATOR_PLATFORM)
+    set(_sp_arch "${CMAKE_GENERATOR_PLATFORM}")
+  elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(_sp_arch "x64")
+  else()
+    set(_sp_arch "Win32")
+  endif()
+
+  # 3) Toolset directory. The package ships one directory per MSVC toolset
+  #    (currently v142 and v143); which ones exist changes with every libsodium
+  #    release, so this must not be hardcoded. Pick the newest one that is not
+  #    newer than the compiler in use: MSVC toolsets are binary compatible
+  #    forwards (v142 objects link into a v143 build), not backwards.
+  set(_sp_relbase "${_sp_root}/${_sp_arch}/Release")
+  if(NOT IS_DIRECTORY "${_sp_relbase}")
+    message(FATAL_ERROR "runner: ${_sp_relbase} does not exist — "
+                        "package has no ${_sp_arch} build.")
+  endif()
+  file(GLOB _sp_tsdirs RELATIVE "${_sp_relbase}" "${_sp_relbase}/v*")
+  set(_sp_want "${MSVC_TOOLSET_VERSION}")   # e.g. 143; empty on odd generators
+  if(NOT _sp_want MATCHES "^[0-9]+$")
+    set(_sp_want 99999)   # unknown compiler toolset: accept the newest present
+  endif()
+  set(_sp_best 0)
+  foreach(_t ${_sp_tsdirs})
+    if(IS_DIRECTORY "${_sp_relbase}/${_t}")
+      string(REGEX REPLACE "^v" "" _tn "${_t}")
+      if(_tn MATCHES "^[0-9]+$")
+        if(NOT _tn GREATER _sp_want)      # not newer than the compiler
+          if(_tn GREATER _sp_best)
+            set(_sp_best "${_tn}")
+          endif()
+        endif()
+      endif()
+    endif()
+  endforeach()
+  if(_sp_best EQUAL 0)
+    set(_sp_best "")
+  endif()
+  if(NOT _sp_best)
+    message(FATAL_ERROR
+      "runner: no usable toolset in ${_sp_relbase} "
+      "(found '${_sp_tsdirs}', compiler toolset v${_sp_want}). "
+      "Update the pinned libsodium version in windows/provision-libsodium.ps1.")
+  endif()
+
+  # 4) Always the Release/dynamic variant: that is the DLL the app ships, and
+  #    the import library must belong to it. The Debug variant links the debug
+  #    CRT and would drag msvcp140d.dll into user machines.
+  set(_sp_dyn "${_sp_relbase}/v${_sp_best}/dynamic")
+  set(SODIUM_LIB     "${_sp_dyn}/libsodium.lib" CACHE FILEPATH "libsodium import library" FORCE)
+  set(SODIUM_INCLUDE "${_sp_root}/include"      CACHE PATH     "libsodium headers"        FORCE)
+  set(CLEONA_SODIUM_DLL "${_sp_dyn}/libsodium.dll"
+      CACHE FILEPATH "libsodium runtime DLL matching SODIUM_LIB" FORCE)
+
+  if(NOT EXISTS "${SODIUM_LIB}" OR NOT EXISTS "${CLEONA_SODIUM_DLL}")
+    message(FATAL_ERROR "runner: incomplete libsodium package — "
+                        "${SODIUM_LIB} or ${CLEONA_SODIUM_DLL} missing.")
+  endif()
+  message(STATUS "runner: libsodium ${_sp_arch}/v${_sp_best} from ${_sp_root}")
+endif()
+
 # Copy native DLLs (libsodium, liboqs, libzstd) to the build output directory.
-# libsodium comes out of the provisioned MSVC package when cleona_pow resolved
-# one (same archive as libsodium.lib — see native/cleona_pow/CMakeLists.txt);
-# the hand-placed windows/runner/libsodium.dll stays as fallback.
+# libsodium comes out of the provisioned MSVC package resolved above (same
+# archive as libsodium.lib); the hand-placed windows/runner/libsodium.dll stays
+# as fallback.
 if(CLEONA_SODIUM_DLL AND EXISTS "${CLEONA_SODIUM_DLL}")
   set(SODIUM_DLL_SRC "${CLEONA_SODIUM_DLL}")
   message(STATUS "runner: libsodium.dll from provisioned package (${CLEONA_SODIUM_DLL})")
@@ -250,7 +392,7 @@ endif()
 # windows/provision-libzstd.ps1 and windows/provision-opus.ps1 (V1.8) build
 # them from a commit-pinned upstream checkout; this block prefers that
 # package and keeps the hand-placed DLL as fallback, mirroring the libsodium
-# handling in native/cleona_pow/CMakeLists.txt.
+# handling above.
 #
 # Unlike libsodium there is no .lib to keep in sync: nothing links against
 # these three, they are opened with DynamicLibrary.open() (oqs_ffi.dart,
@@ -266,8 +408,9 @@ if(MSVC)
   endif()
   file(TO_CMAKE_PATH "${_cr_libs_dir}" _cr_libs_dir)
 
-  # Already declared by the cleona_pow subdirectory above; option() is a no-op
-  # when the cache entry exists, so this only matters if that ordering changes.
+  # Already declared by the libsodium block above when it ran; option() is a
+  # no-op when the cache entry exists, so this only matters when that block was
+  # skipped (SODIUM_LIB given) or its ordering changes.
   option(CLEONA_AUTO_PROVISION
          "Build/download pinned native packages when they are missing" ON)
 
@@ -440,6 +583,66 @@ if(MSVC)
         "without AVX2 (0xC000001D, S453 NT-2). Refusing to bundle it.")
     endif()
   endif()
+
+  # cleona_translate.dll (S457, on-device translation, v4_2 §21.7a, D-64):
+  # Bergamot + CLD2 behind the C ABI of native/cleona_translate/, built by
+  # provision-translate.ps1 into <libs>/cleona_translate/pkg/bin/ from the
+  # sources scripts/lib/translate-sources.sh pins and verifies. Not an
+  # add_subdirectory like cleona_link: the engine's directories overwrite
+  # CMAKE_CXX_FLAGS (/MT, /DUNICODE, /arch) and would do so inside the
+  # Flutter build tree; built apart, they only shape their own DLL.
+  # Provisioning runs when the DLL is missing OR when the inputs stamp the
+  # package recorded differs from the hash of the files below — computed
+  # exactly as Get-InputsSha in provision-translate.ps1 does it: lines
+  # "<path> <sha256>" in this order, joined with "\n". Keep both lists equal.
+  set(_cr_tr_inputs
+      "windows/provision-translate.ps1"
+      "scripts/lib/translate-sources.sh"
+      "native/cleona_translate/CMakeLists.txt"
+      "native/cleona_translate/cleona_translate.cpp"
+      "native/cleona_translate/cleona_translate.h")
+  set(_cr_tr_lines "")
+  foreach(_cr_tr_rel ${_cr_tr_inputs})
+    set(_cr_tr_file "${CMAKE_SOURCE_DIR}/../${_cr_tr_rel}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_cr_tr_file}")
+    if(NOT EXISTS "${_cr_tr_file}")
+      message(FATAL_ERROR "runner: translate stamp input missing: ${_cr_tr_file}")
+    endif()
+    file(SHA256 "${_cr_tr_file}" _cr_tr_h)
+    list(APPEND _cr_tr_lines "${_cr_tr_rel} ${_cr_tr_h}")
+  endforeach()
+  string(JOIN "\n" _cr_tr_joined ${_cr_tr_lines})
+  string(SHA256 _cr_tr_sha "${_cr_tr_joined}")
+  macro(_cr_find_translate)
+    set(CLEONA_TRANSLATE_DLL "${_cr_libs_dir}/cleona_translate/pkg/bin/cleona_translate.dll")
+    set(_cr_tr_complete FALSE)
+    set(_cr_tr_stamp "${_cr_libs_dir}/cleona_translate/pkg/cleona_translate_inputs.sha256")
+    if(EXISTS "${CLEONA_TRANSLATE_DLL}" AND EXISTS "${_cr_tr_stamp}")
+      file(READ "${_cr_tr_stamp}" _cr_tr_stamp_sha)
+      string(STRIP "${_cr_tr_stamp_sha}" _cr_tr_stamp_sha)
+      if(_cr_tr_stamp_sha STREQUAL _cr_tr_sha)
+        set(_cr_tr_complete TRUE)
+      endif()
+    endif()
+  endmacro()
+  _cr_find_translate()
+  if(NOT _cr_tr_complete AND CLEONA_AUTO_PROVISION
+     AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../provision-translate.ps1")
+    message(STATUS "runner: cleona_translate package missing or stale — provisioning into ${_cr_libs_dir}")
+    execute_process(
+      COMMAND powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass
+              -File "${CMAKE_CURRENT_SOURCE_DIR}/../provision-translate.ps1" -Root "${_cr_libs_dir}"
+      RESULT_VARIABLE _cr_rc
+      OUTPUT_VARIABLE _cr_out
+      ERROR_VARIABLE  _cr_err)
+    if(NOT _cr_rc EQUAL 0)
+      message(WARNING "runner: provision-translate.ps1 failed (exit ${_cr_rc}):\n${_cr_out}\n${_cr_err}")
+    endif()
+    _cr_find_translate()
+  endif()
+  if(NOT _cr_tr_complete)
+    set(CLEONA_TRANSLATE_DLL "")
+  endif()
 endif()
 
 if(CLEONA_OQS_DLL AND EXISTS "${CLEONA_OQS_DLL}")
@@ -531,10 +734,28 @@ foreach(_wdll whisper.dll whisper_wrapper.dll ggml.dll ggml-base.dll ggml-cpu.dl
 endforeach()
 message(STATUS "runner: whisper.cpp DLLs from provisioned package (${CLEONA_WHISPER_BIN})")
 
+# === cleona_translate.dll into the bundle root (S457) ===
+# Next to the other cleona_*.dll, listed in -DEXPECTED_DLLS below (preflight
+# Check 14b binds native/cleona_translate to it). No hand-placed fallback:
+# the provisioned package is the only origin.
+if(NOT CLEONA_TRANSLATE_DLL OR NOT EXISTS "${CLEONA_TRANSLATE_DLL}")
+  message(FATAL_ERROR
+    "Required cleona_translate.dll is missing or stale.\n"
+    "It is a build INPUT from the provisioned package\n"
+    "<libs>/cleona_translate/pkg/bin/. Run windows/provision-translate.ps1\n"
+    "(see its output for the reason), then configure again.")
+endif()
+add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CLEONA_TRANSLATE_DLL}"
+          "$<TARGET_FILE_DIR:${BINARY_NAME}>"
+  COMMENT "Copying cleona_translate.dll into Windows bundle"
+)
+message(STATUS "runner: cleona_translate.dll from provisioned package (${CLEONA_TRANSLATE_DLL})")
+
 # Post-build check over the finished bundle, in both directions (S338):
 # completeness AND no foreign cleona_*.dll. The four above are inputs and
 # already verified at configure time, but their POST_BUILD copy can still
-# fail; cleona_net/cleona_pow/cleona_link/cleona_voice/cleona_video are build
+# fail; cleona_net/cleona_link/cleona_voice/cleona_video are build
 # OUTPUTS whose copy can fail for a second reason (target dropped from the
 # MSBuild solution filter, destination locked by a running cleona.exe). And a
 # stale DLL of a REMOVED native module survives in the Release directory
@@ -557,7 +778,7 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
   COMMAND ${CMAKE_COMMAND}
           -DBUNDLE_DIR=$<TARGET_FILE_DIR:${BINARY_NAME}>
           -DEXPECTED_LIB_DLLS=whisper.dll,whisper_wrapper.dll,ggml.dll,ggml-base.dll,ggml-cpu.dll
-          -DEXPECTED_DLLS=libsodium.dll,liboqs.dll,libzstd.dll,opus.dll,cleona_net.dll,cleona_pow.dll,cleona_link.dll,cleona_voice.dll,cleona_video.dll,cleona_tray.dll
+          -DEXPECTED_DLLS=libsodium.dll,liboqs.dll,libzstd.dll,opus.dll,cleona_net.dll,cleona_link.dll,cleona_webrtc.dll,cleona_voice.dll,cleona_video.dll,cleona_tray.dll,cleona_translate.dll
           -DEXPECTED_PROGRAMS=cleona-play.exe,cleona-notify.exe,cleona-firewall.cmd
           -P "${CMAKE_CURRENT_SOURCE_DIR}/../verify_bundle_dlls.cmake"
   COMMENT "Verifying native DLLs in the Windows bundle"

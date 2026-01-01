@@ -2,10 +2,11 @@ import 'dart:async';
 import 'dart:io' show InternetAddress;
 import 'dart:typed_data';
 
+import 'package:mycelium/acknowledgement_mark.dart';
 import 'package:mycelium/card.dart';
 import 'package:mycelium/ladder_target.dart';
 import 'package:mycelium/silence.dart';
-import 'package:mycelium/split_flow.dart' show SendEnd;
+import 'package:mycelium/split_flow.dart' show endMarkAnswers;
 import 'package:mycelium/trace.dart' show traceOn, packetDescribe, packetId, hexShort;
 
 /// [Target] lies next door (line budget, S398); re-exported here, so that no
@@ -118,6 +119,9 @@ class Shipment {
   /// is ready: an ended sending deposits nothing (§7.1: a proof of work
   /// still running and a deposit not yet sent are dropped).
   bool get finished => _finished;
+  bool _over() => _finished;
+  /// [finished] as the ONE object every step hands on: it carries `acknowledgement_mark.dart`.
+  late final bool Function() ended = _over;
 
   /// The one stamping place of the node ([Silence.answeredBy]) — set by
   /// [Ladder.send].
@@ -151,15 +155,24 @@ class Shipment {
   }
 
   /// The caller gives up (§9.3: the application decides).
-  void giveUp() {
+  void giveUp([String how = 'given up']) {
     if (_finished) return;
     _finished = true;
     _done.complete();
-    _report?.call('given up${traceOn ? " — TRACE ladder ${packetId(packet)} given up" : ""}');
+    _report?.call('$how${traceOn ? " — TRACE ladder ${packetId(packet)} given up" : ""}');
   }
 
-  void _send(LadderStep s, void Function() action) {
-    _started.add(s);
+  /// This sending carries the message of [first] once more (§9.3): whatever
+  /// ends [first] ends it too (§7.1).
+  void endsWith(Shipment first) => first._done.future.then((_) => giveUp('ended with the sending it repeats (§7.1)'));
+
+  /// [action] returns whether a packet left. Only then does the step count
+  /// in [started] (S459 L2-15b, §9.1 "A message that no way has carried yet
+  /// is `resting`, not `in transit`"): until S459 the step was entered
+  /// BEFORE its action, and a step 3 that sent nothing (the sender itself
+  /// the only named neighbour without the code, §8.1) put the message
+  /// `in transit` although no packet had left this node.
+  void _send(LadderStep s, bool Function() action) {
     _report?.call('Step ${s.name} dispatched');
     // S405 (proposal D): which packet goes where on this step.
     if (traceOn) {
@@ -173,9 +186,22 @@ class Shipment {
           LadderStep.local => 'to another identity of this node',
         }}');
     }
-    action();
+    if (action()) {
+      _started.add(s);
+    } else {
+      _report?.call('Step ${s.name}: no packet left this node — not counted '
+          'as carried (§9.1)');
+    }
   }
 }
+
+/// The sending of a packet, by the packet OBJECT (not its bytes): an acceptance also leaves under its reply code,
+/// beside the ladder — AFTER the ladder took it (`first_contact_invitation.dart`), or nothing is known here.
+final Expando<Shipment> _sendingOf = Expando('sending');
+
+/// Whether the sending [packet] belongs to NOW has ended (§7.1) — acknowledged or given up (§9.3); always `false`
+/// for a packet no ladder sent. Bound at the call: a later sending of the same object does not change the answer.
+bool Function() endedOf(Uint8List packet) => _sendingOf[packet]?.ended ?? () => false;
 
 /// The first answer wait of a call invitation on step 3 (§17.2): T1 = 500 ms,
 /// the round-trip estimate SIP starts its INVITE retransmission timer with
@@ -184,12 +210,16 @@ class Shipment {
 /// repeats leave 0.5 s, 1.5 s and 3.5 s after the first sending.
 const Duration kInvitationFirstWait = Duration(milliseconds: 500);
 
+/// Step 1. [ended] as in [DepositSend]: the packet may still wait behind
+/// another to the same address (§11.3); when its turn comes and the sending
+/// has ended, it does not leave (§7.1, S473 TS-1).
 typedef StepsSend = FutureOr<Object?> Function(
-    Uint8List packet, CardAddress destination);
+    Uint8List packet, CardAddress destination, bool Function() ended);
 
 /// [target] is the whole [Target] of the shipment — the neighbour step needs the
-/// code from it ([Target.code]).
-typedef NeighbourSend = void Function(
+/// code from it ([Target.code]). Returns whether a packet left this node
+/// (S459 L2-15b, §9.1): `false` when step 3 found nobody to send to.
+typedef NeighbourSend = bool Function(
     Uint8List packet, CardAddress destination, Target target);
 
 /// Step 4 gets the whole [Target] (the identifier, and for a line join's
@@ -263,16 +293,21 @@ class Ladder {
   Shipment send(Uint8List packet, Target target,
       {bool answered = false, bool answeredByEndMark = false, bool local = false}) {
     final s = Shipment._(packet, target, report).._silence = silence;
+    _sendingOf[packet] = s;
+    acknowledgementCarry(packet, s.ended);
     if (local && here != null) {
-      s._send(LadderStep.local, () => here!(packet));
+      s._send(LadderStep.local, () {
+        here!(packet);
+        return true;
+      });
       return s;
     }
     final lan = target.lan;
     if (lan != null && speaks(lan)) {
       s._send(LadderStep.lan, () {
         if (!answered && !answeredByEndMark) {
-          direct(packet, lan);
-          return;
+          direct(packet, lan, s.ended);
+          return true;
         }
         final whole = Completer<void>(); // the end mark ([answeredByEndMark])
         final failed = s._stepOne = Completer<bool>();
@@ -280,16 +315,13 @@ class Ladder {
             to: InternetAddress.fromRawAddress(Uint8List.fromList(lan.address)),
             port: lan.port,
             send: answered
-                ? (_, __) => direct(packet, lan)
-                : (_, __) async {
-                    final end = await direct(packet, lan);
-                    if (end == SendEnd.delivered && !whole.isCompleted) whole.complete();
-                    return end;
-                  },
+                ? (_, __) => direct(packet, lan, s.ended)
+                : (_, __) => endMarkAnswers(direct(packet, lan, s.ended), whole),
             others: false,
             cancelled: () => s._finished,
             what: 'step 1')
             .then((at) => failed.complete(at == null && !s._finished)));
+        return true;
       });
     } else if (target.identifier case final identifier? when target.noAddress) {
       // No address at all — then, and ONLY then, the search call for the
@@ -300,16 +332,21 @@ class Ladder {
     final neighbour = target.neighbour;
     if (neighbour != null && target.code != null) {
       s._send(LadderStep.neighbour, () {
+        // S459 L2-15b (§9.1): counted only when step 3 sent a packet.
         if (!(answered && target.signal && target.callInvitation)) {
-          viaNeighbour(packet, neighbour, target);
-          return;
+          return viaNeighbour(packet, neighbour, target);
         }
         _invitationOnStepThree(s, neighbour);
+        return true; // a signal: never in a history, its repeats are §17.2's
       });
     }
     if (target.stepFour) {
-      s._send(LadderStep.postBox,
-          () => s._placing(inPostBox(packet, target, () => s._finished)));
+      // The post box step counts as begun (§8.2), as before; that it is no
+      // evidence of carrying is `mailbox_outbound.dart`'s rule.
+      s._send(LadderStep.postBox, () {
+        s._placing(inPostBox(packet, target, s.ended));
+        return true;
+      });
     }
     if (target.empty) {
       report?.call(target.signal

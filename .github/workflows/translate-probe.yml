@@ -1,0 +1,93 @@
+###############################################################################
+# translate-probe.yml — proof that libcleona_translate (Bergamot + CLD2,
+# native/cleona_translate/, v4_2 §21.7a, D-64) builds for iOS.
+#
+# Owner S457 E-17 ("Ü1 b"): a workflow of its own, started by hand only
+# (workflow_dispatch), no secrets, the release workflow ios-build.yml stays
+# untouched. It builds the iOS device library (arm64, iOS 15.5, ruy) exactly
+# the way scripts/build-ios-libs.sh will build it for the app, and reports
+# success or failure. Nothing is signed, uploaded to Apple or published; the
+# build log is kept as a run artifact for the cause analysis of a failure
+# (docs/TROUBLESHOOTING.md).
+#
+# Sources: fetched at pinned commits with verified ids and the PCRE2 tarball
+# SHA-256 (scripts/lib/translate-sources.sh). No cache: every run builds from
+# the pinned sources, like a release run.
+###############################################################################
+name: Translate probe (iOS)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: translate-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-translate:
+    name: iOS — libcleona_translate (device, arm64)
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: brew install cmake ninja
+
+      - name: Build libcleona_translate for iOS
+        id: build
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          # Output into a file, not behind a pipe: the exit code of the build
+          # script decides, and the full log stays available below.
+          if ./scripts/build-ios-libs.sh --device-only translate > "$RUNNER_TEMP/translate-ios-build.log" 2>&1; then
+            echo "result=success" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=failure" >> "$GITHUB_OUTPUT"
+            echo "::error::libcleona_translate iOS build failed"
+            echo "::group::Build log (last 300 lines)"
+            tail -300 "$RUNNER_TEMP/translate-ios-build.log"
+            echo "::endgroup::"
+            exit 1
+          fi
+
+      - name: Check the archive
+        run: |
+          set -euo pipefail
+          A="/tmp/ios-libs-build-device/install/cleona_translate/lib/libcleona_translate.a"
+          test -f "$A"
+          lipo -info "$A"
+          # The six functions of cleona_translate.h, defined in the archive.
+          nm -g "$A" 2>/dev/null > "$RUNNER_TEMP/translate-nm.txt"
+          for sym in _cleona_translate_abi _cleona_translate_model_load _cleona_translate_model_free \
+                     _cleona_translate_text _cleona_translate_detect_language _cleona_translate_string_free; do
+            grep -q " T $sym\$" "$RUNNER_TEMP/translate-nm.txt" || { echo "::error::$sym missing"; exit 1; }
+          done
+          # Minimum OS version recorded in the objects (LC_BUILD_VERSION minos).
+          otool -l "$A" > "$RUNNER_TEMP/translate-otool.txt"
+          grep -m1 -A4 LC_BUILD_VERSION "$RUNNER_TEMP/translate-otool.txt" || true
+          du -h "$A"
+
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## libcleona_translate — iOS probe"
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Build: **${{ steps.build.outputs.result || 'not reached' }}**"
+            echo "- Job status: **${{ job.status }}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: translate-ios-build-log
+          path: ${{ runner.temp }}/translate-ios-build.log
+          if-no-files-found: ignore
+          retention-days: 14

@@ -256,6 +256,14 @@ extension ConversationEndOps on CleonaService {
         store.removeEntry(ArchiveManager.kEntriesArea, id);
       }
     });
+    // The send order of a media message not yet handed to its lane (S469
+    // V-1): a deleted message is not sent.
+    step('send orders of media messages', () {
+      for (final id
+          in store.areaKeys(kMediaPreparedArea).where(ids.contains).toList()) {
+        store.removeEntry(kMediaPreparedArea, id);
+      }
+    });
     // Sender records of lane 2/3 with the object they keep for sending
     // (`_transferResume` drops them the same way once it finds the message
     // gone — at the next attach or edge; here it is now).
@@ -265,6 +273,13 @@ extension ConversationEndOps on CleonaService {
           : store.loadAreaPrefix(kMediaOutgoingArea, one);
       for (final id in records.keys.where(ids.contains).toList()) {
         _transferRecordDrop(records[id]!);
+      }
+    });
+    // Files owed to the other own devices, with the object kept for it
+    // (`cleona_service_file_copy.dart`).
+    step('files owed to the own devices', () {
+      for (final e in store.loadArea(kOwnCopyArea).entries) {
+        if (ids.contains(e.value['msg'])) _ownCopyDrop(e.key, e.value);
       }
     });
     // Announced objects still being collected: without the entry the

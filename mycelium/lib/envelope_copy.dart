@@ -20,6 +20,11 @@
 /// where a mark of 15 days and older goes (`PrekeyPool.copyOf`, §4.6 item 3).
 /// The envelope asks through `EnvelopePrekeys.prekeyCopyOf` before anything
 /// is parked (`envelope_prekey.dart`).
+///
+/// With several own devices the mark also comes from the device that opened
+/// the envelope, with its consumption notice (§14.3,
+/// `prekey_shared_opened.dart`). Such a mark carries no identifier; the copy
+/// is discarded WITHOUT an acknowledgement, which is the opening device's.
 library;
 
 import 'dart:typed_data';
@@ -29,6 +34,8 @@ import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/envelope.dart';
 import 'package:mycelium/identity.dart';
 import 'package:mycelium/kinds.dart' as kinds;
+import 'package:mycelium/prekey_rider.dart' show messagePrekeysOf;
+import 'package:mycelium/prekey_store.dart' show openedWithoutIdentifier;
 
 /// A known copy — its envelope was opened before against a one-time prekey.
 /// Not [EnvelopeBroken.kemClosed]: it is never parked.
@@ -51,12 +58,21 @@ Uint8List envelopeHash(Uint8List envelope) => SodiumFFI().sha256(envelope);
 /// as the first copy was (§4.6 item 3, §9.2): only a message or a pair
 /// notice, only to a sender [i] holds, never to an own device (§9.2, D-37),
 /// only once the first copy's receipt went ([Messages.receiptHeld]: none
-/// while the application holds it back, §9.4 Q1), and only where the edge
-/// rule lets this copy have one ([receiptDue]).
+/// while the application holds it back, §9.4 Q1), only where the edge rule
+/// lets this copy have one ([receiptDue]), and never for an envelope another
+/// own device opened (§14.3).
 /// Returns whether a receipt went.
 bool envelopeCopyAcknowledge(
     Identity i, Uint8List data, EnvelopeCopy c, CardAddress? origin) {
   if (!(data[0] == kinds.kMessage || kinds.isPairNotice(data[0]))) return false;
+  // §4.6 item 3, §14.3: another own device opened it. That device may still
+  // hold the acknowledgement back (§9.4), which this one cannot know — so
+  // nothing is asked here and nothing goes.
+  if (openedWithoutIdentifier(c.identifier)) {
+    i.messages.report?.call('known copy of an envelope another own device '
+        'opened — discarded, not acknowledged here (§4.6 item 3, §14.3)');
+    return false;
+  }
   final sender = i.postBox.book.held(_bytes(c.pair));
   if (sender == null || sender.sameIdentity(i.postBox.address)) return false;
   final m = i.messages;
@@ -66,7 +82,10 @@ bool envelopeCopyAcknowledge(
   if (!(m.receiptDue?.call(c.identifier, sender) ?? true)) return false;
   m.report?.call('known copy of an opened envelope — acknowledged again, '
       'discarded (§4.6 item 3)');
-  m.receiptSend(c.identifier, sender, origin);
+  // With the display mark the first copy's receipt carried (§21.5.5): that
+  // one may be lost, and nothing else says it.
+  m.receiptSend(c.identifier, sender, origin, null,
+      messagePrekeysOf(i.postBox)?.displaySaid(Uint8List.sublistView(data, 1)));
   return true;
 }
 

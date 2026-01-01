@@ -35,9 +35,14 @@ const int kDepositHolders = 3;
 /// and whose rest stands in for a holder that fails, §8.2). [node]: the
 /// node an address belongs to — one place per NODE (OP-19 part A, S398: two
 /// addresses of one node took two of three places); by default the address.
+/// [ownPlace]: one of the first [kDepositHolders] places stays with the best
+/// of [own], the named ones beyond the others follow it — for the answer to a
+/// request (§8.2), whose meeting points an older requester does not ask.
 List<Neighbour> depositHolders(List<CardAddress> named, List<Neighbour> own,
     bool Function(Neighbour a) usable,
-    {String Function(Neighbour a)? node, int? atMost = kDepositHolders}) {
+    {String Function(Neighbour a)? node,
+    int? atMost = kDepositHolders,
+    bool ownPlace = false}) {
   final first = [
     for (final c in named)
       if ((InternetAddress.fromRawAddress(Uint8List.fromList(c.address)), c.port)
@@ -45,9 +50,21 @@ List<Neighbour> depositHolders(List<CardAddress> named, List<Neighbour> own,
         a,
   ];
   final key = node ?? (Neighbour a) => '${a.$1.address}:${a.$2}';
+  final lead = <String, Neighbour>{};
+  if (ownPlace) {
+    for (final a in first) {
+      if (lead.length < kDepositHolders - 1) lead.putIfAbsent(key(a), () => a);
+    }
+  }
+  final best = own.where((a) => !lead.containsKey(key(a))).firstOrNull;
   final seen = <String>{};
   return [
-    for (final a in [...first, ...own])
+    for (final a in [
+      ...lead.values,
+      if (ownPlace && best != null) best,
+      ...first,
+      ...own,
+    ])
       if ((atMost == null || seen.length < atMost) && seen.add(key(a))) a,
   ];
 }

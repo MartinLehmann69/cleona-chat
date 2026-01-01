@@ -66,8 +66,31 @@ extension CleonaServiceKeyPackage on CleonaService {
     return (placed, missing);
   }
 
+  /// Takes the key packages held while [_emergencyApply] ran, in the order
+  /// they arrived. After a key change that took effect a held package no
+  /// longer continues this device's keys and is refused, named in the log.
+  void _keyPackagesHeldTake() {
+    if (_keyPackagesHold > 0 || _keyPackagesHeld.isEmpty) return;
+    final held = List.of(_keyPackagesHeld);
+    _keyPackagesHeld.clear();
+    for (final p in held) {
+      if (_enrolEnded) break;
+      try {
+        _handleTwinKeyPackage(p);
+      } on Object catch (e) {
+        _log.warn('Type 16: held package not taken — $e');
+      }
+    }
+  }
+
   /// Type 16 received: open, check, take over. Does not throw.
   void _handleTwinKeyPackage(List<int> payload) {
+    if (_keyPackagesHold > 0) {
+      _keyPackagesHeld.add(Uint8List.fromList(payload));
+      _log.info('Type 16: held until the key change in progress on this '
+          'device has ended (§4.5.4)');
+      return;
+    }
     final kem = identity.deviceKeys?.kem;
     if (kem == null) {
       _log.warn('Type 16: no device KEM keys loaded — package not opened');
@@ -92,8 +115,11 @@ extension CleonaServiceKeyPackage on CleonaService {
         return;
       }
       // D-109 B-3 (S422): siblings that have not taken their package yet
-      // still sign with the previous keys — accepted for 7 days.
-      _ownPreviousNote();
+      // still sign with the previous keys — accepted for 7 days. Noted only
+      // once the keys were taken: a refused package leaves the note of the
+      // rotation before it untouched (S472-NEU-27a).
+      final previousEd = identity.ed25519PublicKey;
+      final previousDsa = identity.mlDsaPublicKey;
       identity.adoptSiblingRotation(
         chain: pkg.chain,
         ed25519Pk: pkg.ed25519Pk,
@@ -105,6 +131,7 @@ extension CleonaServiceKeyPackage on CleonaService {
         mlKemPk: pkg.mlKemPk,
         mlKemSk: pkg.mlKemSk,
       );
+      _ownPreviousNote(ed: previousEd, dsa: previousDsa);
     } on Object catch (e) {
       _log.warn('Type 16: keys NOT taken — $e');
       return;

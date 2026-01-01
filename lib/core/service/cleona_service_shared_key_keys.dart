@@ -65,9 +65,39 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     _skSave(s);
     _log.info('shared key ${_skShort(gid)}: generation ${gen.number} drawn — '
         '${s.served.length} member(s) served, ${s.keepers.length} keeper(s)');
-    await Future.wait([for (final hex in s.served.toList()) _skGive(s, gen, hex)]);
-    _skSave(s);
-    _skTwinSend(gid);
+    // The members of THIS generation: one admitted from here on gets its keys
+    // from its joining on (`_skAdmit`), not the first day key as well.
+    final to = s.served.toList();
+    // A leaving of this device waits until all of them have it (`_leaveOnce`).
+    final done = Completer<void>();
+    (_skGiving[gid] ??= []).add(done.future);
+    try {
+      // The keys follow the member states already under way. Waited for only
+      // HERE, after `adopt` and `_skSave`: before them two size checks would
+      // both find the shared key off and draw a generation each.
+      final before = _groupUpdateSending[gid];
+      if (before != null) await before;
+      // Between two legs another admin can remove this device, or a public
+      // channel can be tombstoned (`_skForget`: [s] is then no longer the
+      // state of [gid]), and a member can go. A newer generation is NO
+      // reason to stop: a post already placed under this one is read with
+      // its key, and a member takes the two in any order (§16.2.5).
+      bool held() => identical(_sharedKeys[gid], s);
+      await _legsHandOver([
+        for (final hex in to)
+          () async =>
+              held() && s.served.contains(hex) && await _skGive(s, gen, hex),
+      ]);
+      if (!held()) return; // gone meanwhile: nothing of it goes back to disk
+      _skSave(s);
+      _skTwinSend(gid);
+    } finally {
+      done.complete();
+      final open = _skGiving[gid];
+      if (open != null && (open..remove(done.future)).isEmpty) {
+        _skGiving.remove(gid);
+      }
+    }
   }
 
   /// A member state was taken for [gid] (`_groupWaitingApply`, which every
@@ -145,6 +175,8 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     s.given[hex] = gen.key;
     final payload = Uint8List.fromList(d.writeToBuffer());
     sharedKeyBytes?['keys'] = (sharedKeyBytes?['keys'] ?? 0) + payload.length;
+    _skKeyCounted(s.gid, hex, payload.length,
+        joining ? 'joining, generation ${gen.number}' : 'generation ${gen.number}');
     return sendToUser(
       recipientUserId: hexToBytes(hex),
       messageType: proto.MessageType.MT_SHARED_KEY,
@@ -260,13 +292,20 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     final served = s.served.toList();
     s
       ..on = false
-      ..served = {};
+      ..served = {}
+      ..pairwiseEpoch = _skEpoch(gid);
     _skSave(s);
+    _skTwinSend(gid); // §14.7 Type 6 / 22: the own other devices switch too
     final payload = Uint8List.fromList((proto.SharedKeyDelivery()
           ..groupId = hexToBytes(gid)
           ..pairwise = true
           ..membershipEpoch = Int64(_skEpoch(gid)))
         .writeToBuffer());
+    for (final hex in served) {
+      if (_skRoles(gid).containsKey(hex)) {
+        _skKeyCounted(gid, hex, payload.length, 'back to pairwise legs');
+      }
+    }
     await Future.wait([
       for (final hex in served)
         if (_skRoles(gid).containsKey(hex))
@@ -311,6 +350,7 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
       if (epoch > s.pairwiseEpoch) s.pairwiseEpoch = epoch;
       _skSave(s);
       _log.info('shared key ${_skShort(gid)}: back to pairwise legs');
+      _skTwinSend(gid); // §14.7: the member's other devices switch too
       return;
     }
     final gid8 = Uint8List.fromList(d.generationId);
@@ -477,11 +517,24 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
       ..certificate = chain.certify(chain.generationPair(gen.generationSeed!).secretKey,
           gen.number, gen.id, Uint8List.fromList(a.authorPk));
     _skSave(s);
+    final certified = Uint8List.fromList(d.writeToBuffer());
+    _skKeyCounted(gid, from, certified.length, 'certificate asked for');
     unawaited(sendToUser(
       recipientUserId: hexToBytes(from),
       messageType: proto.MessageType.MT_SHARED_KEY,
-      payload: Uint8List.fromList(d.writeToBuffer()),
+      payload: certified,
       groupId: hexToBytes(gid),
     ));
+  }
+
+  /// S457 measurement M-6: one `MT_SHARED_KEY` delivery — counted for probes
+  /// in [sharedKeyBytes] (`deliveries`), and a line in the beta network.
+  /// Names only shortened identifiers and a size, no content.
+  void _skKeyCounted(String gid, String hex, int bytes, String what) {
+    sharedKeyBytes?['deliveries'] = (sharedKeyBytes?['deliveries'] ?? 0) + 1;
+    final mb = myceliumMailbox;
+    if (mb == null || !HostChannel.of(mb.host.node).count.on) return;
+    _log.info('shared key ${_skShort(gid)}: MT_SHARED_KEY to ${_skShort(hex)} '
+        '($bytes B, $what) (S457 M-6)');
   }
 }

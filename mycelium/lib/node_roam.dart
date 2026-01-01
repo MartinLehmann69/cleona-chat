@@ -26,6 +26,7 @@ import 'package:mycelium/card_address.dart';
 import 'package:mycelium/neighbourhood.dart' show Neighbourhood;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/shell.dart';
+import 'package:mycelium/trace.dart' show traceOn;
 import 'package:mycelium/who_question.dart';
 
 /// Addresses asked in this edge, at most (§20.2).
@@ -45,9 +46,20 @@ void nodeHeard(Node k, InternetAddress a, int p) {
 /// A packet from [to]:[toPort] opened under the link of [old]:[oldPort]
 /// (`Shell.onMoved`): its counterpart moved. [to] borrows that link at once,
 /// so that the packet is read and answered (§11.8.6 "handled as any
-/// packet"); the request decides whether it stays.
+/// packet"); the request decides whether it stays. A link [to] held before
+/// still opens packets from there meanwhile: answered, it ends with the next
+/// packet under the borrowed one; unanswered, it stands again (`roamUnlend`).
+/// Asked in this edge already, [to] borrows nothing here: the shell lends it
+/// the link for reading this one packet (`roamThisCall`).
 void nodeMoved(Node k, Shell shell, InternetAddress old, int oldPort,
     InternetAddress to, int toPort) {
+  if (_thisEdge(k).containsKey('${to.address}:$toPort')) { // asked in this edge: no second request
+    if (traceOn) {
+      k.report('TRACE roam: ${old.address}:$oldPort at ${to.address}:$toPort, not asked again in '
+          'this edge — read, nothing adopted (§11.8.6)');
+    }
+    return;
+  }
   if (!shell.roamValidate(to, toPort, old, oldPort)) return;
   // Into the neighbour list only what was a neighbour (§11.8.6 "the
   // neighbour's set"); another link keeps just its new address.
@@ -57,12 +69,11 @@ void nodeMoved(Node k, Shell shell, InternetAddress old, int oldPort,
       _thisEdge(k).containsKey('${old.address}:$oldPort');
   k.report('Roam: ${old.address}:$oldPort seen at ${to.address}:$toPort — '
       'path request');
-  void end() => shell.roamEnd(to, toPort, old, oldPort);
-  // Asked in this edge already without an answer: nothing is lent again.
-  if (!_pathCheck(k, to, toPort,
-      adopt: neighbour, movedFrom: (old, oldPort), onFail: end)) {
-    end();
-  }
+  _pathCheck(k, to, toPort,
+      adopt: neighbour,
+      movedFrom: (old, oldPort),
+      onFail: () => shell.roamEnd(to, toPort, old, oldPort),
+      onAnswered: () => shell.roamEnd(to, toPort, old, oldPort, answered: true));
 }
 
 /// Whether [a]:[p] answers its one request of this edge (§11.8.6) — for
@@ -95,15 +106,29 @@ void nodeAskOverCap(Node k, InternetAddress a, int p) {
   });
 }
 
+/// §11.8.5: a newly found address that no answer has stamped is tried at the
+/// edge "new neighbour" — until its answer it counts for nothing (§8.1: no
+/// hop, no seat). In the next microtask, as [nodeAskOverCap]: a caller that
+/// confirms the address itself right after sends nothing extra.
+void nodeAskFound(Node k, InternetAddress a, int p) {
+  scheduleMicrotask(() {
+    final n = k.neighbourhood.holding(a, p);
+    if (n == null || !k.speaks(a)) return;
+    if (n.addresses.any((x) => x.isAt(a, p) && x.confirmedEver)) return;
+    _pathCheck(k, a, p);
+  });
+}
+
 /// `false` if [a]:[p] was asked in this edge already.
 bool _pathCheck(Node k, InternetAddress a, int p,
     {bool adopt = true,
     (InternetAddress, int)? movedFrom,
-    void Function()? onFail}) {
+    void Function()? onFail,
+    void Function()? onAnswered}) {
   final asked = _thisEdge(k);
   if (asked.containsKey('${a.address}:$p')) return false;
   unawaited(_request(k, asked, a, p,
-      adopt: adopt, movedFrom: movedFrom, onFail: onFail));
+      adopt: adopt, movedFrom: movedFrom, onFail: onFail, onAnswered: onAnswered));
   return true;
 }
 
@@ -143,7 +168,8 @@ Future<bool> _request(
     Node k, Map<String, Future<bool>> asked, InternetAddress a, int p,
     {required bool adopt,
     (InternetAddress, int)? movedFrom,
-    void Function()? onFail}) {
+    void Function()? onFail,
+    void Function()? onAnswered}) {
   final key = '${a.address}:$p';
   if (adopt) k.who.ask(a, p); // beside the 0x40 (§11.8, D-87)
   late final Future<bool> f;
@@ -153,6 +179,7 @@ Future<bool> _request(
       k.report('Roam: $key did not answer its path request — nothing adopted');
       return false;
     }
+    onAnswered?.call();
     if (identical(asked[key], f)) asked.remove(key);
     final memo = k.readiness.dropped.memo(key); // S451 OL-1: before `returned` forgets it
     if (adopt) {

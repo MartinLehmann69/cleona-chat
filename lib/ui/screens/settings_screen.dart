@@ -15,6 +15,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/link/data_port.dart';
 import 'package:cleona/ui/screens/device_management_screen.dart';
+import 'package:cleona/ui/screens/translation_settings_screen.dart';
 import 'package:cleona/ui/screens/donation_screen.dart';
 import 'package:cleona/core/service/notification_sound_service.dart';
 import 'package:cleona/core/archive/voice_transcription_config.dart';
@@ -29,9 +30,13 @@ import 'package:cleona/core/archive/smb_windows.dart'
     show SmbHostConflictException, isSmbAddress, resolveSmbAddress;
 import 'package:cleona/core/service/bulk_cache_setting.dart'
     show bulkCacheDefaultMb, kBulkCacheTiersMb;
+import 'package:cleona/core/service/door_setting.dart' show doorPlatform;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:cleona/ui/screens/performance_screen.dart';
+import 'package:cleona/ui/screens/network_stats_screen.dart';
 import 'package:cleona/ui/components/app_bar_scaffold.dart';
+import 'package:cleona/ui/components/app_screenshot_button.dart';
+import 'package:cleona/ui/components/auto_download_rows.dart';
 import 'package:cleona/ui/components/form_group.dart';
 import 'package:cleona/ui/components/leaves_protection_notice.dart';
 import 'package:cleona/ui/components/section_card.dart';
@@ -297,6 +302,34 @@ class SettingsScreen extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => showConnectionSheet(context, service),
               ),
+              // v4_2 §25: the statistics page is "reachable from Settings and
+              // from the peer badge in the AppBar" (S461 B-6). Same route as
+              // the badge (`home_screen.dart`), SafeArea per work rule 6.
+              ListTile(
+                key: const ValueKey('settings-network-stats'),
+                leading: const Icon(Icons.bar_chart),
+                title: Text(locale.get('stats_title')),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => MultiProvider(
+                      providers: [
+                        ChangeNotifierProvider.value(value: appState),
+                        ChangeNotifierProvider.value(value: locale),
+                      ],
+                      child: Scaffold(
+                        appBar: AppBar(
+                            title: Text(locale.get('stats_title')),
+                            actions: const [AppScreenshotButton()]),
+                        body: SafeArea(
+                            top: false,
+                            child: NetworkStatsScreen(service: service)),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               // The tile "stored fragments" stood here (S407-UPDATEFRAGMENTE).
               // Its number was the count of entries in the local
               // `MailboxStore` — in 4.2 only copies of the update manifest —,
@@ -341,6 +374,10 @@ class SettingsScreen extends StatelessWidget {
               _ExternalRecordsTile(service: service),
               // §12.7 "router mapping (§7.3)" — until S398 without a tile.
               _PortMappingTile(service: service),
+              // S457 A (E-17 A-F2): the quiet door on TCP 443 — consent,
+              // with the router/firewall note before it is given. Not on
+              // Android and iOS: a phone is never a door (E-30).
+              if (doorPlatform) _DoorTile(service: service),
               // §21.3.3 item 3 — what this device holds for others of
               // lane 3; a device value beside the network switches.
               _BulkCacheTile(service: service),
@@ -413,6 +450,28 @@ class SettingsScreen extends StatelessWidget {
                   context,
                   MaterialPageRoute(
                       builder: (_) => TranscriptionModelScreen(service: service)),
+                ),
+              ),
+            ],
+          ),
+
+          // §21.7a: the translation models are program data of the device,
+          // like the transcription models (D-94).
+          FormGroup(
+            title: locale.get('translation_settings_title'),
+            dividers: false,
+            children: [
+              ListTile(
+                key: const Key('translation_settings_tile'),
+                leading: const Icon(Icons.translate),
+                title: Text(locale.get('translation_settings_title')),
+                subtitle: Text(locale.get('translation_settings_subtitle')),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) =>
+                          TranslationSettingsScreen(service: service)),
                 ),
               ),
             ],
@@ -1868,39 +1927,9 @@ class _MediaSettingsScreenState extends State<MediaSettingsScreen> {
           const SizedBox(height: 8),
           FormGroup(
             title: locale.get('media_auto_download'),
-            children: [
-              _ThresholdTile(
-                icon: Icons.image,
-                label: locale.get('media_images'),
-                value: _settings.maxAutoDownloadImage,
-                onChanged: (v) { setState(() => _settings.maxAutoDownloadImage = v); _save(); },
-              ),
-              _ThresholdTile(
-                icon: Icons.videocam,
-                label: locale.get('media_videos'),
-                value: _settings.maxAutoDownloadVideo,
-                onChanged: (v) { setState(() => _settings.maxAutoDownloadVideo = v); _save(); },
-              ),
-              _ThresholdTile(
-                icon: Icons.insert_drive_file,
-                label: locale.get('media_files'),
-                value: _settings.maxAutoDownloadFile,
-                onChanged: (v) { setState(() => _settings.maxAutoDownloadFile = v); _save(); },
-              ),
-              _ThresholdTile(
-                icon: Icons.mic,
-                label: locale.get('media_voice'),
-                value: _settings.maxAutoDownloadVoice,
-                onChanged: (v) { setState(() => _settings.maxAutoDownloadVoice = v); _save(); },
-              ),
-              SwitchListTile(
-                secondary: const Icon(Icons.cell_tower),
-                title: Text(locale.get('media_mobile_download')),
-                subtitle: Text(locale.get('media_mobile_download_sub')),
-                value: _settings.autoDownloadOnMobile,
-                onChanged: (v) { setState(() => _settings.autoDownloadOnMobile = v); _save(); },
-              ),
-            ],
+            // §9.4: the same rows as in the settings of every chat.
+            children: autoDownloadRows(locale,
+                device: _settings, onChanged: () => setState(_save)),
           ),
           FormGroup(
             title: locale.get('media_download_dir'),
@@ -1945,35 +1974,6 @@ class _MediaSettingsScreenState extends State<MediaSettingsScreen> {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ThresholdTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final int value;
-  final ValueChanged<int> onChanged;
-  const _ThresholdTile({required this.icon, required this.label, required this.value, required this.onChanged});
-
-  static const _options = [0, 1*1024*1024, 5*1024*1024, 10*1024*1024, 25*1024*1024, 50*1024*1024, 100*1024*1024];
-
-  String _formatSize(int bytes) {
-    if (bytes == 0) return 'Aus / Off';
-    if (bytes < 1024 * 1024) return '${bytes ~/ 1024} KB';
-    return '${bytes ~/ (1024 * 1024)} MB';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: Icon(icon),
-      title: Text(label),
-      trailing: DropdownButton<int>(
-        value: _options.contains(value) ? value : _options.last,
-        items: _options.map((v) => DropdownMenuItem(value: v, child: Text(_formatSize(v)))).toList(),
-        onChanged: (v) { if (v != null) onChanged(v); },
       ),
     );
   }
@@ -2630,6 +2630,258 @@ class _BulkCacheTileState extends State<_BulkCacheTile> {
 
 /// A refused network switch says so instead of swallowing it: a setter that
 /// silently does nothing cannot be told apart from a broken one.
+/// S457 A (E-17 A-F2, E-30) — the quiet door on TCP 443: whether this
+/// device may carry the traffic of contacts whose network lets only web
+/// traffic out. Shown on desktops only; a phone is never a door.
+///
+/// 1. **Visible state.** The word names the EFFECT (listening or not), the
+///    switch the consent — a door also needs evidenced reachability and a
+///    bindable port 443, which the consent alone does not give.
+/// 2. **The note comes BEFORE the consent** (A-F2: a clear note): the
+///    dialog says that the router must forward TCP 443 to this device and
+///    that its firewall must let it in.
+/// 3. **The app never switches it on by itself.** Off needs no dialog.
+/// 4. **Public or private** (D-176 (1), S457 E-34) — only after the consent:
+///    public (default) or private, and for private the contacts of this
+///    identity that get the door (a list with check marks, in a dialog). A
+///    contact on an older version gets nothing (`kCapPrivateDoor`).
+class _DoorTile extends StatefulWidget {
+  final ICleonaService service;
+
+  const _DoorTile({required this.service});
+
+  @override
+  State<_DoorTile> createState() => _DoorTileState();
+}
+
+class _DoorTileState extends State<_DoorTile> {
+  Future<bool> _confirm(BuildContext context) async {
+    final locale = AppLocale.read(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        key: const ValueKey('door-consent-dialog'),
+        title: Text(locale.get('door_dialog_title')),
+        content: SingleChildScrollView(
+          child: Text(locale.get('door_dialog_body')),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('door-consent-cancel'),
+            onPressed: () => Navigator.of(c).pop(false),
+            child: Text(locale.get('cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('door-consent-confirm'),
+            onPressed: () => Navigator.of(c).pop(true),
+            child: Text(locale.get('door_dialog_confirm')),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  /// The contacts of this identity that get the private door — a list with
+  /// check marks. `null` when cancelled.
+  Future<List<String>?> _chooseContacts(BuildContext context) async {
+    final locale = AppLocale.read(context);
+    final contacts = [...widget.service.acceptedContacts]
+      ..sort((a, b) => a.effectiveName
+          .toLowerCase()
+          .compareTo(b.effectiveName.toLowerCase()));
+    final chosen = {...widget.service.doorPrivateContacts};
+    return showDialog<List<String>>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setDialogState) => AlertDialog(
+          key: const ValueKey('door-private-contacts-dialog'),
+          title: Text(locale.get('door_private_choose')),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: contacts.isEmpty
+                ? Text(locale.get('no_contacts_yet'))
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final ct in contacts)
+                        CheckboxListTile(
+                          key: ValueKey('door-private-contact-${ct.nodeIdHex}'),
+                          title: Text(ct.effectiveName),
+                          value: chosen.contains(ct.nodeIdHex),
+                          onChanged: (v) => setDialogState(() {
+                            if (v ?? false) {
+                              chosen.add(ct.nodeIdHex);
+                            } else {
+                              chosen.remove(ct.nodeIdHex);
+                            }
+                          }),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('door-private-contacts-cancel'),
+              onPressed: () => Navigator.of(c).pop(),
+              child: Text(locale.get('cancel')),
+            ),
+            FilledButton(
+              key: const ValueKey('door-private-contacts-save'),
+              onPressed: () => Navigator.of(c).pop(chosen.toList()),
+              child: Text(locale.get('save')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _setPrivate(
+      BuildContext context, bool private, List<String> contacts) async {
+    final ok = await widget.service.setDoorPrivate(private, contacts);
+    if (!mounted) return;
+    setState(() {});
+    if (!ok && context.mounted) _refused(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = AppLocale.read(context);
+    final consent = widget.service.doorConsentEnabled;
+    final private = widget.service.doorPrivateEnabled;
+    final chosen = widget.service.doorPrivateContacts;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _consentTile(context, locale),
+        _webrtcTile(context, locale),
+        // D-176 (1): the choice only once the user agreed to be a door.
+        if (consent || widget.service.webrtcDoorConsentEnabled)
+          RadioGroup<bool>(
+            groupValue: private,
+            onChanged: (v) {
+              if (v != null && v != private) {
+                _setPrivate(context, v, chosen);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RadioListTile<bool>(
+                  key: const ValueKey('door-public'),
+                  title: Text(locale.get('channel_public')),
+                  value: false,
+                ),
+                RadioListTile<bool>(
+                  key: const ValueKey('door-private'),
+                  title: Text(locale.get('channel_private')),
+                  subtitle: Text(locale.get('door_private_hint')),
+                  value: true,
+                ),
+              ],
+            ),
+          ),
+        if ((consent || widget.service.webrtcDoorConsentEnabled) && private)
+          ListTile(
+            key: const ValueKey('door-private-contacts'),
+            leading: const Icon(Icons.people_outline),
+            title: Text(
+                '${locale.get('door_private_choose')} (${chosen.length})'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final picked = await _chooseContacts(context);
+              if (picked == null || !context.mounted) return;
+              await _setPrivate(context, true, picked);
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _consentTile(BuildContext context, AppLocale locale) {
+    final consent = widget.service.doorConsentEnabled;
+    final active = widget.service.doorActive;
+    return SwitchListTile(
+      key: const ValueKey('switch-door-443'),
+      secondary: const Icon(Icons.door_front_door_outlined),
+      title: Text(
+        '${locale.get('door_title')} — '
+        '${locale.get(active ? 'datasaver_state_on' : 'datasaver_state_off')}',
+      ),
+      // The consequence ALWAYS stands below, and that phones on the mobile
+      // network are a door without this switch.
+      subtitle: Text(locale.get('door_consequence')),
+      value: consent,
+      onChanged: (v) async {
+        if (v && !await _confirm(context)) return;
+        final ok = await widget.service.setDoorConsent(v);
+        if (!mounted) return;
+        setState(() {});
+        if (!ok && context.mounted) _refused(context);
+      },
+    );
+  }
+
+  /// S461 (D-176 (2), E-24): the WebRTC door — a consent of its own, after
+  /// a note that names the door's own UDP port; the same visible state as
+  /// the door on 443. Where this build has no WebRTC stack (M-7) the switch
+  /// is off and says so.
+  Widget _webrtcTile(BuildContext context, AppLocale locale) {
+    final s = widget.service;
+    final available = s.webrtcDoorAvailable;
+    return SwitchListTile(
+      key: const ValueKey('switch-door-webrtc'),
+      secondary: const Icon(Icons.videocam_outlined),
+      title: Text(
+        '${locale.get('door_webrtc_title')} — '
+        '${locale.get(s.webrtcDoorActive ? 'datasaver_state_on' : 'datasaver_state_off')}',
+      ),
+      subtitle: Text(locale.get(
+          available ? 'door_webrtc_consequence' : 'door_webrtc_missing')),
+      value: available && s.webrtcDoorConsentEnabled,
+      onChanged: !available
+          ? null
+          : (v) async {
+              if (v && !await _confirmWebrtc(context)) return;
+              final ok = await s.setWebrtcDoorConsent(v);
+              if (!mounted) return;
+              setState(() {});
+              if (!ok && context.mounted) _refused(context);
+            },
+    );
+  }
+
+  Future<bool> _confirmWebrtc(BuildContext context) async {
+    final locale = AppLocale.read(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        key: const ValueKey('door-webrtc-consent-dialog'),
+        title: Text(locale.get('door_dialog_title')),
+        content: SingleChildScrollView(
+          child: Text(locale
+              .get('door_webrtc_dialog_body')
+              .replaceAll('{port}', '${widget.service.webrtcDoorPort}')),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('door-webrtc-consent-cancel'),
+            onPressed: () => Navigator.of(c).pop(false),
+            child: Text(locale.get('cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('door-webrtc-consent-confirm'),
+            onPressed: () => Navigator.of(c).pop(true),
+            child: Text(locale.get('door_dialog_confirm')),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+}
+
 void _refused(BuildContext context) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(
     content: Text(AppLocale.read(context).get('network_switch_not_set')),

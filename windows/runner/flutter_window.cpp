@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
 #include <shlobj.h>
 
@@ -93,6 +94,20 @@ bool FlutterWindow::OnCreate() {
   }
 
   auto* messenger = flutter_controller_->engine()->messenger();
+
+  // The remote picture of a call (S461 V-4): the video backend's DXGI
+  // shared handle as a GPU surface texture. The Windows embedding hands out
+  // the texture registrar only through a plugin registrar (FlutterEngine has
+  // no texture_registrar(); S462: the first Windows build of this code failed
+  // with C2039 there) — the same route the generated plugin registrant takes.
+  flutter::PluginRegistrarWindows* video_registrar =
+      flutter::PluginRegistrarManager::GetInstance()
+          ->GetRegistrar<flutter::PluginRegistrarWindows>(
+              flutter_controller_->engine()->GetRegistrarForPlugin(
+                  "CleonaVideoTexture"));
+  video_texture_ = std::make_unique<VideoTextureHost>(
+      messenger, video_registrar->texture_registrar());
+
   capture_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           messenger, "chat.cleona/capture",
@@ -159,6 +174,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // Before the engine: the texture host holds its registrar and messenger.
+  video_texture_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

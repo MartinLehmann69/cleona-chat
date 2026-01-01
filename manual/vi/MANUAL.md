@@ -359,7 +359,7 @@ Khi nhóm vượt quá 16 thành viên, nhóm dùng một khóa chung. Nó thay 
 
 ### Ảnh trong nhóm và kênh
 
-Trong cài đặt của một nhóm hoặc một kênh, bạn quy định bằng "Luôn tải ảnh" xem ảnh được tải ngay hay chỉ khi bạn nhấn vào một ảnh.
+Trong cài đặt của mỗi cuộc trò chuyện, nhóm và kênh, dưới "Giới hạn tải tự động" bạn thấy các dòng giống như trong "Cài đặt tải xuống". Mỗi dòng ban đầu theo thiết bị; nếu bạn thay đổi, lựa chọn của bạn chỉ áp dụng trong cuộc trò chuyện đó. Nếu ở đó bạn đặt "Hình ảnh" thành "Tắt", ảnh chỉ được tải khi bạn nhấn vào một ảnh.
 
 ### Mời thành viên
 
@@ -412,6 +412,8 @@ Các kênh có thể được lọc theo ngôn ngữ. Một số kênh được 
 6. Nhấn "Tạo".
 
 Với các kênh công khai, bạn có thể quy định nội dung có được xếp loại "Không phù hợp người vị thành niên" hay không.
+
+**Thời gian chờ trước kênh công khai đầu tiên:** Để tạo kênh công khai, báo cáo nội dung hoặc cùng quyết định trong bồi thẩm đoàn, Cleona cần một đăng ký ẩn danh. Đăng ký này được tạo ngay khi bạn bật "Tôi trên 18 tuổi" trong cài đặt, và chỉ có hiệu lực khi các thiết bị khác trong mạng đã xác nhận nó. Việc này thường mất vài phút, đôi khi đến nửa tiếng. Vì vậy tốt nhất bạn nên bật cài đặt này sớm. Chừng nào đăng ký chưa có hiệu lực, phần cài đặt sẽ hiển thị thông báo "Đã đăng ký, tuổi chưa được xác nhận" dưới mục "Đăng ký để báo cáo và tham gia bồi thẩm đoàn".
 
 ### Báo cáo nội dung
 
@@ -700,7 +702,7 @@ Model nào (tiny, base, small) được tải về, bạn đặt một lần cho
 
 ### Tự động tải
 
-Bạn có thể đặt, từ kích thước nào phương tiện được tự động tải. Như vậy bạn có thể, ví dụ, để hình tự động tải, nhưng quyết định thủ công với video lớn.
+Trong "Cài đặt tải xuống" bạn quy định theo từng loại -- hình ảnh, video, tệp, tin nhắn thoại -- Cleona tự tải đến kích thước nào. Phương tiện lớn hơn chỉ được tải khi bạn nhấn vào. "Hình ảnh không giới hạn kích thước" chỉ bỏ giới hạn cho hình ảnh. Trên mạng di động, chỉ những ảnh nhỏ dưới 256 KB tự tải, trừ khi bạn bật "Dữ liệu di động". Nếu "Hình ảnh" là "Tắt", không ảnh nào tự tải. Trong mỗi cuộc trò chuyện bạn có thể chọn khác đi.
 
 ### Thiết bị
 

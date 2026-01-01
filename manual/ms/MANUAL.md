@@ -641,9 +641,11 @@ berasingan.
 
 ### Gambar dalam kumpulan dan saluran
 
-Dalam tetapan sebuah kumpulan atau saluran, kamu menetapkan dengan
-"Sentiasa muatkan imej" sama ada gambar dimuatkan serta-merta atau hanya
-apabila kamu mengetiknya.
+Dalam tetapan setiap sembang, kumpulan dan saluran, di bawah "Had muat turun
+auto" kamu menemui baris yang sama seperti dalam "Tetapan muat turun". Setiap
+baris pada mulanya mengikut peranti; jika kamu mengubahnya, pilihanmu hanya
+terpakai dalam sembang itu. Jika di situ kamu menetapkan "Gambar" kepada
+"Mati", gambar hanya dimuatkan apabila kamu mengetiknya.
 
 ### Menjemput ahli
 
@@ -707,6 +709,16 @@ lebih 18 tahun.
 
 Pada saluran awam kamu boleh tetapkan sama ada kandungan diklasifikasi
 sebagai "Tidak sesuai untuk bawah umur".
+
+**Masa menunggu sebelum saluran awam pertama:** Untuk mencipta saluran awam,
+melaporkan kandungan atau turut membuat keputusan dalam juri, Cleona memerlukan
+pendaftaran tanpa nama. Pendaftaran ini dibuat sebaik sahaja kamu menghidupkan
+"Saya melebihi 18" dalam tetapan, dan hanya berkuat kuasa selepas peranti lain
+dalam rangkaian mengesahkannya. Ini biasanya mengambil masa beberapa minit,
+kadangkala sehingga setengah jam. Oleh itu, lebih baik kamu hidupkan tetapan
+ini awal-awal. Selagi pendaftaran belum berkuat kuasa, tetapan memaparkan
+makluman "Telah didaftarkan, umur belum disahkan" di bawah "Pendaftaran untuk
+melaporkan dan menjadi juri".
 
 ### Melaporkan kandungan
 
@@ -1184,9 +1196,13 @@ peranti; bahasa (automatik atau tetap) bagi setiap identiti.
 
 ### Muat turun automatik
 
-Kamu boleh menetapkan dari saiz mana media harus dimuat turun secara
-automatik. Jadi kamu boleh, contohnya, memuat turun gambar secara
-automatik, tetapi membuat keputusan secara manual untuk video besar.
+Dalam "Tetapan muat turun" kamu menetapkan mengikut jenis -- gambar, video,
+fail, mesej suara -- sehingga saiz mana Cleona memuatkan sendiri. Media yang
+lebih besar hanya dimuatkan apabila kamu mengetiknya. "Gambar tanpa had saiz"
+menghapuskan had untuk gambar sahaja. Di rangkaian mudah alih, hanya gambar
+kecil di bawah 256 KB dimuatkan sendiri, melainkan kamu menghidupkan "Data
+mudah alih". Jika "Gambar" ditetapkan kepada "Mati", tiada gambar dimuatkan
+sendiri. Dalam setiap sembang kamu boleh memilih yang lain.
 
 ### Peranti
 

@@ -246,7 +246,7 @@ class HarvestEvent {
       deliveryId: deliveryId != null && deliveryId.length == kDeliveryIdLength
           ? Uint8List.fromList(deliveryId)
           : null,
-      unknownType: _unknownFrameType(frame),
+      unknownType: unknownTypeOf(frame),
     );
   }
 
@@ -254,7 +254,8 @@ class HarvestEvent {
   /// (`proto/transport.proto`).
   static const int _kFrameTypeField = 6;
 
-  static int? _unknownFrameType(proto.ApplicationFrame frame) {
+  /// The type number of [frame] if this build does not know it ([unknownType]).
+  static int? unknownTypeOf(proto.ApplicationFrame frame) {
     final raw = frame.unknownFields.getField(_kFrameTypeField);
     if (raw == null || raw.varints.isEmpty) return null;
     return raw.varints.last.toInt();

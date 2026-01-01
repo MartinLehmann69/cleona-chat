@@ -13,6 +13,8 @@ import 'package:cleona/generated/proto/app_payloads.pb.dart' as proto;
 import 'package:cleona/generated/proto/transport.pb.dart' as proto;
 import 'package:fixnum/fixnum.dart';
 import 'package:cleona/core/service/harvest_event.dart';
+import 'package:cleona/core/service/poll_vote_box.dart';
+import 'package:mycelium/mailbox.dart' show Mailbox;
 
 class PollService {
   PollService(this._ctx);
@@ -21,6 +23,10 @@ class PollService {
   late final CLogger _log;
 
   late PollManager pollManager;
+
+  /// §18.4.2 option B (S457): the vote boxes of this identity's anonymous
+  /// group polls. Made in [init].
+  PollVoteBox? _box;
 
   // ── State ─────────────────────────────────────────────────────────
   final Map<String, Set<String>> anonymousKeyImages = {};
@@ -52,10 +58,116 @@ class PollService {
         }
       }
     }
+    _box = PollVoteBox(_ctx, _log,
+        openPolls: () => pollManager.polls.values.where(
+            (p) => p.voteBoxSeedHex != null && PollManager.openForVoting(
+                p, DateTime.now().millisecondsSinceEpoch)),
+        onEntry: voteBoxEntry,
+        ownPlain: _ownPlain)
+      ..onChanged = (p) {
+        pollManager.persistPoll(p.pollId);
+        onPollStateChanged?.call(p.pollId);
+        _ctx.notifyStateChanged();
+      };
     _startPollDeadlineTimer();
   }
 
+  // ── Vote box (§18.4.2 option B, S457) ─────────────────────────────
+
+  /// The mailbox of this identity is attached: its node's collection edges
+  /// read and renew the boxes.
+  void voteBoxAttach(Mailbox p) => _box?.attach(p);
+  void voteBoxDetach() => _box?.detach();
+
+  /// The user opened the conversation [groupId]: its vote boxes are read.
+  Future<void> voteBoxOpened(String groupId) =>
+      _box?.opened(groupId) ?? Future<void>.value();
+
+  /// Whether a new anonymous poll in [gid] gets a vote box.
+  bool voteBoxPossible(String gid) => _box?.possible(gid) ?? false;
+
+  Uint8List _ownKeyImage(String pollId) => LinkableRingSignature.deriveKeyImage(
+        signerSk: _ctx.identity.ed25519SecretKey,
+        signerPk: _ctx.identity.ed25519PublicKey,
+        context: hexToBytes(pollId),
+      );
+
+  /// The own entry of [poll] for its box, signed over the current ring: the
+  /// own vote, else the own withdrawal, else nothing.
+  Uint8List? _ownPlain(Poll poll) {
+    final ki = _ownKeyImage(poll.pollId);
+    final kiHex = bytesToHex(ki);
+    final own = poll.votes[kiHex];
+    if (own != null) {
+      return Uint8List.fromList(
+          [kEntryVote, ..._anonVoteMsg(poll, own).writeToBuffer()]);
+    }
+    final seq = poll.revokedSeq[kiHex];
+    if (seq == null) return null;
+    return Uint8List.fromList(
+        [kEntryRevoke, ..._revokeMsg(poll, ki, seq).writeToBuffer()]);
+  }
+
+  Future<void> _layOwn(Poll poll) async {
+    final plain = _ownPlain(poll);
+    if (plain != null) await _box?.lay(poll, plain);
+  }
+
+  /// An opened entry of [poll]'s box (§18.4.2 option B): a vote or a
+  /// withdrawal, checked as one over pairwise legs — without a sender, the
+  /// ring and the key image carry it.
+  void voteBoxEntry(Poll poll, Uint8List plain) {
+    if (plain.isEmpty) return;
+    final body = Uint8List.sublistView(plain, 1);
+    switch (plain[0]) {
+      case kEntryVote:
+        final msg = proto.PollVoteAnonymousMsg.fromBuffer(body);
+        if (bytesToHex(Uint8List.fromList(msg.pollId)) != poll.pollId) return;
+        _takeAnonymous(poll, msg);
+      case kEntryRevoke:
+        final msg = proto.PollVoteRevokeMsg.fromBuffer(body);
+        if (bytesToHex(Uint8List.fromList(msg.pollId)) != poll.pollId) return;
+        _takeRevoke(poll, msg);
+    }
+  }
+
+  /// §18.4.2 V-2 b: a member left [gid] — every open poll with a box there
+  /// gets a new box secret and holders from its creator (or, when the
+  /// creator is gone, from the owner), and every member leaves its entry
+  /// again into the new box.
+  ///
+  /// [mirrored]: the leaving came as a copy from another own device (§14.7
+  /// Type 18). A poll another member created lies on every own device, and
+  /// the collecting device draws its new box; a poll this identity created
+  /// lies only on the device that created it, which draws it also from a
+  /// copy.
+  void membersLeft(String gid, {bool mirrored = false}) {
+    final box = _box;
+    final g = _ctx.groups[gid];
+    if (box == null || g == null) return;
+    final me = _ctx.identity.userIdHex;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final poll in pollManager.polls.values.toList()) {
+      if (poll.groupId != gid || poll.voteBoxSeedHex == null) continue;
+      if (!PollManager.openForVoting(poll, now)) continue;
+      final rotator = g.members.containsKey(poll.createdByHex)
+          ? poll.createdByHex
+          : g.ownerNodeIdHex;
+      if (rotator != me) continue;
+      if (mirrored && poll.createdByHex != me) continue;
+      if (!box.build(poll)) {
+        _log.warn('vote box ${poll.pollId.substring(0, 8)}: a member left, '
+            'no new box (too few holders) — the old one stays');
+        continue;
+      }
+      pollManager.persistPoll(poll.pollId);
+      unawaited(_sendPollUpdate(poll, proto.PollAction.POLL_ACTION_VOTE_BOX));
+      unawaited(_layOwn(poll));
+    }
+  }
+
   void dispose() {
+    _box?.detach();
     _pollDeadlineTimer?.cancel();
     _pollDeadlineTimer = null;
     for (final t in _pendingAnonVoteSends.values) {
@@ -76,6 +188,21 @@ class PollService {
       return channel.members.keys.where((h) => h != _ctx.identity.userIdHex);
     }
     return null;
+  }
+
+  /// §16.3: [entityIdHex] is a public channel (system channels included,
+  /// §16.7) — it offers no polls and no votes (§18.3.3).
+  bool _inPublicChannel(String entityIdHex) =>
+      _ctx.channels[entityIdHex]?.isPublic ?? false;
+
+  /// §16.3, §18.3.3: a vote in a public channel would be a write by a reader
+  /// and make it known to the poll's creator — refused, with a log line.
+  /// Reaches only a poll an older 4.2 owner still created there.
+  bool _votePublicRefused(Poll poll, String what) {
+    if (!_inPublicChannel(poll.groupId)) return false;
+    _log.warn('$what refused: no votes in a public channel (§16.3) '
+        '${poll.groupId.substring(0, 8)}');
+    return true;
   }
 
   /// §16.2.2: "Posts from non-members are silently discarded." True when
@@ -152,6 +279,12 @@ class PollService {
         ..dateStart = Int64(o.dateStart ?? 0)
         ..dateEnd = Int64(o.dateEnd ?? 0));
     }
+    // §18.4.2 option B: the box travels sealed with the poll.
+    final seed = poll.voteBoxSeedHex;
+    if (seed != null) {
+      msg.voteBoxSeed = hexToBytes(seed);
+      msg.voteBoxHolders.addAll(poll.voteBoxHolders.map(hexToBytes));
+    }
     return msg;
   }
 
@@ -175,6 +308,14 @@ class PollService {
               dateEnd: o.dateEnd.toInt() == 0 ? null : o.dateEnd.toInt(),
             ))
         .toList();
+    // §18.4.2 option B: a box only for an anonymous poll, with a secret of
+    // its length and holders that read.
+    final box = settings.anonymous && msg.voteBoxSeed.length == 32;
+    final holders = [
+      if (box)
+        for (final h in msg.voteBoxHolders)
+          if (holderOf(h) != null) bytesToHex(Uint8List.fromList(h)),
+    ];
     return Poll(
       pollId: pollIdHex,
       identityId: _ctx.identity.userIdHex,
@@ -188,6 +329,11 @@ class PollService {
       createdByHex: senderHex,
       createdByName: msg.createdByName,
       createdAt: msg.createdAt.toInt(),
+      voteBoxSeedHex: box && holders.length >= 2
+          ? bytesToHex(Uint8List.fromList(msg.voteBoxSeed))
+          : null,
+      voteBoxHolders: box && holders.length >= 2 ? holders : null,
+      voteBoxGeneration: box && holders.length >= 2 ? 1 : 0,
     );
   }
 
@@ -239,8 +385,13 @@ class PollService {
   /// [withRoster]: the frame carries the sender's epoch and hash (fields
   /// 18/19) — a poll change by an admin, which the receiver checks against
   /// its member state (§16.2.2, D-152).
+  ///
+  /// [card]: the own poll card this post carries (S459 KS-2). It takes the
+  /// state of the post like any group or channel post (§9.1, §16.2.3): on the
+  /// shared key the state of its placing, otherwise the weakest of its legs —
+  /// each leg under its own wire identifier in `card.fanoutLegs`.
   Future<void> _fanoutToEntity(String entityIdHex, proto.MessageType type, List<int> payload,
-      {bool withRoster = false}) async {
+      {bool withRoster = false, UiMessage? card}) async {
     final recipients = _pollRecipients(entityIdHex);
     if (recipients == null) return;
     final roster = withRoster
@@ -249,12 +400,13 @@ class PollService {
     // §16.2.5: on the shared key a poll or a vote is a post of its own —
     // deposited once and nudged; members without the capability keep legs.
     final pairwise = await _ctx.sharedKeyServe(
-        entityIdHex, type, Uint8List.fromList(payload));
+        entityIdHex, type, Uint8List.fromList(payload),
+        msg: card);
     bool leg(String hex) => pairwise == null || pairwise.contains(hex);
 
     final channel = _ctx.channels[entityIdHex];
+    final targets = <String>[];
     if (channel != null) {
-      final channelIdBytes = hexToBytes(entityIdHex);
       for (final member in channel.members.values) {
         if (member.nodeIdHex == _ctx.identity.userIdHex) continue;
         if (!leg(member.nodeIdHex)) continue;
@@ -265,23 +417,44 @@ class PollService {
             mlKemPk == null || mlKemPk.isEmpty) {
           continue;
         }
+        targets.add(member.nodeIdHex);
+      }
+    } else {
+      targets.addAll(recipients.where(leg));
+    }
+    // One wire identifier per leg, on the card BEFORE sending — the index
+    // its receipts are attributed by, as for a group post.
+    final legIds = <String, Uint8List>{};
+    if (card != null) {
+      for (final hex in targets) {
+        final id = SodiumFFI().randomBytes(16);
+        legIds[hex] = id;
+        card.fanoutLegs[hex] = bytesToHex(id);
+      }
+      _ctx.outgoingLegsChanged(card);
+    }
+
+    if (channel != null) {
+      final channelIdBytes = hexToBytes(entityIdHex);
+      for (final hex in targets) {
         await _ctx.sendToUser(
-          recipientUserId: hexToBytes(member.nodeIdHex),
+          recipientUserId: hexToBytes(hex),
           messageType: type,
           payload: Uint8List.fromList(payload),
           groupId: channelIdBytes,
+          messageId: legIds[hex],
           groupMembershipEpoch: roster.epoch,
           groupMembershipHash: roster.hash,
         );
       }
+      if (card != null) _ctx.outgoingLegsChanged(card);
       return;
     }
 
     // A group: the frame names the group, so that a co-member who is not a
     // contact is reached as a group pair (B-3, §16.2.2 "poll and vote").
     final groupIdBytes = hexToBytes(entityIdHex);
-    for (final memberHex in recipients) {
-      if (!leg(memberHex)) continue;
+    for (final memberHex in targets) {
       if (withRoster) {
         // As `sendEncryptedPayload` sends a frame that names a group, with
         // the epoch and hash (§16.2.2, D-152).
@@ -290,6 +463,7 @@ class PollService {
           messageType: type,
           payload: Uint8List.fromList(payload),
           groupId: groupIdBytes,
+          messageId: legIds[memberHex],
           groupMembershipEpoch: roster.epoch,
           groupMembershipHash: roster.hash,
         );
@@ -300,13 +474,17 @@ class PollService {
         type,
         Uint8List.fromList(payload),
         groupId: groupIdBytes,
+        messageId: legIds[memberHex],
       );
     }
+    if (card != null) _ctx.outgoingLegsChanged(card);
   }
 
-  Future<void> _sendPollCreate(Poll poll) async {
+  /// [card]: the own poll card, which takes the state of this post (S459 KS-2).
+  Future<void> _sendPollCreate(Poll poll, {UiMessage? card}) async {
     final payload = _encodePollCreate(poll).writeToBuffer();
-    await _fanoutToEntity(poll.groupId, proto.MessageType.MT_POLL_CREATE, payload);
+    await _fanoutToEntity(poll.groupId, proto.MessageType.MT_POLL_CREATE, payload,
+        card: card);
     _log.info('Sent POLL_CREATE ${poll.pollId.substring(0, 8)} to entity ${poll.groupId.substring(0, 8)}');
   }
 
@@ -331,7 +509,9 @@ class PollService {
     }
   }
 
-  Future<void> _sendPollVoteAnonymous(Poll poll, PollVoteRecord vote) async {
+  /// The signed anonymous vote of [vote] over the current ring, with its
+  /// counter (§18.4.4 rule 1).
+  proto.PollVoteAnonymousMsg _anonVoteMsg(Poll poll, PollVoteRecord vote) {
     final identityIndexed = _encodePollVote(vote, stripIdentity: true);
     final voteBytes = identityIndexed.writeToBuffer();
     final ring = _ringForEntity(poll.groupId);
@@ -349,20 +529,16 @@ class PollService {
       ..encryptedChoice = voteBytes
       ..keyImage = signed.keyImage
       ..ringSignature = signed.signature
-      ..votedAt = Int64(vote.votedAt);
+      ..votedAt = Int64(vote.votedAt)
+      ..voteSeq = Int64(vote.voteSeq);
     for (final pk in ring) {
       msg.ringMembers.add(pk);
     }
-
-    final payload = Uint8List.fromList(msg.writeToBuffer());
-    await _sendAnonVote(
-      poll: poll,
-      messageType: proto.MessageType.MT_POLL_VOTE_ANONYMOUS,
-      payload: payload,
-    );
+    return msg;
   }
 
-  Future<void> _sendPollVoteRevoke(Poll poll, Uint8List keyImage) async {
+  /// The signed withdrawal of [keyImage] with counter [seq] (§18.4.4 rule 3).
+  proto.PollVoteRevokeMsg _revokeMsg(Poll poll, Uint8List keyImage, int seq) {
     final ring = _ringForEntity(poll.groupId);
     final context = hexToBytes(poll.pollId);
     final marker = Uint8List.fromList('revoke'.codeUnits);
@@ -379,12 +555,37 @@ class PollService {
       ..pollId = hexToBytes(poll.pollId)
       ..keyImage = keyImage
       ..ringSignature = signed.signature
-      ..revokedAt = Int64(DateTime.now().millisecondsSinceEpoch);
+      ..revokedAt = Int64(DateTime.now().millisecondsSinceEpoch)
+      ..voteSeq = Int64(seq);
     for (final pk in ring) {
       msg.ringMembers.add(pk);
     }
+    return msg;
+  }
 
-    final payload = Uint8List.fromList(msg.writeToBuffer());
+  Future<void> _sendPollVoteAnonymous(Poll poll, PollVoteRecord vote) async {
+    // §18.4.2 option B: into the box, never over pairwise legs.
+    if (poll.voteBoxSeedHex != null) {
+      await _box?.lay(poll,
+          Uint8List.fromList([kEntryVote, ..._anonVoteMsg(poll, vote).writeToBuffer()]));
+      return;
+    }
+    final payload = Uint8List.fromList(_anonVoteMsg(poll, vote).writeToBuffer());
+    await _sendAnonVote(
+      poll: poll,
+      messageType: proto.MessageType.MT_POLL_VOTE_ANONYMOUS,
+      payload: payload,
+    );
+  }
+
+  Future<void> _sendPollVoteRevoke(Poll poll, Uint8List keyImage, int seq) async {
+    if (poll.voteBoxSeedHex != null) {
+      await _box?.lay(poll, Uint8List.fromList(
+          [kEntryRevoke, ..._revokeMsg(poll, keyImage, seq).writeToBuffer()]));
+      return;
+    }
+    final payload =
+        Uint8List.fromList(_revokeMsg(poll, keyImage, seq).writeToBuffer());
     await _sendAnonVote(
       poll: poll,
       messageType: proto.MessageType.MT_POLL_REVOKE,
@@ -519,6 +720,14 @@ class PollService {
     }
     if (removedOptions != null) msg.removedOptions.addAll(removedOptions);
     if (newDeadline != null) msg.newDeadline = Int64(newDeadline);
+    if (action == proto.PollAction.POLL_ACTION_VOTE_BOX) {
+      // §18.4.2 V-2 b: the new box goes only to the remaining members, all
+      // of which showed bit 128 when the box was built.
+      msg
+        ..voteBoxSeed = hexToBytes(poll.voteBoxSeedHex!)
+        ..voteBoxGeneration = poll.voteBoxGeneration;
+      msg.voteBoxHolders.addAll(poll.voteBoxHolders.map(hexToBytes));
+    }
 
     await _fanoutToEntity(poll.groupId, proto.MessageType.MT_POLL_UPDATE, msg.writeToBuffer(),
         withRoster: true);
@@ -586,6 +795,13 @@ class PollService {
     if (_pollRecipients(groupIdHex) == null) {
       throw ArgumentError('Unknown group/channel $groupIdHex');
     }
+    // §16.3, §18.3.3: a public channel offers no polls — its readers read
+    // and do not write (S459 KS-3).
+    if (_inPublicChannel(groupIdHex)) {
+      _log.warn('createPoll refused: no polls in a public channel (§16.3) '
+          '${groupIdHex.substring(0, 8)}');
+      return '';
+    }
     final channel = _ctx.channels[groupIdHex];
     if (channel != null && !_ctx.hasChannelPermission(channel, 'post')) {
       _log.warn('createPoll blocked: no post permission in channel');
@@ -626,23 +842,35 @@ class PollService {
       createdByName: _ctx.displayName,
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
+    // §18.4.2 option B: a box when every member can read one — otherwise the
+    // poll runs as option A and its card says so.
+    if (settings.anonymous && voteBoxPossible(groupIdHex)) _box!.build(poll);
     pollManager.createPoll(poll);
 
+    // S459 KS-2 (§9.1, §16.2.3): the own card is the post that carries the
+    // poll — `resting` until it is sent, then the state of its placing on the
+    // shared key or of its legs. Until S459 it was created `delivered`, a
+    // state no receipt had given (field, 08.12. 22:17: ✓ under a post that
+    // was "not placed").
+    UiMessage? card;
     if (_ctx.conversations.containsKey(groupIdHex)) {
-      _ctx.addMessageToConversation(groupIdHex, UiMessage(
+      card = UiMessage(
         id: bytesToHex(SodiumFFI().randomBytes(16)),
         conversationId: groupIdHex,
         senderNodeIdHex: _ctx.identity.userIdHex,
         text: '${_ctx.displayName}: ${poll.question}',
         timestamp: DateTime.fromMillisecondsSinceEpoch(poll.createdAt),
         type: UiMessageType.pollCreate,
-        status: MessageStatus.delivered,
+        status: MessageStatus.resting,
         isOutgoing: true,
         pollId: poll.pollId,
-      ), isGroup: _ctx.groups.containsKey(groupIdHex), isChannel: _ctx.channels.containsKey(groupIdHex));
+      );
+      _ctx.addMessageToConversation(groupIdHex, card,
+          isGroup: _ctx.groups.containsKey(groupIdHex),
+          isChannel: _ctx.channels.containsKey(groupIdHex));
     }
 
-    await _sendPollCreate(poll);
+    await _sendPollCreate(poll, card: card);
     onPollCreated?.call(poll.pollId, groupIdHex, poll.question);
     _ctx.notifyStateChanged();
     return poll.pollId;
@@ -664,6 +892,7 @@ class PollService {
     // §18.3.4 rule 1: a vote cast after the deadline does not count — it
     // is not sent either, also before the deadline tick closes the poll.
     if (poll == null || !PollManager.openForVoting(poll, nowMs)) return false;
+    if (_votePublicRefused(poll, 'submitPollVote')) return false;
     if (poll.settings.anonymous) {
       throw StateError('Use submitPollVoteAnonymous for anonymous polls');
     }
@@ -705,6 +934,7 @@ class PollService {
     // §18.3.4 rule 1: checked here, before the old vote is revoked — the
     // result of recordVote below does not stop the send on this path.
     if (poll == null || !PollManager.openForVoting(poll, nowMs)) return false;
+    if (_votePublicRefused(poll, 'submitPollVoteAnonymous')) return false;
     if (!poll.settings.anonymous) {
       throw StateError('Poll is not configured as anonymous');
     }
@@ -732,16 +962,21 @@ class PollService {
     final seen = anonymousKeyImages.putIfAbsent(pollId, () => {});
     final pendingKey = '$pollId:$keyImageHex';
     var needsRevoke = false;
+    // §18.4.4: every own anonymous vote and withdrawal carries the next
+    // counter. On the box (option B) the higher counter replaces the older
+    // vote, so a change needs no withdrawal; over pairwise legs (option A)
+    // a 4.2.10 peer still needs it.
+    var revokeSeq = 0;
     if (seen.contains(keyImageHex)) {
       if (!poll.settings.allowVoteChange) return false;
       final pending = _pendingAnonVoteSends.remove(pendingKey);
       pending?.cancel();
-      needsRevoke = pending == null;
+      needsRevoke = pending == null && poll.voteBoxSeedHex == null;
+      if (needsRevoke) revokeSeq = ++poll.ownVoteSeq;
       pollManager.revokeAnonymousVote(pollId, keyImageHex);
       seen.remove(keyImageHex);
     }
-
-    pollManager.recordVote(PollVoteRecord(
+    final own = PollVoteRecord(
       pollId: pollId,
       voterIdHex: keyImageHex,
       voterName: '',
@@ -751,15 +986,19 @@ class PollService {
       freeText: vote.freeText,
       votedAt: vote.votedAt,
       anonymous: true,
-    ));
+      voteSeq: ++poll.ownVoteSeq,
+    );
+    poll.revokedSeq.remove(keyImageHex);
+    pollManager.recordVote(own);
+    pollManager.persistPoll(pollId);
     seen.add(keyImageHex);
 
     ring.length;
 
     Future<void> sendNow() async {
       try {
-        if (needsRevoke) await _sendPollVoteRevoke(poll, keyImage);
-        await _sendPollVoteAnonymous(poll, vote);
+        if (needsRevoke) await _sendPollVoteRevoke(poll, keyImage, revokeSeq);
+        await _sendPollVoteAnonymous(poll, own);
       } catch (e) {
         _log.warn('Anonymous vote send failed: $e');
       }
@@ -805,11 +1044,16 @@ class PollService {
     }
     final pending = _pendingAnonVoteSends.remove('$pollId:$keyImageHex');
     pending?.cancel();
-    if (pending == null) {
-      await _sendPollVoteRevoke(poll, keyImage);
-    }
+    final seq = ++poll.ownVoteSeq;
+    poll.revokedSeq[keyImageHex] = seq;
     pollManager.revokeAnonymousVote(pollId, keyImageHex);
     anonymousKeyImages[pollId]?.remove(keyImageHex);
+    // On the box the withdrawal replaces the own entry even when the vote
+    // never left (the box may hold an earlier one); over legs only a sent
+    // vote needs one.
+    if (pending == null || poll.voteBoxSeedHex != null) {
+      await _sendPollVoteRevoke(poll, keyImage, seq);
+    }
     onPollTallyUpdated?.call(pollId);
     _ctx.notifyStateChanged();
     return true;
@@ -996,7 +1240,19 @@ class PollService {
             '— dropped');
         return;
       }
+      _takeAnonymous(poll, msg);
+    } catch (e) {
+      _log.warn('handlePollVoteAnonymous: $e (sender=${_hexShort(Uint8List.fromList(event.senderUserId))} device=${_hexShort(event.senderDeviceId)})');
+    }
+  }
 
+  /// Takes an anonymous vote — from a pairwise leg (option A) or out of the
+  /// vote box (option B, no sender): the ring must be the member list, the
+  /// ring signature must hold, and per key image the highest `voteSeq`
+  /// stands (§18.4.4).
+  void _takeAnonymous(Poll poll, proto.PollVoteAnonymousMsg msg) {
+    final pollIdHex = poll.pollId;
+    {
       final ring = msg.ringMembers.map((e) => Uint8List.fromList(e)).toList();
       // §18.4.3: "In a group the ring is well-defined: the member list." A
       // key image is one per signing key (§18.4.1) — over keys of its own
@@ -1028,6 +1284,12 @@ class PollService {
         return;
       }
 
+      final seq = msg.voteSeq.toInt();
+      // §18.4.4 rule 3: a withdrawal with this or a higher counter stands.
+      if (seq > 0 && seq <= (poll.revokedSeq[keyImageHex] ?? 0)) {
+        _log.debug('Anonymous vote of $pollIdHex below its withdrawal — dropped');
+        return;
+      }
       final seen = anonymousKeyImages.putIfAbsent(pollIdHex, () => {});
       if (seen.contains(keyImageHex) && !poll.settings.allowVoteChange) {
         _log.debug('Duplicate key image for $pollIdHex, dropping');
@@ -1046,6 +1308,7 @@ class PollService {
         freeText: record.freeText,
         votedAt: record.votedAt,
         anonymous: true,
+        voteSeq: seq,
       ));
       // A vote that does not count leaves no key image: the set says "a vote
       // of this key image is counted", as init() rebuilds it from the stored
@@ -1054,8 +1317,39 @@ class PollService {
       seen.add(keyImageHex);
       onPollTallyUpdated?.call(pollIdHex);
       _ctx.notifyStateChanged();
-    } catch (e) {
-      _log.warn('handlePollVoteAnonymous: $e (sender=${_hexShort(Uint8List.fromList(event.senderUserId))} device=${_hexShort(event.senderDeviceId)})');
+    }
+  }
+
+  /// Takes a withdrawal (§18.4.4 rule 3) — from a leg or out of the box. A
+  /// vote of the same key image with a higher counter stays.
+  void _takeRevoke(Poll poll, proto.PollVoteRevokeMsg msg) {
+    final pollIdHex = poll.pollId;
+    final ring = msg.ringMembers.map((e) => Uint8List.fromList(e)).toList();
+    final keyImage = Uint8List.fromList(msg.keyImage);
+    final keyImageHex = bytesToHex(keyImage);
+    final valid = LinkableRingSignature.verify(
+      message: Uint8List.fromList('revoke'.codeUnits),
+      context: hexToBytes(pollIdHex),
+      keyImage: keyImage,
+      ringMembers: ring,
+      signature: Uint8List.fromList(msg.ringSignature),
+    );
+    if (!valid) {
+      _log.warn('Revoke signature invalid for poll $pollIdHex, dropping');
+      return;
+    }
+    final seq = msg.voteSeq.toInt();
+    if (seq > 0) {
+      final standing = poll.votes[keyImageHex]?.voteSeq ?? 0;
+      if (standing >= seq) return; // a later vote stands
+      if (seq <= (poll.revokedSeq[keyImageHex] ?? 0)) return; // known
+      poll.revokedSeq[keyImageHex] = seq;
+      pollManager.persistPoll(pollIdHex);
+    }
+    if (pollManager.revokeAnonymousVote(pollIdHex, keyImageHex)) {
+      anonymousKeyImages[pollIdHex]?.remove(keyImageHex);
+      onPollTallyUpdated?.call(pollIdHex);
+      _ctx.notifyStateChanged();
     }
   }
 
@@ -1113,6 +1407,27 @@ class PollService {
           }
           pollManager.deletePoll(pollIdHex);
           _ctx.saveConversations();
+          break;
+        case proto.PollAction.POLL_ACTION_VOTE_BOX:
+          // §18.4.2 V-2 b: a member left — the new box replaces the old one
+          // and this member leaves its entry again into it.
+          final holders = [
+            for (final h in msg.voteBoxHolders)
+              if (holderOf(h) != null) bytesToHex(Uint8List.fromList(h)),
+          ];
+          if (!poll.settings.anonymous ||
+              msg.voteBoxSeed.length != 32 ||
+              holders.length < 2 ||
+              msg.voteBoxGeneration <= poll.voteBoxGeneration) {
+            break;
+          }
+          poll
+            ..voteBoxSeedHex = bytesToHex(Uint8List.fromList(msg.voteBoxSeed))
+            ..voteBoxHolders = holders
+            ..voteBoxGeneration = msg.voteBoxGeneration
+            ..voteBoxLastLaid = 0;
+          pollManager.persistPoll(pollIdHex);
+          unawaited(_layOwn(poll));
           break;
         default:
           break;
@@ -1178,28 +1493,7 @@ class PollService {
       final pollIdHex = bytesToHex(Uint8List.fromList(msg.pollId));
       final poll = pollManager.polls[pollIdHex];
       if (poll == null) return;
-
-      final ring = msg.ringMembers.map((e) => Uint8List.fromList(e)).toList();
-      final keyImage = Uint8List.fromList(msg.keyImage);
-      final keyImageHex = bytesToHex(keyImage);
-      final context = hexToBytes(pollIdHex);
-      final marker = Uint8List.fromList('revoke'.codeUnits);
-      final valid = LinkableRingSignature.verify(
-        message: marker,
-        context: context,
-        keyImage: keyImage,
-        ringMembers: ring,
-        signature: Uint8List.fromList(msg.ringSignature),
-      );
-      if (!valid) {
-        _log.warn('Revoke signature invalid for poll $pollIdHex, dropping');
-        return;
-      }
-      if (pollManager.revokeAnonymousVote(pollIdHex, keyImageHex)) {
-        anonymousKeyImages[pollIdHex]?.remove(keyImageHex);
-        onPollTallyUpdated?.call(pollIdHex);
-        _ctx.notifyStateChanged();
-      }
+      _takeRevoke(poll, msg);
     } catch (e) {
       _log.warn('handlePollRevoke: $e (sender=${_hexShort(Uint8List.fromList(event.senderUserId))} device=${_hexShort(event.senderDeviceId)})');
     }

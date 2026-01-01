@@ -217,7 +217,12 @@ class PollManager {
         _log.debug('Vote change disabled for ${vote.pollId}, keeping existing');
         return false;
       }
-      if (vote.votedAt <= existing.votedAt) {
+      // §18.4.4 rule 1: between two anonymous votes that both carry a
+      // counter the higher counter wins, whatever the arrival order; a vote
+      // of 4.2.10 or older (no counter) keeps the newer `votedAt` (LWW).
+      if (vote.voteSeq > 0 && existing.voteSeq > 0) {
+        if (vote.voteSeq <= existing.voteSeq) return false;
+      } else if (vote.votedAt <= existing.votedAt) {
         // Older or equal → ignore (LWW)
         return false;
       }

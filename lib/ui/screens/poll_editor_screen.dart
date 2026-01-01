@@ -252,6 +252,11 @@ class _PollEditorScreenState extends State<PollEditorScreen> {
           widget.conversationId) ??
       true;
 
+  bool get _voteBoxPossible =>
+      context.read<CleonaAppState>().service?.voteBoxPossible(
+          widget.conversationId) ??
+      false;
+
   Widget _settingsBlock(AppLocale locale) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -324,7 +329,12 @@ class _PollEditorScreenState extends State<PollEditorScreen> {
           Icon(Icons.info_outline, size: 14, color: colorScheme.outline),
           const SizedBox(width: 4),
           Expanded(
-            child: Text(locale.get('poll_anonymity_scope_hint'),
+            // §18.4.2 option B: with a vote box the poll is anonymous toward
+            // the fellow voters too; otherwise option A, in the result only.
+            child: Text(
+                locale.get(_voteBoxPossible
+                    ? 'poll_vote_box_hint'
+                    : 'poll_anonymity_scope_hint'),
                 style: TextStyle(fontSize: 11, color: colorScheme.outline)),
           ),
         ],

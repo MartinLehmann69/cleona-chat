@@ -10,6 +10,17 @@ platform :ios, '15.5'
 
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
 
+# K23-2, v4_2 §23.5 (S461 E-12, S411 section 5 way (b)): build file_picker
+# without its media part. That part depends on
+# DKImagePickerController/PhotoGallery, whose chain (DKCamera,
+# DKCameraLocationManager; DKAsset) links CoreLocation — Cleona uses no
+# location. Pictures and videos are picked on iOS through image_picker
+# (lib/ui/components/pick_media.dart); file_picker keeps documents and
+# saving. Read by file_picker.podspec only; it takes effect only with
+# CocoaPods, so the iOS job in .github/workflows/ios-build.yml switches Swift
+# Package Manager off (FLUTTER_SWIFT_PACKAGE_MANAGER=false).
+Pod::PICKER_MEDIA = false
+
 project 'Runner', {
   'Debug' => :debug,
   'Profile' => :release,

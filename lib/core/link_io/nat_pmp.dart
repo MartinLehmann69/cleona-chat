@@ -1032,6 +1032,58 @@ class NatPmpClient {
     }
   }
 
+  /// The quiet door's TCP mapping on its own (S457 A, E-17 A-F2): ONE
+  /// request to the gateway that granted the data port's mapping, with the
+  /// protocol that granted it ([grantedBy]), waited for once — the same
+  /// helper as the TCP half of the data port. [lifetime] 0 tears it down
+  /// (NAT-PMP; under PCP the mapping runs out with its lifetime, a teardown
+  /// would need the nonce of the grant). `true` only when the gateway
+  /// granted exactly [externalPort].
+  ///
+  /// [udp] asks the same in UDP — the WebRTC door's own port (S461 E-24
+  /// "g-14 b"), one request like the door's 443.
+  Future<bool> requestTcp({
+    required String gatewayIp,
+    required String? grantedBy,
+    required int internalPort,
+    required int externalPort,
+    int lifetime = 7200,
+    String? clientIp,
+    bool udp = false,
+  }) async {
+    if (lifetime == 0 && grantedBy == grantedByPcp) return false;
+    final opcode = udp ? natPmpOpMapUdp : natPmpOpMapTcp;
+    final protocol = udp ? pcpProtocolUdp : pcpProtocolTcp;
+    RawDatagramSocket? socket;
+    try {
+      socket = await _bindSocket();
+      if (socket == null) return false;
+      final gw = InternetAddress(gatewayIp);
+      if (lifetime == 0) {
+        socket.send(encodeMappingRequest(internalPort, 0, 0, opcode: opcode),
+            gw, serverPort);
+        await _receiveWithTimeout(socket, kTcpBestEffortTimeout);
+        return true;
+      }
+      if (grantedBy == grantedByPcp) {
+        final myIp =
+            clientIp ?? await detectOwnPrivateIpv4(router: gatewayIp);
+        if (myIp == null) return false;
+        return await _tcpExtraPcp(
+            socket, gw, myIp, internalPort, externalPort, lifetime,
+            protocol: protocol);
+      }
+      return await _tcpExtraNatPmp(
+          socket, gw, internalPort, externalPort, lifetime,
+          opcode: opcode);
+    } catch (e) {
+      log?.call('NAT-PMP/PCP TCP $externalPort: $e');
+      return false;
+    } finally {
+      _closeSocket(socket);
+    }
+  }
+
   /// Dispose the client and close any open socket.
   ///
   /// Closes ALL still open dialogue sockets, not only the last one.
@@ -1202,11 +1254,11 @@ class NatPmpClient {
   /// NAT-PMP: the same body, opcode 2 instead of 1.
   Future<bool> _tcpExtraNatPmp(RawDatagramSocket socket,
       InternetAddress gwAddr, int internalPort, int externalPort,
-      int lifetime) async {
+      int lifetime, {int opcode = natPmpOpMapTcp}) async {
     try {
       socket.send(
           encodeMappingRequest(internalPort, externalPort, lifetime,
-              opcode: natPmpOpMapTcp),
+              opcode: opcode),
           gwAddr,
           serverPort);
       final response =
@@ -1240,7 +1292,8 @@ class NatPmpClient {
 
   /// PCP: the same body, protocol 6 instead of 17.
   Future<bool> _tcpExtraPcp(RawDatagramSocket socket, InternetAddress gwAddr,
-      String myIp, int internalPort, int externalPort, int lifetime) async {
+      String myIp, int internalPort, int externalPort, int lifetime,
+      {int protocol = pcpProtocolTcp}) async {
     try {
       socket.send(
           encodePcpMapRequest(
@@ -1248,7 +1301,7 @@ class NatPmpClient {
             internalPort: internalPort,
             externalPort: externalPort,
             lifetime: lifetime,
-            protocol: pcpProtocolTcp,
+            protocol: protocol,
           ),
           gwAddr,
           serverPort);

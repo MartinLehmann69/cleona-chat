@@ -22,14 +22,21 @@ import 'package:mycelium/card_address.dart';
 import 'package:mycelium/own_proven.dart' show ownProven;
 import 'package:mycelium/forward.dart' show NextStep;
 import 'package:mycelium/node.dart';
-import 'package:mycelium/node_helpers.dart' show interfaces;
+import 'package:mycelium/own_segment.dart' show namedTargetAllowed, onThisMachine;
+import 'package:mycelium/wire_target.dart' show asAddressKind;
 
 /// The next step for a `0x22` to [next] that came from [from]:[fromPort].
 /// `null`: no address of the target's family and no open neighbour that
-/// has one — the packet goes nowhere, and the caller says so.
+/// has one, or a loopback address another machine named ([namedTargetAllowed])
+/// — the packet goes nowhere, and the caller says so.
 NextStep? familyStep(
     Node k, CardAddress next, InternetAddress from, int fromPort) {
   final a = InternetAddress.fromRawAddress(next.address);
+  if (!namedTargetAllowed(a, from)) {
+    k.report('0x22 from ${from.address}:$fromPort names a loopback address — '
+        'not handed on');
+    return null;
+  }
   if (k.speaks(a)) return (target: (address: a, port: next.port), detour: false);
   // Another address of the same neighbour — it named `next` as its own
   // (a name, `neighbour.dart`); its addresses are of an own address family.
@@ -46,10 +53,10 @@ NextStep? familyStep(
   return null;
 }
 
-/// Is [a]:[port] this node itself? Loopback or an own interface, own port —
+/// Is [named]:[port] this node itself? An address of this machine, own port —
 /// or an address the shell proved to be this node (D-92 A.4, `own_proven.dart`).
-bool isSelf(Node k, InternetAddress a, int port) =>
-    (port == k.port &&
-        (a.isLoopback ||
-            interfaces.any((s) => s.addresses.any((x) => x.address == a.address)))) ||
-    ownProven(k, CardAddress(Uint8List.fromList(a.rawAddress), port));
+bool isSelf(Node k, InternetAddress named, int port) {
+  final a = asAddressKind(named);
+  return (port == k.port && onThisMachine(a)) ||
+      ownProven(k, CardAddress(Uint8List.fromList(a.rawAddress), port));
+}

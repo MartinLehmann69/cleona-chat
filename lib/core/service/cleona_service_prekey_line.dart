@@ -84,6 +84,25 @@ extension CleonaServicePrekeyLine on CleonaService {
     }
   }
 
+  /// Whether every other own device named the display mark of §9.2 in its
+  /// last Type 15 (§14.3 "Capability").
+  bool get _prekeyLineEveryReadsMark {
+    final s = _prekeyShared;
+    int reads(String deviceId) {
+      if (s != null) return s.readsOf(deviceId);
+      try {
+        final e = store.entry(_kPrekeyLineArea, 'reads:${deviceId.toLowerCase()}');
+        return int.tryParse('${e?['v']}') ?? 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    return _devices.values
+        .where((d) => !d.isThisDevice)
+        .every((d) => reads(d.deviceId) & mycelium.kStockReadsDisplayMark != 0);
+  }
+
   mycelium.PrekeyShared? get _prekeyShared {
     final p = myceliumMailbox;
     return p == null ? null : mycelium.PrekeyShared.of(p.prekeys);
@@ -296,9 +315,18 @@ extension CleonaServicePrekeyLine on CleonaService {
     // §14.9.3, §14.7 Type 9 (S449 N-18): a device that comes back after more
     // than 7 days names its set; a device it lacks gets announced to it.
     if (doc.back) _enrolAnswerSetLack(doc.set, deviceIdHex);
+    final before = _skOwnCaps & kCapAckDisplay;
     final r = mycelium.MailboxParked(p).prekeyStockTake(deviceIdHex, doc);
     final s = _prekeyShared;
     if (r == null || s == null) return;
+    // The peers learn it before the next delivery to them (§16.2.5,
+    // `_capabilityNoticeFirst`): nothing goes out here.
+    if (_skOwnCaps & kCapAckDisplay != before) {
+      _log.info('§14.3 "Capability": the identity '
+          '${before == 0 ? 'shows' : 'no longer shows'} that it reads the '
+          'display mark (§9.2) — device ${deviceIdHex.substring(0, 8)} '
+          '${before == 0 ? 'names' : 'does not name'} it');
+    }
     if (r.opened > 0) {
       _log.info('§14.3: ${r.opened} parked cell(s) opened after the Type 15');
     }

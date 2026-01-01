@@ -35,8 +35,10 @@ library;
 
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
 import 'package:mycelium/mailbox_outbound.dart' show MailboxOutbound;
 import 'package:mycelium/prekey_capability.dart' show MailboxPrekeys;
+import 'package:mycelium/prekey_take_after.dart' show PrekeyTakeAfter;
 
 extension MailboxPrekeyRound on Mailbox {
   /// The identity's current round (§4.6), 0 before any was raised — the
@@ -52,11 +54,18 @@ extension MailboxPrekeyRound on Mailbox {
     final floor = (before > above ? before : above) + 1;
     final ms = now.toUtc().millisecondsSinceEpoch;
     final round = ms > floor ? ms : floor;
+    prekeys.takeAfterRound(now); // BEFORE the round is kept (§4.6, §13.5.1)
     prekeys.store.roundKeep(round);
     prekeys.sweep(now: now); // §14.3: the own stock is discarded at once
     report?.call('prekeys: round raised $before → $round, the own stock '
         'discarded (§4.6, §13.5.1, §14.3)');
     return round;
+  }
+
+  /// Before a higher round of [pair] is kept (§9.3): see [MailboxOutbound.placingsGo].
+  void prekeyRoundGoes(String pair) {
+    final a = contactOrNull(pair)?.address ?? groupPairOrNull(pair)?.address;
+    if (a != null) placingsGo(only: a);
   }
 
   /// A batch of a higher round came from [from] (§4.6, §9.3): what is open
@@ -71,6 +80,7 @@ extension MailboxPrekeyRound on Mailbox {
   /// discarded BEFORE the answer, and what is open to it goes again.
   void prekeyRestoreHeard(Address from) {
     final id = identifierFrom(from);
+    placingsGo(only: from); // §9.3: before the keys go
     final held = prekeys.held.batches(id).length;
     prekeysNotice(id, false); // discards the batches, no longer "shown"
     report?.call('prekeys: restore request of ${id.substring(0, 8)}… — '

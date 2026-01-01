@@ -17,9 +17,14 @@
 #   ./scripts/build-android-libs.sh --arch all             # Both architectures
 #   ./scripts/build-android-libs.sh --arch x86_64 sodium   # Only libsodium x86_64
 #   ./scripts/build-android-libs.sh whisper                # Only whisper.cpp arm64
+#   ./scripts/build-android-libs.sh --arch all whisper-wrapper  # Only the bridge to whisper_full,
+#                                                          #   both ABIs (libwhisper.so untouched)
 #   ./scripts/build-android-libs.sh voice                  # Only libcleona_voice arm64
 #   ./scripts/build-android-libs.sh link                   # Only libcleona_link arm64
+#   ./scripts/build-android-libs.sh webrtc                 # Only libcleona_webrtc arm64
 #   ./scripts/build-android-libs.sh --arch all smb2        # Only libsmb2 (archive SMB), both ABIs
+#   ./scripts/build-android-libs.sh --arch all translate   # Only libcleona_translate (Bergamot +
+#                                                          #   CLD2, needs network + curl), both ABIs
 ###############################################################################
 set -euo pipefail
 
@@ -234,6 +239,48 @@ build_libwhisper() {
             echo "  [!] ${libname}.so not found in the build output"
         fi
     done
+    build_libwhisper_wrapper
+}
+
+# The bridge to whisper_full (native/whisper_wrapper.c), for EVERY ABI (S469
+# V-2): whisper_full takes its 304-byte parameter struct by value, and on
+# x86_64 a direct call from Dart shifts every argument behind it. Until S469
+# no Android package carried it. Own target, so that it can be built against
+# the shipped libwhisper.so without rebuilding that one; it needs only the
+# headers of the pinned version.
+build_libwhisper_wrapper() {
+    echo "=== build libwhisper_wrapper ==="
+    local SRC="$BUILD_DIR/whisper.cpp"
+    if [ ! -d "$SRC" ]; then
+        echo "  Klone whisper.cpp ($WHISPER_VERSION)..."
+        git clone --depth 1 --branch "$WHISPER_VERSION" https://github.com/ggerganov/whisper.cpp.git "$SRC"
+    fi
+    if [ ! -f "$JNILIBS/libwhisper.so" ]; then
+        echo "  [!] $JNILIBS/libwhisper.so missing — build the target 'whisper' first"
+        return 1
+    fi
+
+    # -z defs: a symbol libwhisper.so does not export fails here, not on the
+    # device.
+    "$CC" -O2 -fPIC -shared "$PAGE_SIZE_FLAG" -Wl,-z,defs \
+        -Wl,-soname,libwhisper_wrapper.so \
+        -I"$SRC/include" -I"$SRC/ggml/include" \
+        "$PROJECT_DIR/native/whisper_wrapper.c" \
+        -L"$JNILIBS" -Wl,-rpath-link,"$JNILIBS" -lwhisper \
+        -o "$BUILD_DIR/libwhisper_wrapper.so"
+    cp "$BUILD_DIR/libwhisper_wrapper.so" "$JNILIBS/libwhisper_wrapper.so"
+    "$STRIP" "$JNILIBS/libwhisper_wrapper.so"
+    verify_alignment "$JNILIBS/libwhisper_wrapper.so"
+
+    local exported sym
+    exported="$(readelf --dyn-syms -W "$JNILIBS/libwhisper_wrapper.so")"
+    for sym in whisper_full_from_ptr whisper_params_set_language whisper_params_set_n_threads; do
+        if ! grep -qE "GLOBAL +DEFAULT +[0-9]+ +${sym}\$" <<< "$exported"; then
+            echo "  [!] libwhisper_wrapper.so does not export $sym"
+            return 1
+        fi
+    done
+    echo "  → $JNILIBS/libwhisper_wrapper.so ($(du -h "$JNILIBS/libwhisper_wrapper.so" | cut -f1))"
 }
 
 build_libzstd() {
@@ -320,52 +367,6 @@ build_libopus() {
     echo "  → $JNILIBS/libopus.so ($(du -h "$JNILIBS/libopus.so" | cut -f1))"
 }
 
-build_libcleona_pow() {
-    echo "=== build libcleona_pow ==="
-    local SRC="$PROJECT_DIR/native/cleona_pow"
-    local BUILD="$BUILD_DIR/cleona_pow"
-    rm -rf "$BUILD"
-    mkdir -p "$BUILD"
-    cd "$BUILD"
-
-    # libsodium must be pointed at explicitly. The NDK toolchain file sets
-    # CMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY, so find_library() searches the
-    # NDK sysroot only and silently ignores CMAKE_PREFIX_PATH — the target
-    # then failed with "libsodium not found" and no Android build of
-    # libcleona_pow was ever produced (V3.1.156 shipped without it).
-    # SODIUM_LIB/SODIUM_INCLUDE are cache variables in the CMakeLists, so
-    # presetting them short-circuits the find_* calls entirely.
-    local SODIUM_PREFIX="$BUILD_DIR/install/sodium"
-    if [ ! -f "$SODIUM_PREFIX/lib/libsodium.so" ]; then
-        echo "ERROR: libsodium for $ARCH missing ($SODIUM_PREFIX)."
-        echo "        Build first: $0 --arch $ARCH sodium"
-        exit 1
-    fi
-
-    cmake -GNinja \
-        -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
-        -DANDROID_ABI="$CMAKE_ABI" \
-        -DANDROID_NATIVE_API_LEVEL=$API_LEVEL \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_SHARED_LINKER_FLAGS="$PAGE_SIZE_FLAG" \
-        -DSODIUM_LIB="$SODIUM_PREFIX/lib/libsodium.so" \
-        -DSODIUM_INCLUDE="$SODIUM_PREFIX/include" \
-        "$SRC"
-
-    ninja -j"$(nproc)"
-
-    cp libcleona_pow.so "$JNILIBS/libcleona_pow.so"
-    "$STRIP" "$JNILIBS/libcleona_pow.so"
-    verify_alignment "$JNILIBS/libcleona_pow.so"
-    echo "  → $JNILIBS/libcleona_pow.so ($(du -h "$JNILIBS/libcleona_pow.so" | cut -f1))"
-
-    # Content stamp for preflight.sh Check 5 (Android native lib staleness).
-    # mtimes are meaningless in git worktrees (checkout order, not content,
-    # decides them) — the stamp lets that check compare source hash instead.
-    sha256sum "$SRC/cleona_pow.c" | cut -d' ' -f1 > "$JNILIBS/libcleona_pow.so.srchash"
-    echo "  → $JNILIBS/libcleona_pow.so.srchash ($(cat "$JNILIBS/libcleona_pow.so.srchash"))"
-}
-
 build_libcleona_net() {
     echo "=== build libcleona_net ==="
     local SRC="$PROJECT_DIR/native/cleona_net"
@@ -392,8 +393,8 @@ build_libcleona_net() {
     # Content stamp for preflight.sh Check 5 (Android native lib staleness).
     # mtimes are meaningless in git worktrees (checkout order, not content,
     # decides them) — the stamp lets that check compare source hash instead.
-    # Note: unlike cleona_pow, cleona_net's source lives under
-    # src/ (native/cleona_net/src/cleona_net.c), not directly in native/cleona_net/.
+    # Note: cleona_net's source lives under src/
+    # (native/cleona_net/src/cleona_net.c), not directly in native/cleona_net/.
     sha256sum "$SRC/src/cleona_net.c" | cut -d' ' -f1 > "$JNILIBS/libcleona_net.so.srchash"
     echo "  → $JNILIBS/libcleona_net.so.srchash ($(cat "$JNILIBS/libcleona_net.so.srchash"))"
 }
@@ -406,7 +407,7 @@ build_libcleona_link() {
     mkdir -p "$BUILD"
     cd "$BUILD"
 
-    # No SODIUM_LIB fiddling as with cleona_pow: Monocypher 4.0.3 is vendored under
+    # No SODIUM_LIB fiddling: Monocypher 4.0.3 is vendored under
     # native/cleona_link/vendor/ (migration plan §4d.5), the shim has
     # no external dependency and is thus the only cleona_* target
     # buildable without a pre-build step.
@@ -433,11 +434,11 @@ build_libcleona_link() {
     echo "  → $JNILIBS/libcleona_link.so ($(du -h "$JNILIBS/libcleona_link.so" | cut -f1))"
 
     # Content stamp for preflight.sh Check 5 (Android native lib staleness).
-    # Multi-source formula, NOT the single-file formula of cleona_pow/cleona_net:
+    # Multi-source formula, NOT the single-file formula of cleona_net:
     # the shim consists of cleona_link.c PLUS the vendored Monocypher — a
     # Monocypher bump without a change to cleona_link.c must flip the stamp.
-    # The formula MUST match Check 5's default branch exactly (tracked *.c/*.h
-    # under native/cleona_link/ except test/ and smoke/, as
+    # The formula MUST match Check 5's default branch exactly (tracked
+    # *.c/*.h/*.cc/*.cpp/*.mm under native/cleona_link/ except test/ and smoke/, as
     # "<path-relative-to-PROJECT_DIR> <content-sha256>" lines — rationale
     # for relative paths and tracked-only in Check 5's comment; git ls-files
     # instead of find, so that an untracked local CMake build tree does not
@@ -446,13 +447,64 @@ build_libcleona_link() {
         | while IFS= read -r -d '' _rel; do
             case "$_rel" in
               */test/*|*/smoke/*) continue ;;
-              *.c|*.h) printf '%s\0' "$PROJECT_DIR/$_rel" ;;
+              *.c|*.h|*.cc|*.cpp|*.mm) printf '%s\0' "$PROJECT_DIR/$_rel" ;; # = Check 5 (S462 P5-CC)
             esac
           done | sort -z
     } | while IFS= read -r -d '' _bl_f; do
         printf '%s %s\n' "${_bl_f#"$PROJECT_DIR"/}" "$(sha256sum "$_bl_f" | cut -d' ' -f1)"
       done | sha256sum | cut -d' ' -f1 > "$JNILIBS/libcleona_link.so.srchash"
     echo "  → $JNILIBS/libcleona_link.so.srchash ($(cat "$JNILIBS/libcleona_link.so.srchash"))"
+}
+
+build_libcleona_webrtc() {
+    echo "=== build libcleona_webrtc (WebRTC door, caller side; D-176 (2)) ==="
+    local SRC="$PROJECT_DIR/native/cleona_webrtc"
+    # In this tree's build/, not the shared /tmp build directory: the glue is
+    # compiled against this tree's sources and the cache of
+    # scripts/fetch-libwebrtc.sh, and two trees must not clear each other's.
+    local BUILD="$PROJECT_DIR/build/android-cleona_webrtc-$CMAKE_ABI"
+    rm -rf "$BUILD"
+    mkdir -p "$BUILD"
+    cd "$BUILD"
+
+    # Android is a caller only (telephones are never a door, S457 E-30, D-174; they
+    # knock). arm64-v8a links libwebrtc m160.8195.0.1 (S462 stage 2):
+    # native/cleona_webrtc/CMakeLists.txt loads and verifies the pinned
+    # Android archive and toolchain (scripts/fetch-libwebrtc.sh
+    # android-arm64, ≈ 150 MB once, network) and fails the build if that
+    # fails — no silent skeleton. x86_64 (the emulator) has no prebuilt
+    # archive: it gets the skeleton (cleona_webrtc_stack() answers 0, the
+    # Dart side treats the library as missing), see the S462 stage 2 report.
+    cmake -GNinja \
+        -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
+        -DANDROID_ABI="$CMAKE_ABI" \
+        -DANDROID_NATIVE_API_LEVEL=$API_LEVEL \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SHARED_LINKER_FLAGS="$PAGE_SIZE_FLAG" \
+        "$SRC"
+
+    ninja -j"$(nproc)"
+
+    cp libcleona_webrtc.so "$JNILIBS/libcleona_webrtc.so"
+    "$STRIP" "$JNILIBS/libcleona_webrtc.so"
+    verify_alignment "$JNILIBS/libcleona_webrtc.so"
+    echo "  → $JNILIBS/libcleona_webrtc.so ($(du -h "$JNILIBS/libcleona_webrtc.so" | cut -f1))"
+
+    # Content stamp for preflight.sh Check 5 — the multi-source default
+    # formula, character for character as build_libcleona_link writes it
+    # (tracked *.c/*.h/*.cc/*.cpp/*.mm under native/cleona_webrtc/ except
+    # test/ and smoke/; S462 P5-CC — src/cleona_webrtc.cc counts).
+    { git -C "$PROJECT_DIR" ls-files -z -- "native/cleona_webrtc" \
+        | while IFS= read -r -d '' _rel; do
+            case "$_rel" in
+              */test/*|*/smoke/*) continue ;;
+              *.c|*.h|*.cc|*.cpp|*.mm) printf '%s\0' "$PROJECT_DIR/$_rel" ;; # = Check 5 (S462 P5-CC)
+            esac
+          done | sort -z
+    } | while IFS= read -r -d '' _bw_f; do
+        printf '%s %s\n' "${_bw_f#"$PROJECT_DIR"/}" "$(sha256sum "$_bw_f" | cut -d' ' -f1)"
+      done | sha256sum | cut -d' ' -f1 > "$JNILIBS/libcleona_webrtc.so.srchash"
+    echo "  → $JNILIBS/libcleona_webrtc.so.srchash ($(cat "$JNILIBS/libcleona_webrtc.so.srchash"))"
 }
 
 build_libsmb2() {
@@ -533,7 +585,7 @@ build_libcleona_voice() {
     # comment for why an absolute path in the hash makes a .so built in one
     # worktree read as stale in every other one, measured cross-worktree),
     # or the two disagree about what "current" means. It hashes every
-    # tracked *.c/*.h under native/cleona_voice/ except test/ and smoke/
+    # tracked *.c/*.h/*.cc/*.cpp/*.mm under native/cleona_voice/ except test/ and smoke/
     # (neither ships in the .so), plus VoiceSession.kt: the JNI facade
     # cleona_voice_android.c is a thin shell around it, so a rate-ladder or
     # effect change there changes no .c file at all and would otherwise
@@ -547,7 +599,7 @@ build_libcleona_voice() {
         | while IFS= read -r -d '' _rel; do
             case "$_rel" in
               */test/*|*/smoke/*) continue ;;
-              *.c|*.h) printf '%s\0' "$PROJECT_DIR/$_rel" ;;
+              *.c|*.h|*.cc|*.cpp|*.mm) printf '%s\0' "$PROJECT_DIR/$_rel" ;; # = Check 5 (S462 P5-CC)
             esac
           done | sort -z
       printf '%s\0' "$PROJECT_DIR/android/app/src/main/kotlin/chat/cleona/cleona/VoiceSession.kt"
@@ -599,7 +651,7 @@ build_libcleona_video() {
 
     # Content stamp for preflight.sh Check 5 (Android native lib staleness).
     # Must match Check 5's cleona_video branch exactly: every tracked
-    # *.c/*.h under native/cleona_video/ except test/ and smoke/, fed as
+    # *.c/*.h/*.cc/*.cpp/*.mm under native/cleona_video/ except test/ and smoke/, fed as
     # "<path-relative-to-PROJECT_DIR> <content-sha256>" pairs — NOT the
     # absolute path (BUGFIX_CURRENT.md AV-V1.2 §4: an
     # absolute path in the hash makes a .so built in one worktree read as
@@ -610,7 +662,7 @@ build_libcleona_video() {
         | while IFS= read -r -d '' _rel; do
             case "$_rel" in
               */test/*|*/smoke/*) continue ;;
-              *.c|*.h) printf '%s\0' "$PROJECT_DIR/$_rel" ;;
+              *.c|*.h|*.cc|*.cpp|*.mm) printf '%s\0' "$PROJECT_DIR/$_rel" ;; # = Check 5 (S462 P5-CC)
             esac
           done | sort -z
     } | while IFS= read -r -d '' _bv_f; do
@@ -619,15 +671,89 @@ build_libcleona_video() {
     echo "  → $JNILIBS/libcleona_video.so.srchash ($(cat "$JNILIBS/libcleona_video.so.srchash"))"
 }
 
+build_libcleona_translate() {
+    echo "=== build libcleona_translate (Bergamot + CLD2, v4_2 §21.7a, D-64) ==="
+    # Sources are fetched at a pinned commit and verified, B-1(a) (pathie-cpp
+    # without iconv/glob, so API_LEVEL stays 24) and PCRE2 JIT off are applied
+    # and checked: scripts/lib/translate-sources.sh. B-2 (ARM switches) is in
+    # native/cleona_translate/CMakeLists.txt.
+    # shellcheck source=scripts/lib/translate-sources.sh
+    source "$SCRIPT_DIR/lib/translate-sources.sh"
+    translate_sources_fetch "$BUILD_DIR/translate-src"
+
+    local SRC="$PROJECT_DIR/native/cleona_translate"
+    local BUILD="$BUILD_DIR/cleona_translate"
+    rm -rf "$BUILD"
+    mkdir -p "$BUILD"
+    cd "$BUILD"
+
+    # Engine variant per ABI (S407-BERGAMOT-PROBE.md §3, build_android.sh of
+    # the probe): x86_64 has no BLAS in the NDK and uses the wasm-compatible
+    # source set (intgemm + onnx sgemm); arm64 uses ruy.
+    local ENGINE_FLAGS
+    case "$CMAKE_ABI" in
+        x86_64)    ENGINE_FLAGS=(-DUSE_WASM_COMPATIBLE_SOURCE=ON -DBUILD_ARCH=x86-64-v2) ;;
+        arm64-v8a) ENGINE_FLAGS=(-DUSE_WASM_COMPATIBLE_SOURCE=OFF -DBUILD_ARCH=armv8-a) ;;
+        *) echo "ERROR: no Bergamot engine variant for $CMAKE_ABI"; exit 1 ;;
+    esac
+
+    cmake -GNinja \
+        -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
+        -DANDROID_ABI="$CMAKE_ABI" \
+        -DANDROID_PLATFORM="android-$API_LEVEL" \
+        -DANDROID_NATIVE_API_LEVEL=$API_LEVEL \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SHARED_LINKER_FLAGS="$PAGE_SIZE_FLAG" \
+        -DCLEONA_TRANSLATE_BERGAMOT_SRC="$TRANSLATE_BERGAMOT_SRC" \
+        -DCLEONA_TRANSLATE_CLD2_SRC="$TRANSLATE_CLD2_SRC" \
+        -DGIT_SUBMODULE=OFF -DUSE_DOXYGEN=OFF -DUSE_MKL=OFF -DUSE_STATIC_LIBS=ON \
+        -DSSPLIT_USE_INTERNAL_PCRE2=ON -DCOMPILE_CPU=ON -DCOMPILE_CUDA=OFF \
+        -DCOMPILE_LIBRARY_ONLY=ON \
+        "${ENGINE_FLAGS[@]}" \
+        "$SRC"
+
+    ninja -j"$(nproc)" cleona_translate
+
+    cp libcleona_translate.so "$JNILIBS/libcleona_translate.so"
+    "$STRIP" "$JNILIBS/libcleona_translate.so"
+    verify_alignment "$JNILIBS/libcleona_translate.so"
+    # Minimum API of the result: nothing above API_LEVEL may be imported
+    # (B-1(a) exists exactly for iconv_open/glob/nl_langinfo).
+    for sym in iconv_open nl_langinfo glob globfree; do
+        if "$TOOLCHAIN/bin/llvm-nm" -D --undefined-only "$JNILIBS/libcleona_translate.so" \
+             | awk '{print $NF}' | grep -qx "$sym"; then
+            echo "  [✗] libcleona_translate.so imports $sym (API 26/28+) — B-1(a) did not take effect"
+            exit 1
+        fi
+    done
+    echo "  → $JNILIBS/libcleona_translate.so ($(du -h "$JNILIBS/libcleona_translate.so" | cut -f1))"
+
+    # Content stamp for preflight.sh Check 5, the DEFAULT formula of that
+    # check (tracked *.c/*.h/*.cc/*.cpp/*.mm under native/cleona_translate/
+    # except test/ and smoke/). It MUST match Check 5 exactly; since S462
+    # (P5-CC) it covers cleona_translate.cpp too. Check 5 still does not hash
+    # CMakeLists.txt or the pins in scripts/lib/translate-sources.sh — open
+    # point, see S457 report.
+    { git -C "$PROJECT_DIR" ls-files -z -- "native/cleona_translate" \
+        | while IFS= read -r -d '' _rel; do
+            case "$_rel" in
+              */test/*|*/smoke/*) continue ;;
+              *.c|*.h|*.cc|*.cpp|*.mm) printf '%s\0' "$PROJECT_DIR/$_rel" ;; # = Check 5 (S462 P5-CC)
+            esac
+          done | sort -z
+    } | while IFS= read -r -d '' _bt_f; do
+        printf '%s %s\n' "${_bt_f#"$PROJECT_DIR"/}" "$(sha256sum "$_bt_f" | cut -d' ' -f1)"
+      done | sha256sum | cut -d' ' -f1 > "$JNILIBS/libcleona_translate.so.srchash"
+    echo "  → $JNILIBS/libcleona_translate.so.srchash ($(cat "$JNILIBS/libcleona_translate.so.srchash"))"
+}
+
 # --- Main ---
 # Every remaining argument is a target. This used to be `TARGET="${1:-all}"`,
 # which read the FIRST argument and silently discarded the rest: an invocation
-# like `--arch x86_64 sodium pow` built libsodium, never touched libcleona_pow,
-# and still exited 0, because the closing alignment check passes regardless of
-# what was built. A caller had no way to notice the dropped target — the script
-# reported success for work it had not done. Both targets are needed together in
-# practice: libcleona_pow links against libsodium from the temp prefix, so
-# `sodium pow` is the only self-contained way to refresh pow.
+# like `--arch x86_64 sodium net` built libsodium, never touched the second
+# target, and still exited 0, because the closing alignment check passes
+# regardless of what was built. A caller had no way to notice the dropped
+# target — the script reported success for work it had not done.
 TARGETS=("$@")
 [ ${#TARGETS[@]} -eq 0 ] && TARGETS=("all")
 
@@ -638,12 +764,14 @@ build_target() {
         zstd)          build_libzstd ;;
         opus)          build_libopus ;;
         whisper)       build_libwhisper ;;
-        pow)           build_libcleona_pow ;;
+        whisper-wrapper) build_libwhisper_wrapper ;;
         net)           build_libcleona_net ;;
         link)          build_libcleona_link ;;
+        webrtc)        build_libcleona_webrtc ;;
         voice)         build_libcleona_voice ;;
         video)         build_libcleona_video ;;
         smb2)          build_libsmb2 ;;
+        translate)     build_libcleona_translate ;;
         all)
             build_libsodium
             echo ""
@@ -655,11 +783,11 @@ build_target() {
             echo ""
             echo ""
             echo ""
-            build_libcleona_pow
-            echo ""
             build_libcleona_net
             echo ""
             build_libcleona_link
+            echo ""
+            build_libcleona_webrtc
             echo ""
             build_libcleona_voice
             echo ""
@@ -668,9 +796,11 @@ build_target() {
             build_libsmb2
             echo ""
             build_libwhisper
+            echo ""
+            build_libcleona_translate
             ;;
         *)
-            echo "Usage: $0 [--arch arm64-v8a|x86_64|all] [sodium|oqs|zstd|opus|whisper|pow|net|link|voice|video|smb2|all]"
+            echo "Usage: $0 [--arch arm64-v8a|x86_64|all] [sodium|oqs|zstd|opus|whisper|whisper-wrapper|net|link|webrtc|voice|video|smb2|translate|all]"
             exit 1
             ;;
     esac

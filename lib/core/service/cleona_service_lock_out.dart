@@ -196,11 +196,12 @@ extension CleonaServiceLockOut on CleonaService {
 
   /// D-109 B-3 (§14.4 "The transition"): the identity's signing keys before
   /// the change it is about to make, with the time — kept in the store.
-  void _ownPreviousNote() {
+  /// [ed]/[dsa]: the keys before a change that was already made.
+  void _ownPreviousNote({Uint8List? ed, Uint8List? dsa}) {
     try {
       store.putEntry(CleonaService._areaCoSign, 'previous', {
-        'ed': bytesToHex(identity.ed25519PublicKey),
-        'dsa': bytesToHex(identity.mlDsaPublicKey),
+        'ed': bytesToHex(ed ?? identity.ed25519PublicKey),
+        'dsa': bytesToHex(dsa ?? identity.mlDsaPublicKey),
         'at': DateTime.now().millisecondsSinceEpoch,
       });
     } on Object catch (e) {

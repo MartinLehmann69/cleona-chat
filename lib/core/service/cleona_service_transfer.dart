@@ -531,9 +531,12 @@ extension CleonaServiceTransfer on CleonaService {
       // for the others: a record left by an ending between two
       // announcements, or by "the image again" (D-34), continues. Its own
       // failure dropped its record where it failed (`giveUp`, the end at
-      // `TTL_media` below, "no recipient with keys").
+      // `TTL_media` below, "no recipient with keys"). A placement somebody
+      // asked for (`onlyTo`) continues in 1:1 too: the file was `failed`
+      // when it was asked for again, and the request is not answered yet.
       if (msg == null ||
-          transferRecordEnds(msg.status, oneLeg: msg.fanoutLegs.isEmpty)) {
+          transferRecordEnds(msg.status,
+              oneLeg: msg.fanoutLegs.isEmpty && r['onlyTo'] == null)) {
         _transferRecordDrop(r);
         continue;
       }
@@ -571,15 +574,19 @@ extension CleonaServiceTransfer on CleonaService {
           'sent=${r['sent'] ?? 0}');
       _transfersRunning.add(e.key);
       unawaited(_laneThree(msg, object!, r, resumed: true)
-          .whenComplete(() => _transfersRunning.remove(e.key)));
+          .whenComplete(() => _transferEnded(e.key)));
     }
+    // S469 RCA22-2: requests for stripes whose placement ended before.
+    _fileAgainServeAll();
   }
 
   /// An edge of §8.2 at the host (`HostMedia.onEdge`, set by the seam):
   /// resume what waits.
   void bulkEdge() {
+    _mediaPreparedResume(); // S469 V-1: stored, not yet handed to a lane
     _transferResume();
     _fileOrderResume(); // S398-W5: the waiting lines
+    unawaited(_ownCopyRun()); // files owed to the other own devices (§9.4)
   }
 
   // ── Abort (both directions) ───────────────────────────────────────────
@@ -630,6 +637,16 @@ extension CleonaServiceTransfer on CleonaService {
     // As recipient: the sender of an announced object gave up.
     final e = _bulkIncoming[tag];
     if (e != null && e['from'] == from) {
+      if (_fileAskGivenUp(tag, e, reason)) return;
+      // §9.4 "A file on several own devices" (`cleona_service_file_copy.dart`).
+      if (_fileAbortPassedOver(tag, e, reason,
+          mirrored: identical(_roleOwnCopyEvent, event))) {
+        return;
+      }
+      if (_isCopy(e)) {
+        _copyFailed(tag, e, 'the sender gave up', told: reason, detail: detail);
+        return;
+      }
       _bulkIncomingRemove(tag);
       myceliumMailbox?.bulkCollector.abandon(hexToBytes(tag));
       final msg = _bulkMessage(e['conv'] as String, e['msg'] as String);

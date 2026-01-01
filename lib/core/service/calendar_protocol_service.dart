@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:cleona/core/calendar/calendar_manager.dart';
+import 'package:cleona/core/calendar/calendar_person_name.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/util/hex.dart';
@@ -375,7 +376,7 @@ class CalendarProtocolService {
       calendarManager.setRsvp(eventIdHex, senderHex, status);
 
       if (event?.groupId != null && _ctx.conversations.containsKey(event!.groupId)) {
-        final senderName = _ctx.contacts[senderHex]?.displayName ?? senderHex.substring(0, 8);
+        final senderName = _noticeName(senderHex, event.groupId);
         final noticeKey = switch (status) {
           RsvpStatus.accepted => kNoticeCalendarAccepted,
           RsvpStatus.declined => kNoticeCalendarDeclined,
@@ -445,7 +446,7 @@ class CalendarProtocolService {
       if (event.groupId != null && _ctx.conversations.containsKey(event.groupId)) {
         final noticeKey =
             update.cancelled ? kNoticeCalendarCancelled : kNoticeCalendarChanged;
-        final senderName = _ctx.contacts[senderHex]?.displayName ?? senderHex.substring(0, 8);
+        final senderName = _noticeName(senderHex, event.groupId);
         _ctx.addMessageToConversation(event.groupId!, UiMessage(
           id: bytesToHex(SodiumFFI().randomBytes(16)),
           conversationId: event.groupId!,
@@ -485,7 +486,7 @@ class CalendarProtocolService {
       // names the one who deleted, so it binds only that sender's cells.
       calendarManager.markDeleted(eventIdHex, senderHex);
       if (event != null && event.groupId != null) {
-        final senderName = _ctx.contacts[senderHex]?.displayName ?? senderHex.substring(0, 8);
+        final senderName = _noticeName(senderHex, event.groupId);
         _ctx.addMessageToConversation(event.groupId!, UiMessage(
           id: bytesToHex(SodiumFFI().randomBytes(16)),
           conversationId: event.groupId!,
@@ -509,6 +510,20 @@ class CalendarProtocolService {
   }
 
   // ── Private helpers ───────────────────────────────────────────────
+
+  /// S459 KAL-N4: the name a group notice gives [senderHex] — the one rule
+  /// of `calendar_person_name.dart`: a contact, else the member of the
+  /// event's group [groupId] (§18.1.2: a member may be invited without being
+  /// a contact), the identifier's start only as last resort.
+  String _noticeName(String senderHex, String? groupId) => calendarPersonName(
+        senderHex,
+        ownId: _ctx.identity.userIdHex,
+        ownName: _ctx.displayName,
+        contactName: (id) => _ctx.contacts[id]?.displayName,
+        groupMemberName: (id) => groupId == null
+            ? null
+            : _ctx.groups[groupId]?.members[id]?.displayName,
+      );
 
   /// §18.1.2 "Recipient resolution": who is invited to [event] — for a
   /// group event every member of the group, otherwise the attendees; the

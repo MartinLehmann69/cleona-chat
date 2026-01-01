@@ -15,8 +15,10 @@
 /// - A peer's capsule taken in for an own batch: the capsule, AT ONCE; kept
 ///   here before the acknowledgement and placed at the next start where it
 ///   was not ([PrekeyShared.due] `start`).
-/// - At an edge (§8.2): the own keys consumed and the public parts of the
-///   peers' batches taken in — one document per edge where there is
+/// - At an edge (§8.2): the own keys consumed, each with the hash of its
+///   envelope (`prekey_shared_opened.dart`), and the public parts of the
+///   peers' batches taken in, and one refused that names a higher round
+///   ([PrekeyShared.peerRefused]) — one document per edge where there is
 ///   something, never one per opened envelope.
 /// - A change of the set: every batch of peers is discarded and the notice
 ///   alone goes ([PrekeyShared.setDevices]); after more than 7 days without
@@ -26,12 +28,15 @@
 ///
 /// ── WHAT A DOCUMENT DOES HERE ([PrekeyShared.take]) ─────────────────────
 /// Consumed keys go at once, with every `ss_n` derived for them and the
-/// batch's ML-KEM secret with its last key. An own batch is taken where this
+/// batch's ML-KEM secret with its last key; the hashes of their envelopes are
+/// kept against a second copy (§4.6 item 3). An own batch is taken where this
 /// device does not hold it, of the current round and unexpired; where it
 /// does, a key gone on either side stays gone and the capsules are joined. A
 /// capsule is opened with the batch's ML-KEM secret into its `ss_n`. A
-/// peer's batch is taken only from a device that names the same set. The
-/// sender is entered as having sent a Type 15, naming that set.
+/// peer's batch is taken only from a device that names the same set; one of a
+/// higher round ends the lower rounds here whatever set it names, because the
+/// peer has deleted their keys. The sender is entered as having sent a Type
+/// 15, naming that set.
 library;
 
 import 'dart:convert';
@@ -42,26 +47,10 @@ import 'package:mycelium/prekey_batch.dart';
 import 'package:mycelium/prekey_pool.dart';
 import 'package:mycelium/prekey_share_rank.dart';
 import 'package:mycelium/prekey_shared.dart';
+import 'package:mycelium/prekey_shared_port.dart';
 import 'package:mycelium/prekey_stock.dart' show PrekeyShare, PrekeyTakeIn;
-
-/// Where the entries of the shared stock are kept — the application's store
-/// (area of its own), or [PrekeySharedMemory].
-abstract interface class PrekeySharedPort {
-  Map<String, String> entries();
-  void put(String key, String value);
-  void remove(String key);
-}
-
-/// The entries in memory — for the smokes of this package.
-class PrekeySharedMemory implements PrekeySharedPort {
-  final Map<String, String> kept = {};
-  @override
-  Map<String, String> entries() => Map.of(kept);
-  @override
-  void put(String key, String value) => kept[key] = value;
-  @override
-  void remove(String key) => kept.remove(key);
-}
+import 'package:mycelium/prekey_take_after.dart';
+export 'package:mycelium/prekey_shared_port.dart';
 
 /// What one Type 15 did here.
 typedef PrekeyStockTaken = ({
@@ -81,6 +70,9 @@ const String _kOwn = 'own:';
 const String _kCapsule = 'capsule:';
 const String _kUsed = 'used:';
 const String _kPeer = 'peer:';
+const String _kNotice = 'notice';
+const String _kReads = 'reads:'; // per own device: what its last Type 15 named
+const String _kTold = 'told'; // what this device's own notices named
 
 final SodiumFFI _na = SodiumFFI();
 
@@ -129,34 +121,56 @@ class PrekeyShared implements PrekeyPoolEvents {
   /// of the identity (§14.3 "Capability").
   bool get everySent => _set.every((d) => d == _me || sentBy(d));
 
+  /// The later formats [device] named in its last Type 15 (§14.7); 0: none.
+  int readsOf(String device) => int.tryParse(_e['$_kReads${device.toLowerCase()}'] ?? '') ?? 0;
+
   /// The set this device holds: [me] and [set] (DeviceIDs in hex, [me]
   /// among them). Returns whether it changed against the set kept — then
   /// every batch of peers is gone and the caller sends the notice ([due]
   /// `notice`). A first set of one device is no change.
-  bool setDevices(String me, Iterable<String> set) {
+  ///
+  /// The order of the writes is part of the rule (§14.3,
+  /// `prekey_take_after.dart`): "none is taken" is kept BEFORE the set name.
+  /// After a crash in between, the next start finds the old set and repeats
+  /// all of it; after one behind the name, the first call of the run finds
+  /// "none is taken" and makes up for the rest.
+  bool setDevices(String me, Iterable<String> set, {DateTime? now}) {
+    now ??= DateTime.now();
+    final start = _me.isEmpty;
     _me = me.toLowerCase();
     _set = prekeySetOf(prekeySetName({...set, me}));
     final name = setName, before = _e[_kSet];
-    if (before == name) return false;
-    _put(_kSet, name);
-    for (final k in _e.keys.where((k) => k.startsWith(_kHeard)).toList()) {
-      if (!_set.contains(k.substring(_kHeard.length))) _remove(k);
+    if (before == name) {
+      if (active && _e[_kTold] != '$kStockReads') _tell(name); // an update reads more
+      if (!pool.takeAfterOpen) return false;
+      if (start) discardPeers(now: now);
+      if (share().settled) pool.takeAfterSettled(now);
+      return false;
     }
-    if (before == null && !active) return false;
-    discardPeers();
+    final change = before != null || active;
+    if (change) pool.takeAfterBegin();
+    if (change && active) _tell(name); // BEFORE the name
+    _put(_kSet, name);
+    for (final k in _e.keys.where((k) => k.startsWith(_kHeard) || k.startsWith(_kReads)).toList()) {
+      if (!_set.contains(k.substring(k.indexOf(':') + 1))) _remove(k);
+    }
+    if (!change) return false;
+    discardPeers(now: now);
+    if (share().settled) pool.takeAfterSettled(now); // alone in the set
     pool.report?.call('prekeys: the device set changed (${_set.length} '
         'device(s)) — the batches of peers discarded, stage 3 until it is '
         'settled (§14.3)');
     return true;
   }
 
-  /// Discards every batch of peers this device holds (§14.3).
-  void discardPeers() {
+  /// Discards every batch of peers this device holds (§14.3). A refused batch
+  /// not told yet stays: no device holds it, and the others need its round.
+  void discardPeers({DateTime? now}) {
     for (final p in pool.store.pairs()) {
-      pool.held.discard(p);
+      pool.held.discard(p, now: now);
     }
-    for (final k in _e.keys.where((k) => k.startsWith(_kPeer)).toList()) {
-      _remove(k);
+    for (final e in _e.entries.toList()) {
+      if (e.key.startsWith(_kPeer) && (!active || e.value.isEmpty)) _remove(e.key);
     }
   }
 
@@ -170,10 +184,10 @@ class PrekeyShared implements PrekeyPoolEvents {
   }
 
   @override
-  void consumed(String pair, PrekeyBatchId id, int position) {
+  void consumed(String pair, PrekeyBatchId id, int position, Uint8List envelopeHash) {
     if (!active) return;
     final k = '$_kUsed${_id(pair, id)}';
-    _put(k, '${(int.tryParse(_e[k] ?? '') ?? 0) | (1 << position)}');
+    _put(k, prekeyUsedAdd(_e[k], position, envelopeHash));
   }
 
   @override
@@ -189,6 +203,12 @@ class PrekeyShared implements PrekeyPoolEvents {
     if (active) _put('$_kPeer${_id(pair, id)}', '');
   }
 
+  /// Not held here, so the entry carries the batch itself (public parts only).
+  @override
+  void peerRefused(String pair, PrekeyBatch batch) {
+    if (active) _put('$_kPeer${_id(pair, batch.id)}', base64Encode(prekeyBatchWrite(batch)));
+  }
+
   @override
   bool placed(String pair, PrekeyBatchId id) => !_e.containsKey('$_kOwn${_id(pair, id)}');
 
@@ -196,8 +216,8 @@ class PrekeyShared implements PrekeyPoolEvents {
 
   /// The pieces to place now: own batches and capsules not yet placed; at
   /// an [edge] also the consumed keys and the batches of peers. [notice]
-  /// and [back]: one document even when there is nothing to carry. Nothing
-  /// while this device is alone. After placing, the caller calls [done].
+  /// and [back]: one document even when there is nothing to carry; the notice
+  /// of a changed set stays owed until placed, also over a crash. Nothing while this device is alone. After placing, the caller calls [done].
   List<PrekeyStockPiece> due(
       {bool edge = false, bool notice = false, bool back = false, DateTime? now}) {
     if (!active) return const [];
@@ -221,9 +241,10 @@ class PrekeyShared implements PrekeyPoolEvents {
         continue;
       } else if (k.startsWith(_kUsed)) {
         final (pair, id) = _parse(k.substring(_kUsed.length));
-        item = _item(k, null, consumed: (pair: pair, batch: id, positions: int.parse(e.value)));
+        item = _item(k, null, consumed: (pair: pair, batch: id, positions: prekeyUsedBits(e.value)));
       } else if (k.startsWith(_kPeer)) {
         final (pair, id) = _parse(k.substring(_kPeer.length));
+        if (e.value.isNotEmpty) item = _item(k, pair, peer: base64Decode(e.value)); // [peerRefused]
         for (final h in pool.held.batches(pair, now: now)) {
           if (h.batch.id == id) item = _item(k, pair, peer: prekeyBatchWrite(h.batch));
         }
@@ -237,7 +258,11 @@ class PrekeyShared implements PrekeyPoolEvents {
       _built[k] = e.value;
       items.add(item);
     }
-    return prekeyStockPieces(_set, items, notice: notice || back, back: back);
+    final owed = _e[_kNotice];
+    final out = prekeyStockPieces(_set, items, notice: notice || back || owed != null, back: back, values: _built);
+    if (owed == null) return out;
+    _built[_kNotice] = owed;
+    return out..first.keys.add(_kNotice);
   }
 
   /// [piece] was placed: its entries go, unless they changed since [due].
@@ -277,9 +302,11 @@ class PrekeyShared implements PrekeyPoolEvents {
     final name = prekeySetName(doc.set);
     final first = !sentBy(from);
     _put('$_kHeard${from.toLowerCase()}', name);
+    if (readsOf(from) != doc.reads) _put('$_kReads${from.toLowerCase()}', '${doc.reads}');
+    if (pool.takeAfterOpen && share().settled) pool.takeAfterSettled(now);
     var consumed = 0, own = 0, caps = 0, peers = 0;
     for (final x in doc.consumed) {
-      consumed += pool.stockConsumed(x, now: now);
+      consumed += pool.stockConsumed(x, hashes: doc.hashesOf(x), now: now);
     }
     for (final e in doc.own.entries) {
       for (final b in e.value) {
@@ -290,24 +317,22 @@ class PrekeyShared implements PrekeyPoolEvents {
       if (pool.stockCapsule(c, now: now)) caps++;
     }
     final newRound = <String>[];
-    if (name == setName) {
-      for (final e in doc.peers.entries) {
-        for (final b in e.value) {
-          final PrekeyBatch batch;
-          try {
-            batch = prekeyBatchRead(b);
-          } on FormatException {
-            continue;
-          }
-          final r = pool.held.take(e.key, batch, now: now, fromOwn: true);
-          if (r == PrekeyTakeIn.taken || r == PrekeyTakeIn.newRound) peers++;
-          if (r == PrekeyTakeIn.newRound) newRound.add(e.key);
+    for (final e in doc.peers.entries) {
+      for (final b in e.value) {
+        final PrekeyBatch batch;
+        try {
+          batch = prekeyBatchRead(b);
+        } on FormatException {
+          continue;
         }
+        final r = pool.held.take(e.key, batch, now: now, fromOwn: true, roundOnly: name != setName);
+        if (r == PrekeyTakeIn.taken || r == PrekeyTakeIn.newRound) peers++;
+        if (r.roundChanged) newRound.add(e.key);
       }
     }
     pool.report?.call('prekeys: Type 15 from ${_short(from)} — $consumed key(s) '
         'deleted, $own own batch(es), $caps capsule(s), $peers batch(es) of '
-        'peers taken${name == setName ? '' : ' (another set named: peers passed over)'}'
+        'peers taken${name == setName ? '' : ' (another set named: none taken)'}'
         '${doc.back ? ', back after more than 7 days' : ''} (§14.3)');
     return (
       first: first,
@@ -336,6 +361,13 @@ class PrekeyShared implements PrekeyPoolEvents {
         for (final e in _e.entries)
           if (e.key.startsWith(_kHeard)) e.key.substring(_kHeard.length): e.value
       };
+
+  /// The notice is owed until placed — kept before "told", so that a crash
+  /// in between repeats it.
+  void _tell(String name) {
+    _put(_kNotice, name);
+    _put(_kTold, '$kStockReads');
+  }
 
   void _put(String k, String v) {
     _e[k] = v;

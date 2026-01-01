@@ -53,6 +53,7 @@ import 'dart:typed_data';
 
 import 'package:cleona/core/calls/call_control_frame.dart';
 import 'package:cleona/core/calls/upload_probe.dart' show NetworkForm, PowerSource;
+import 'package:cleona/core/util/hex.dart' show bytesToHex;
 
 /// §17.7: `K` — "the number of streams forwarded concurrently (the loudest
 /// speakers, typically 3–4)"; 4 as in the load table of S407-GRUPPENANRUF B.
@@ -272,7 +273,7 @@ class GroupCallCrystal {
       case ControlRecordType.treeJoin:
         final j = readTreeJoin(r, list);
         if (j == null) return _drop(fromHex, r);
-        _joinFrom(fromHex, j.$1, j.$2..remove(fromHex));
+        _joinFrom(fromHex, j.$1, j.$2..remove(fromHex), bytesToHex(r.value));
       case ControlRecordType.treeAccept:
         final a = readTreeAccept(r);
         if (a == null || a.$1 == kTreeOfferSeen || a.$2 != kTreeJoin) return;
@@ -300,10 +301,13 @@ class GroupCallCrystal {
     reconsider();
   }
 
-  void _joinFrom(String c, int flag, Set<String> belowC) {
+  void _joinFrom(String c, int flag, Set<String> belowC, String recordHex) {
     if (flag == kTreeLeave) {
       _answer(c, kTreeAccepted, flag);
-      if (_children.remove(c) != null) onChanged?.call();
+      if (_children.remove(c) != null) {
+        _belowLog(c, null, 'leave, record $recordHex');
+        onChanged?.call();
+      }
       return;
     }
     final isChild = _children.containsKey(c);
@@ -315,8 +319,14 @@ class GroupCallCrystal {
       return;
     }
     _answer(c, kTreeAccepted, flag);
+    final was = _children[c];
     _children[c] = belowC;
     if (!isChild) _log('child ${_s(c)} (${_children.length}/${fanOut()})');
+    if (was == null ||
+        was.length != belowC.length ||
+        !was.containsAll(belowC)) {
+      _belowLog(c, belowC, '${_flagName(flag)}, record $recordHex');
+    }
     onChanged?.call();
   }
 
@@ -334,6 +344,7 @@ class GroupCallCrystal {
     for (final c in _children.keys.toList()) {
       if (!pairs.contains(c)) {
         _children.remove(c);
+        _belowLog(c, null, 'media pair ended');
         changed = true;
       }
     }
@@ -455,7 +466,13 @@ class GroupCallCrystal {
       request(to, buildTreeAccept(roster(), code, tag), null, () {});
 
   void _sendJoin(String to, int flag) {
-    request(to, buildTreeJoin(roster(), flag, below), (a) {
+    final record = buildTreeJoin(roster(), flag, below);
+    // S470 L5-2 measurement: what this record tells its receiver, to be
+    // matched with the receiver's `below …` line and with a repetition by
+    // the transport (`Plane D: control request … repeated`).
+    _log('${_flagName(flag)} to ${_s(to)} with subtree ${_members(below)} '
+        '(record ${bytesToHex(record.value)})');
+    request(to, record, (a) {
       final r = readTreeAccept(a);
       return r != null && r.$1 != kTreeOfferSeen && r.$2 == flag;
     }, () {
@@ -511,6 +528,33 @@ class GroupCallCrystal {
           'for another participant list');
 
   void _log(String line) => log?.call(line);
+
+  /// S470 L5-2 measurement: one line whenever this node's view "who lies
+  /// below which child" changes ([now] `null`: the child is gone), with the
+  /// record or edge that changed it. A member another child names too is
+  /// named with the child the view keeps it under — the first in
+  /// [_children], as `GroupCallManager._crystalView` attaches it.
+  void _belowLog(String c, Set<String>? now, String why) {
+    final twice = <String>[
+      for (final m in now ?? const <String>{})
+        if (_children.entries.any((e) => e.key != c && e.value.contains(m)))
+          '${_s(m)} also below '
+              '${_children.entries.where((e) => e.key != c && e.value.contains(m)).map((e) => _s(e.key)).join(',')}'
+              ', the view keeps it below '
+              '${_s(_children.entries.firstWhere((e) => e.value.contains(m)).key)}',
+    ];
+    _log('below ${_s(c)} now ${now == null ? 'gone' : _members(now)} ($why)'
+        '${twice.isEmpty ? '' : ' — ${twice.join('; ')}'}');
+  }
+
+  String _members(Set<String> s) => '[${(s.toList()..sort()).map(_s).join(',')}]';
+
+  static String _flagName(int flag) => switch (flag) {
+        kTreeLeave => 'leave',
+        kTreeJoin => 'join',
+        kTreeUpdate => 'update',
+        _ => 'flag $flag',
+      };
 
   /// The last own rank and root written by [_viewLog].
   String? _loggedView;

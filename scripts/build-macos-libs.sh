@@ -3,7 +3,7 @@
 # build-macos-libs.sh — Build native libraries for macOS
 #
 # Builds libsodium, liboqs, libzstd, liberasurecode, libopus, whisper.cpp
-# and the cleona_* shims (pow, link, voice, video) as dylibs for macOS
+# and the cleona_* shims (link, voice, video, mactray) as dylibs for macOS
 # (arm64, x86_64 or universal via lipo).
 #
 # Run this on a macOS host (it cannot cross-compile from Linux — Apple's SDK
@@ -262,27 +262,12 @@ build_whisper() {
     cd "$PROJECT_DIR"
 }
 
-build_cleona_pow() {
-    echo "── libcleona_pow (PoW SHA-256 loop) ─────────────────────────"
-    local src="$PROJECT_DIR/native/cleona_pow"
-    local build="$BUILD_DIR/cleona_pow"
-    rm -rf "$build" && mkdir -p "$build"
-    cmake -GNinja -S "$src" -B "$build" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_OSX_ARCHITECTURES="$CMAKE_OSX_ARCHITECTURES" \
-        -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
-        -DCMAKE_PREFIX_PATH="$BUILD_DIR/install-sodium"
-    ninja -C "$build"
-    cp "$build/libcleona_pow.dylib" "$OUT_DIR/libcleona_pow.dylib"
-    rewrite_install_name "$OUT_DIR/libcleona_pow.dylib"
-}
-
 build_cleona_link() {
     echo "── libcleona_link (Elligator2, V4 §4d) ──────────────────────"
     local src="$PROJECT_DIR/native/cleona_link"
     local build="$BUILD_DIR/cleona_link"
     rm -rf "$build" && mkdir -p "$build"
-    # No CMAKE_PREFIX_PATH as with cleona_pow: Monocypher 4.0.3 is vendored
+    # No CMAKE_PREFIX_PATH: Monocypher 4.0.3 is vendored
     # (native/cleona_link/vendor/, migration plan §4d.5), no external
     # dependency. CLEONA_LINK_BUILD_SMOKE=OFF keeps the step-0 smoke
     # executables and the deliberately broken saboteur library (exports
@@ -294,10 +279,136 @@ build_cleona_link() {
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
         -DCLEONA_LINK_BUILD_SMOKE=OFF
     ninja -C "$build"
-    # Name WITH lib prefix like cleona_pow/cleona_video (only cleona_voice
+    # Name WITH lib prefix like cleona_video (only cleona_voice
     # deviates — see the comment in build_cleona_video below).
     cp "$build/libcleona_link.dylib" "$OUT_DIR/libcleona_link.dylib"
     rewrite_install_name "$OUT_DIR/libcleona_link.dylib"
+}
+
+build_cleona_webrtc() {
+    echo "── libcleona_webrtc (WebRTC door, D-176 (2)) ──────────────────"
+    local src="$PROJECT_DIR/native/cleona_webrtc"
+    local build="$BUILD_DIR/cleona_webrtc"
+    rm -rf "$build" && mkdir -p "$build"
+    # macOS is door and caller (S461 E-20 "g-8 b": libwebrtc; S462 stage 3).
+    # arm64: native/cleona_webrtc/CMakeLists.txt loads the pinned libwebrtc
+    # m160.8195.0.1 for macOS through scripts/fetch-libwebrtc.sh macos-arm64
+    # (SHA-256 checked, cache outside git, CLEONA_WEBRTC_CACHE) and links it
+    # statically into the dylib, which exports only cleona_webrtc_*. Every
+    # member of that archive is built for macOS 14.0 (measured S462), so this
+    # one library is built for 14.0, not for $MACOS_DEPLOYMENT_TARGET.
+    # x86_64: the release has no macOS x86_64 archive — the skeleton
+    # (cleona_webrtc_stack() == 0: an Intel Mac has no WebRTC door and knocks
+    # at none); --arch universal merges the arm64 stack with that skeleton.
+    local min="$MACOS_DEPLOYMENT_TARGET"
+    if [ "$CMAKE_OSX_ARCHITECTURES" = "arm64" ]; then
+        min="14.0"
+    fi
+    cmake -GNinja -S "$src" -B "$build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES="$CMAKE_OSX_ARCHITECTURES" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$min"
+    ninja -C "$build"
+    verify_cleona_webrtc "$build/libcleona_webrtc.dylib"
+    cp "$build/libcleona_webrtc.dylib" "$OUT_DIR/libcleona_webrtc.dylib"
+    rewrite_install_name "$OUT_DIR/libcleona_webrtc.dylib"
+}
+
+# Fail closed on the dylib before it is installed:
+#   - it exports exactly the eight cleona_webrtc_* of the ABI
+#     (native/cleona_webrtc/include/cleona_webrtc.h), nothing of webrtc::,
+#     BoringSSL or Chromium's libc++;
+#   - it loads only system libraries (/usr/lib, /System) — libwebrtc is
+#     inside, nothing to ship next to it;
+#   - loaded and called on this host (a small C program, dlopen + dlsym),
+#     cleona_webrtc_stack() answers 1 for arm64 and 0 for the x86_64
+#     skeleton. The call only runs when the host can execute the slice.
+verify_cleona_webrtc() {
+    local dylib="$1"
+    local want got
+    want="$(printf '%s\n' _cleona_webrtc_abi _cleona_webrtc_certificate_make \
+        _cleona_webrtc_free _cleona_webrtc_session_close _cleona_webrtc_session_input \
+        _cleona_webrtc_session_open _cleona_webrtc_session_send _cleona_webrtc_stack | sort)"
+    got="$(nm -gU "$dylib" 2>/dev/null | awk 'NF >= 3 { print $3 }' | sort -u || true)"
+    if [ "$got" != "$want" ]; then
+        echo "  [!] $dylib: exports differ from the eight cleona_webrtc_* of the ABI:"
+        diff <(echo "$want") <(echo "$got") | sed 's/^/      /' || true
+        exit 1
+    fi
+    local foreign
+    foreign="$(otool -L "$dylib" | awk 'NR > 2 { print $1 }' \
+        | grep -vE '^(/usr/lib/|/System/Library/)' || true)"
+    if [ -n "$foreign" ]; then
+        echo "  [!] $dylib: loads non-system libraries:"
+        echo "$foreign" | sed 's/^/      /'
+        exit 1
+    fi
+    local expect=0
+    [ "$CMAKE_OSX_ARCHITECTURES" = "arm64" ] && expect=1
+    if [ "$(uname -m)" = "$CMAKE_OSX_ARCHITECTURES" ]; then
+        local probe="$BUILD_DIR/cleona_webrtc/stack_probe"
+        cat > "$probe.c" <<'PROBE'
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+  void *h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+  if (!h) { printf("WEBRTC_PROBE load=failed %s\n", dlerror()); return 2; }
+  int (*abi)(void) = (int (*)(void))dlsym(h, "cleona_webrtc_abi");
+  int (*stack)(void) = (int (*)(void))dlsym(h, "cleona_webrtc_stack");
+  if (!abi || !stack) { printf("WEBRTC_PROBE symbols=missing\n"); return 3; }
+  printf("WEBRTC_PROBE abi=%d stack=%d\n", abi(), stack());
+  return 0;
+}
+PROBE
+        cc -arch "$CMAKE_OSX_ARCHITECTURES" -o "$probe" "$probe.c"
+        local line
+        line="$("$probe" "$dylib")" || { echo "  [!] $line"; exit 1; }
+        echo "  $line"
+        if [ "$line" != "WEBRTC_PROBE abi=1 stack=$expect" ]; then
+            echo "  [!] $dylib: expected abi=1 stack=$expect for $CMAKE_OSX_ARCHITECTURES"
+            exit 1
+        fi
+    else
+        echo "  (stack probe skipped: host $(uname -m) does not run $CMAKE_OSX_ARCHITECTURES)"
+    fi
+    echo "  ✓ libcleona_webrtc.dylib ($CMAKE_OSX_ARCHITECTURES): 8 exports, system libraries only, stack=$expect"
+}
+
+# libcleona_translate — Bergamot + CLD2 (native/cleona_translate/, v4_2
+# §21.7a, D-64). NOT in all_targets: never built on macOS yet; the iOS proof
+# (.github/workflows/translate-probe.yml) comes first. Engine variant as on
+# the other platforms: arm64 = ruy with Accelerate off (Marian's Accelerate
+# path is hardwired to the CommandLineTools SDK, marian-fork/CMakeLists.txt:652),
+# x86_64 = wasm-compatible source set (intgemm + onnx sgemm).
+build_cleona_translate() {
+    echo "── libcleona_translate (Bergamot + CLD2) ─────────────────────"
+    # shellcheck source=scripts/lib/translate-sources.sh
+    source "$SCRIPT_DIR/lib/translate-sources.sh"
+    translate_sources_fetch "$BUILD_DIR/translate-src"
+    local src="$PROJECT_DIR/native/cleona_translate"
+    local build="$BUILD_DIR/cleona_translate"
+    rm -rf "$build" && mkdir -p "$build"
+    local engine_flags
+    case "$CMAKE_OSX_ARCHITECTURES" in
+        arm64)  engine_flags=(-DUSE_WASM_COMPATIBLE_SOURCE=OFF -DBUILD_ARCH=armv8-a
+                              -DUSE_APPLE_ACCELERATE=OFF -DUSE_RUY_SGEMM=ON) ;;
+        x86_64) engine_flags=(-DUSE_WASM_COMPATIBLE_SOURCE=ON -DBUILD_ARCH=x86-64-v2
+                              -DUSE_APPLE_ACCELERATE=OFF) ;;
+        *) echo "ERROR: no Bergamot engine variant for $CMAKE_OSX_ARCHITECTURES"; exit 1 ;;
+    esac
+    cmake -GNinja -S "$src" -B "$build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES="$CMAKE_OSX_ARCHITECTURES" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
+        -DCLEONA_TRANSLATE_BERGAMOT_SRC="$TRANSLATE_BERGAMOT_SRC" \
+        -DCLEONA_TRANSLATE_CLD2_SRC="$TRANSLATE_CLD2_SRC" \
+        -DGIT_SUBMODULE=OFF -DUSE_DOXYGEN=OFF -DUSE_MKL=OFF -DUSE_STATIC_LIBS=ON \
+        -DSSPLIT_USE_INTERNAL_PCRE2=ON -DCOMPILE_CPU=ON -DCOMPILE_CUDA=OFF \
+        -DCOMPILE_LIBRARY_ONLY=ON \
+        "${engine_flags[@]}"
+    ninja -C "$build" cleona_translate
+    cp "$build/libcleona_translate.dylib" "$OUT_DIR/libcleona_translate.dylib"
+    rewrite_install_name "$OUT_DIR/libcleona_translate.dylib"
 }
 
 build_cleona_voice() {
@@ -339,6 +450,23 @@ build_cleona_video() {
     # in each case what is actually opened at runtime.
     cp "$build/apple/libcleona_video.dylib" "$OUT_DIR/libcleona_video.dylib"
     rewrite_install_name "$OUT_DIR/libcleona_video.dylib"
+}
+
+# libcleona_mactray — the daemon's menu bar icon (NSStatusBar, v4_2 §22.6,
+# §22.9; macos/cleona_mactray/). Opened by lib/core/tray/mac_status_bar.dart
+# as "libcleona_mactray.dylib" from Contents/Frameworks.
+build_cleona_mactray() {
+    echo "── libcleona_mactray (NSStatusBar menu bar icon) ────────────"
+    local src="$PROJECT_DIR/macos/cleona_mactray"
+    local build="$BUILD_DIR/cleona_mactray"
+    rm -rf "$build" && mkdir -p "$build"
+    cmake -GNinja -S "$src" -B "$build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES="$CMAKE_OSX_ARCHITECTURES" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET"
+    ninja -C "$build"
+    cp "$build/libcleona_mactray.dylib" "$OUT_DIR/libcleona_mactray.dylib"
+    rewrite_install_name "$OUT_DIR/libcleona_mactray.dylib"
 }
 
 # ── Homebrew shortcut ────────────────────────────────────────────────────────
@@ -398,7 +526,7 @@ verify() {
 # ── Dispatch ─────────────────────────────────────────────────────────────────
 run_builds() {
     local wanted=("${TARGETS[@]}")
-    local all_targets=(sodium oqs zstd erasurecode opus whisper cleona_pow cleona_link cleona_voice cleona_video)
+    local all_targets=(sodium oqs zstd erasurecode opus whisper cleona_link cleona_webrtc cleona_voice cleona_video cleona_mactray)
     if [ "${wanted[0]}" = "all" ]; then
         wanted=("${all_targets[@]}")
     fi
@@ -414,10 +542,12 @@ run_builds() {
             erasurecode) build_liberasurecode ;;
             opus) build_libopus ;;
             whisper) build_whisper ;;
-            cleona_pow) build_cleona_pow ;;
             cleona_link) build_cleona_link ;;
+            cleona_webrtc) build_cleona_webrtc ;;
             cleona_voice) build_cleona_voice ;;
             cleona_video) build_cleona_video ;;
+            cleona_translate) build_cleona_translate ;;
+            cleona_mactray) build_cleona_mactray ;;
             *) echo "Unknown target: $t"; exit 1 ;;
         esac
     done

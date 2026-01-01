@@ -54,7 +54,45 @@ const int kCapSignedKeyChanges = 64;
 /// every other own device has sent a Type 15 (§14.3 "Capability",
 /// [capsShownBy]). 4.2.8/4.2.9 pass the bit over and never send a Type 15.
 const int kCapPrekeys = 32;
-const int kCapsBuilt = kCapMemberList |
+/// §18.4.2 option B (S457 E-12, E-17): reads and fills the vote box of an
+/// anonymous group poll. A poll gets a box only when every member showed it;
+/// 4.2.8–4.2.10 pass the bit over.
+const int kCapVoteBox = 128;
+/// §11.6a (D-176 (1), S457 E-34): reads the door list of a private door
+/// (`MT_PRIVATE_DOOR`, `mycelium/lib/door_for_contacts.dart`) — a door whose user
+/// made it private sends its entries only to chosen contacts that showed
+/// it. Shown by every device, a phone included (a phone is never a door but
+/// knocks at one). 4.2.8–4.2.10 never show it (their `kCapsBuilt` ends at
+/// 64) and pass it over.
+const int kCapPrivateDoor = 256;
+/// §16.2.5 "Keepers" (S459 E-11, FS-1 a / E-21): "keeps now" — shown by a
+/// device while it keeps (a desktop: evidenced reachability, §11.8a; a phone:
+/// an address family found open, not in data-saving mode on a metered link),
+/// and only in a notice to an owner or admin of a group or channel it belongs
+/// to. The owner takes a phone only with it, and a desktop that shows
+/// [kCapPrivateDoor] (4.2.11 on) only with it; a desktop without
+/// [kCapPrivateDoor] (4.2.8–4.2.10) by its class. Not in [kCapsBuilt]: it
+/// follows the reachability, not the build. 4.2.8–4.2.10 pass it over.
+const int kCapKeeper = 512;
+/// §11.6a (D-176 (2), S461 E-20/E-24): reads the WebRTC door list of a
+/// private door (`MT_PRIVATE_WEBRTC_DOOR`, 219,
+/// `mycelium/lib/webrtc_door_for_contacts.dart`) — a type of its own beside 218,
+/// because a 4.2.11 reader of 218 drops a list with an entry it does not
+/// know. Shown by every device, a phone included (it knocks). 4.2.8–4.2.11
+/// never show it and pass it over.
+const int kCapPrivateWebrtcDoor = 1024;
+/// §9.2 "Within 4.2", §21.5.5 (D-224, D-225): reads the display mark on an
+/// acknowledgement. Only a peer that showed it gets the mark, and then no
+/// delivery receipt of the application. Shown by an identity with one device,
+/// and by one with more only while every other own device named the mark in
+/// its last Type 15 (§14.3 "Capability", [capsShownBy]). 4.2.8–4.2.10 pass
+/// the bit over and never show it.
+const int kCapAckDisplay = 2048;
+const int kCapsBuilt = kCapVoteBox |
+    kCapAckDisplay |
+    kCapPrivateDoor |
+    kCapPrivateWebrtcDoor |
+    kCapMemberList |
     kCapSharedKey |
     kCapGroupProfile |
     kCapCalendarCopy |
@@ -64,9 +102,16 @@ const int kCapsBuilt = kCapMemberList |
 
 /// The bits an identity with [devices] own devices shows (§4.6 "Within
 /// 4.2", §14.3 "Capability"): bit 32 with one device, or where
-/// [everyStockSent] — every other own device has sent a Type 15.
-int capsShownBy(int devices, {bool everyStockSent = false}) =>
-    devices > 1 && !everyStockSent ? kCapsBuilt & ~kCapPrekeys : kCapsBuilt;
+/// [everyStockSent] — every other own device has sent a Type 15; bit 2048 so
+/// where [everyDisplayMark] — every other own device named the display mark
+/// in its last one.
+int capsShownBy(int devices,
+        {bool everyStockSent = false, bool everyDisplayMark = false}) =>
+    devices <= 1
+        ? kCapsBuilt
+        : kCapsBuilt &
+            ~(everyStockSent ? 0 : kCapPrekeys) &
+            ~(everyDisplayMark ? 0 : kCapAckDisplay);
 
 /// Device class of the notice.
 const int kClassDesktop = 1;
@@ -274,8 +319,9 @@ class SharedKeyState {
   final Map<String, String> objects;
 
   /// A public channel (§16.4 "Reports", S446 K8c): message id of a post
-  /// taken → its evidence-post reference, the SHA-256 of the sealed entry
-  /// (hex, 32 B). Its first 16 bytes are the entry hash a keeper lists
+  /// taken, or of an own post placed at the keepers → its evidence-post
+  /// reference, the SHA-256 of the sealed entry (hex, 32 B). Its first
+  /// 16 bytes are the entry hash a keeper lists
   /// (`0x64`), so a juror fetches exactly the evidence and nothing else.
   /// Kept as long as the entry hash is in [held] — the 7 days a keeper
   /// holds the entry.

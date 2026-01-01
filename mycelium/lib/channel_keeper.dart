@@ -13,9 +13,11 @@
 /// on collection; an entry leaves when its 7 days have passed — checked at
 /// every packet, never on a clock (§1.2).
 ///
-/// Who keeps: an always-on desktop installation with evidenced reachability
-/// ([allowed], set by `host_channel.dart`); every other node answers a hold
-/// with [HeldVerdict.noKeeper] and a question with "nothing here".
+/// Who keeps: an always-on desktop installation with evidenced reachability,
+/// or (S459 E-11) a phone while a family is found open ([allowed], set by
+/// `host_channel.dart`); every other node answers a hold with
+/// [HeldVerdict.noKeeper] and a question with "nothing here" — a phone with
+/// silence ([silentWhenNot]).
 library;
 
 import 'dart:async';
@@ -30,6 +32,7 @@ import 'package:mycelium/channel_wire.dart' as w;
 import 'package:mycelium/device_records.dart';
 import 'package:mycelium/split.dart' show kMaxPayload;
 import 'package:mycelium/split_flow.dart' show SendEnd;
+import 'package:mycelium/trace.dart' show kTraceLinePrefix, traceOn;
 
 const int kPerAuthorAtMost = 100;
 const int kPerValueAtMost = 1000;
@@ -43,6 +46,12 @@ typedef ChannelSend = FutureOr<Object?> Function(Uint8List packet, CardAddress t
 class ChannelKeeper {
   final ChannelSend send;
   final bool Function() allowed;
+
+  /// S459 E-11 (§16.2.5 step 4): while not [allowed], answer a question or a
+  /// fetch with silence instead of "nothing here" — a phone that does not
+  /// keep now, so that the member goes on to the next keeper (as a phone
+  /// holder of lane 3 in data-saving mode, D-32).
+  final bool Function() silentWhenNot;
   final List<CardAddress> Function() ownAddresses;
   final DateTime Function() now;
   final void Function(String)? report;
@@ -66,10 +75,12 @@ class ChannelKeeper {
     required this.send,
     required this.allowed,
     required this.ownAddresses,
+    bool Function()? silentWhenNot,
     DeviceRecords? records,
     this.now = DateTime.now,
     this.report,
-  }) : _disk = KeeperDisk(records) {
+  })  : silentWhenNot = silentWhenNot ?? (() => false),
+        _disk = KeeperDisk(records) {
     for (final e in _disk.load()) {
       (_values[hexOf(e.value)] ??= []).add(e);
     }
@@ -83,6 +94,14 @@ class ChannelKeeper {
   /// Whether this keeper holds an entry with [hash] under [value].
   bool holds(Uint8List value, Uint8List hash) =>
       (_values[hexOf(value)] ?? const []).any((e) => _eq(e.hash, hash));
+
+  /// The entries held under [value], oldest first — for this node's own
+  /// collection (§16.2.5 step 4, `channel_collect_order.dart`): read here,
+  /// no packet, whether or not this node keeps now.
+  List<Uint8List> heldUnder(Uint8List value) {
+    _expire();
+    return [for (final e in _values[hexOf(value)] ?? const <KeptEntry>[]) e.entry];
+  }
 
   void _expire() {
     final limit = now().subtract(const Duration(days: kKeepDays));
@@ -146,7 +165,19 @@ class ChannelKeeper {
     final key = hexOf(h.value);
     final list = _values[key];
     final hash = entryHash(h.entry);
+    // S469 M-3 measurement (TRACE, beta only, no behaviour): whether this
+    // keeper took the entry of a hold or held it already — the evidence
+    // whether it held a post when a member asked it later.
+    void traced(String how) {
+      if (!traceOn) return;
+      report?.call('${kTraceLinePrefix}channel hold from $from under '
+          '${key.substring(0, 8)}: entry ${hexOf(hash).substring(0, 8)} '
+          '(kind 0x${h.entry[0].toRadixString(16)}, ${h.entry.length} B) $how '
+          '— ${_values[key]?.length ?? 0} entr(ies) under the value here');
+    }
+
     if (list != null && list.any((e) => _eq(e.hash, hash))) {
+      traced('known');
       return answer(w.HeldVerdict.held); // kept already (§8.2: acknowledged)
     }
     if (list == null) {
@@ -172,6 +203,7 @@ class ChannelKeeper {
     (_values[key] ??= []).add(KeptEntry(
         value: h.value, authorPk: h.authorPk, entry: h.entry, at: now()));
     _disk.save(_all());
+    traced('kept');
     answer(w.HeldVerdict.held);
   }
 
@@ -193,7 +225,23 @@ class ChannelKeeper {
     }
     final held = [for (final v in proven) ...?_values[v]];
     final hashes = [for (final e in held) e.hash];
-    if (!allowed() || proven.isEmpty || hashes.isEmpty) {
+    final keepsNow = allowed();
+    // S469 M-3 measurement (TRACE, beta only, no behaviour): the two roots
+    // this keeper compares — its own over what it holds under the proven
+    // values, and the asking member's — with the newest held hashes.
+    if (traceOn) {
+      final newest = [for (final x in hashes.reversed.take(8)) hexOf(x).substring(0, 8)];
+      report?.call('${kTraceLinePrefix}channel question '
+          '${hexOf(q.request).substring(0, 8)} from $from: ${proven.length} of '
+          '${q.items.length} value(s) proven '
+          '[${[for (final v in proven) v.substring(0, 8)].join(',')}], '
+          '${hashes.length} entr(ies) held here [${newest.join(',')}'
+          '${hashes.length > 8 ? ',...' : ''}] — root here '
+          '${hexOf(stateRoot(hashes)).substring(0, 8)}, asked '
+          '${hexOf(q.root).substring(0, 8)}${keepsNow ? '' : ' — keeps false'}');
+    }
+    if (!keepsNow && silentWhenNot()) return; // S459 E-11: the next keeper
+    if (!keepsNow || proven.isEmpty || hashes.isEmpty) {
       send(w.end(q.request, 0, nothingHere: true), from);
       return;
     }
@@ -229,7 +277,9 @@ class ChannelKeeper {
     if (f == null) return;
     final rk = hexOf(f.request);
     final values = _passes[rk];
-    if (values == null || !allowed()) {
+    final keepsNow = allowed();
+    if (!keepsNow && silentWhenNot()) return; // S459 E-11: the next keeper
+    if (values == null || !keepsNow) {
       send(w.end(f.request, 0, nothingHere: true), from);
       return;
     }

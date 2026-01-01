@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:mycelium/acknowledgement_mark.dart';
 import 'package:mycelium/outside_route.dart' as aw;
 import 'package:mycelium/readiness.dart';
 import 'package:mycelium/code_registration.dart' show newDevicesCode;
@@ -99,7 +100,8 @@ class Node {
   /// send callback synchronously within [send]; afterwards they are reset.
   Address? _targetNow;
   Uint8List? _identifierNow;
-  bool _signalNow = false, _inviteNow = false; // _inviteNow: a call invitation ([send] `callInvitation`)
+  bool _signalNow = false, _inviteNow = false, _ackNow = false; // [send]: `signal`, `callInvitation`, `acknowledges`
+  Shipment? _firstNow; // [send] `once` under the identifier of a running sending (§7.1)
 
   /// Remembered ones and what the call finds; cap and displacement: [Neighbourhood] (§11.8).
   final Neighbourhood neighbourhood = Neighbourhood();
@@ -131,6 +133,7 @@ class Node {
   WireCounters get wireCounters => _wire.counters; // §25.5, read on looking
   bool linkLive(Neighbour n) => n.addresses.any((a) => stands(a.address, a.port)); // OP-23
   bool stands(InternetAddress a, int port) => _shell.stands(a, port); // a link to this address stands
+  bool holdsFor(InternetAddress a, int port) => _shell.holds(a, port); // packets wait for a handshake — read only
 
   /// A socket for the address kind of [a]? Each kind while the wire has one (§11.1, V1; S427 both equal).
   bool speaks(InternetAddress a) =>
@@ -242,8 +245,8 @@ class Node {
         (p, target, targetPort) => _splitter.send(p, target, targetPort));
 
     _ladder = Ladder(
-      direct: (p, destination) =>
-          _splitter.send(p, InternetAddress.fromRawAddress(destination.address), destination.port),
+      direct: (p, destination, ended) => _splitter.send(p,
+          InternetAddress.fromRawAddress(destination.address), destination.port, ended: ended),
       // Under the code of the shipment, via the own fixed neighbour (§8.1).
       viaNeighbour: (p, destination, target) => codeRoute.stepThree(
           p, target.neighbours.isEmpty ? [destination] : target.neighbours, target.code,
@@ -259,6 +262,8 @@ class Node {
   }
 
   SplitFlow get flow => _splitter.flow; // D-41 flow per hop: counters for §25, read only
+  int get transmissionsSent => _splitter.transmissionsSent; // §25.5, read only
+  int get transmissionsReceived => _splitter.transmissionsReceived;
 
   /// Feed in a packet that did not come from the wire — from a probe or
   /// from a neighbour's post box. [from]/[fromPort] is WHERE it
@@ -311,13 +316,12 @@ class Node {
     // direction and day (§8.1); the fixed neighbours from the pair (§9.2)
     // are more current than the card's.
     final three = routesTo?.call(target, from);
-    final c = codeRoute.codeFor(target, from);
-    final s = _ladder.send(
-        packet,
-        receipt
-            ? receiptTarget(three, destination, c, target.identifier)
-            : sendingTarget(three, destination, c, target, from, identifier, signal: _signalNow, callInvitation: _inviteNow),
-        answered: identifier != null || waits, local: hostsOther(target, from)); // §11.3a; §4.5.1
+    final c = codeRoute.codeFor(target, from), local = hostsOther(target, from); // §4.5.1
+    // S468 ST-1: the way is read now, while the message is fed; the receipt leaves once the stores are on disk.
+    if (receipt) return afterStoresDurable(receiptWay(packet, three, destination, c, target, from, local), (t) => receiptLeaves(packet, from, _ladder.send(packet, t, answered: waits, local: local)), report);
+    final s = _ladder.send(_ackNow ? acknowledgementMark(packet) : packet, sendingTarget(three, destination, c, target, from, identifier, signal: _signalNow, callInvitation: _inviteNow),
+        answered: identifier != null || waits, local: local); // §11.3a
+    if (to == null && _firstNow != null) s.endsWith(_firstNow!);
     if (identifier != null) {
       _shipments[hexFrom(identifier)] = s;
       if (c != null) codeRoute.shipmentRemember(c.code, s, target, from);
@@ -332,9 +336,9 @@ class Node {
   /// A finished packet without a ladder — for layers that build their packets
   /// themselves and know their route (groups, media). [foreign]: others'
   /// transmission, bounded per target (§20.2) — the forwarder (§8.1).
-  Future<SendEnd> rawSend(Uint8List packet, CardAddress destination, {bool foreign = false}) =>
+  Future<SendEnd> rawSend(Uint8List packet, CardAddress destination, {bool foreign = false, bool Function()? ended}) =>
       _splitter.send(packet, InternetAddress.fromRawAddress(destination.address),
-          destination.port, foreign: foreign);
+          destination.port, foreign: foreign, ended: ended);
 
   /// Whether others' transmission of [bytes] to [a]:[port] is beyond the
   /// bound per target (§20.2) — then the forwarder answers `0x21` (§8.1).
@@ -343,12 +347,12 @@ class Node {
   /// Sends [content] to a contact — raw bytes (`message.dart`). [destination] may be `null`:
   /// §8.2 needs no address of the recipient. [under]: the identifier of a message sent again (§9.3).
   /// [signal]: a call signal — its [Target.signal] keeps it off step 4 (§17.2); [callInvitation]: step 3 repeats.
-  /// [once]: an ephemeral message (§9.3): steps 1 and 3, nothing waits, nothing stays.
+  /// [once]: an ephemeral message (§9.3): steps 1 and 3, nothing waits, nothing stays. [acknowledges]: §20.2, messages may go before it.
   Outbound send(Uint8List content, Address to, CardAddress? destination, {Identity? forField, int? kind,
-      Uint8List? under, bool signal = false, bool callInvitation = false, bool once = false}) {
+      Uint8List? under, bool signal = false, bool callInvitation = false, bool once = false, bool acknowledges = false}) {
     final asValue = forField ?? main;
     final identifier = under ?? roll(8);
-    _targetNow = to; _identifierNow = once ? null : identifier; _signalNow = signal || once; _inviteNow = callInvitation;
+    _targetNow = to; _identifierNow = once ? null : identifier; _signalNow = signal || once; _inviteNow = callInvitation; _ackNow = acknowledges; _firstNow = once && under != null ? _shipments[hexFrom(under)] : null;
     try {
       final out = asValue.messages.ship(content, to, destination, identifier: identifier, kind: kind, once: once);
       // Remember the own message (a pair notice, [kind], has no
@@ -356,7 +360,7 @@ class Node {
       if (kind == null && !once) asValue.author[hexFrom(identifier)] = (who: asValue.postBox.address, at: DateTime.now());
       return out;
     } finally {
-      _targetNow = null; _identifierNow = null; _signalNow = false; _inviteNow = false;
+      _targetNow = null; _identifierNow = null; _signalNow = false; _inviteNow = false; _ackNow = false; _firstNow = null;
     }
   }
 

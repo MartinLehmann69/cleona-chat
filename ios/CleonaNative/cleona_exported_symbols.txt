@@ -88,9 +88,6 @@ _whisper_params_set_n_threads
 _whisper_print_system_info
 _whisper_print_timings
 
-# libcleona_pow (native PoW)
-_cleona_pow_find_nonce
-
 # libcleona_link — Elligator2 link-handshake shim (V4, Migrationsplan §4d;
 # vendored Monocypher 4.0.3). Explicit entries, no wildcard, on purpose:
 # preflight Check 12 part B then enforces that scripts/build-ios-libs.sh
@@ -104,6 +101,21 @@ _cleona_link_elligator_key_pair
 _cleona_link_aes256gcm_encrypt
 _cleona_link_aes256gcm_decrypt
 
+# libcleona_webrtc — WebRTC door, caller side on iOS (D-176 (2); ABI:
+# native/cleona_webrtc/include/cleona_webrtc.h). Explicit entries like
+# cleona_link: scripts/build-ios-libs.sh builds native/cleona_webrtc into the
+# merge — on the device with libwebrtc m160 prelinked into one object in
+# which only these eight are global (S462 stage 3, cleona_webrtc_stack() = 1),
+# on the simulator the skeleton (no prebuilt slice, cleona_webrtc_stack() = 0).
+_cleona_webrtc_abi
+_cleona_webrtc_stack
+_cleona_webrtc_certificate_make
+_cleona_webrtc_session_open
+_cleona_webrtc_session_input
+_cleona_webrtc_session_send
+_cleona_webrtc_session_close
+_cleona_webrtc_free
+
 # libcleona_voice — native OS voice session (ABI: native/cleona_voice/cleona_voice.h, §10.4)
 # Wildcard on purpose: preflight Check 12 part B iterates only over explicit
 # entries and would then demand that build-ios-libs.sh compiles whatever
@@ -115,3 +127,11 @@ _cleona_voice_*
 # libcleona_video — native video stack (ABI: native/cleona_video/cleona_video.h, §10.6)
 # Wildcard for the same reason; the Apple backend is package V1.15.
 _cleona_video_*
+
+# libcleona_translate — Bergamot + CLD2 (ABI: native/cleona_translate/cleona_translate.h,
+# v4_2 §21.7a, D-64). Wildcard on purpose, and only as long as the library is
+# not merged into libcleona_all.a (scripts/build-ios-libs.sh, build_bergamot):
+# an explicit entry is a dead-strip root the Runner link must resolve, and
+# would break the release link before translate-probe.yml has proved the iOS
+# build. When the library joins the merge, these become explicit entries.
+_cleona_translate_*

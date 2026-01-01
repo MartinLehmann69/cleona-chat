@@ -600,9 +600,11 @@ minder leden, dan gaat ze terug naar het apart versturen aan elk lid.
 
 ### Afbeeldingen in groepen en kanalen
 
-In de instellingen van een groep of een kanaal leg je met "Afbeeldingen
-altijd laden" vast of afbeeldingen meteen worden geladen of pas wanneer je
-op een ervan tikt.
+In de instellingen van elke chat, groep en elk kanaal vind je onder
+"Auto-download limieten" dezelfde regels als in de "Downloadinstellingen".
+Elke regel volgt eerst het apparaat; wijzig je die, dan geldt je keuze alleen
+in deze chat. Zet je daar "Afbeeldingen" op "Uit", dan worden afbeeldingen pas
+geladen wanneer je op een ervan tikt.
 
 ### Leden uitnodigen
 
@@ -665,6 +667,15 @@ hebt bevestigd dat je boven 18 bent.
 
 Bij openbare kanalen kun je bepalen of de inhoud als "Niet
 jeugdvrij" wordt ingedeeld.
+
+**Wachttijd voor je eerste openbare kanaal:** Om een openbaar kanaal aan te
+maken, inhoud te melden of in een jury mee te beslissen, heeft Cleona een
+anonieme registratie nodig. Die ontstaat zodra je in de instellingen "Ik ben
+ouder dan 18" inschakelt, en wordt pas geldig als andere apparaten in het
+netwerk haar hebben bevestigd. Dat duurt meestal een paar minuten, soms tot een
+half uur. Schakel de instelling daarom het best vroeg in. Zolang de registratie
+nog niet geldig is, tonen de instellingen onder "Registratie voor melden en
+jury" de melding "Geregistreerd, de leeftijd is nog niet bevestigd".
 
 ### Inhoud melden
 
@@ -1132,9 +1143,13 @@ apparaat in; de taal (automatisch of vast) per identiteit.
 
 ### Automatisch downloaden
 
-Je kunt instellen vanaf welke grootte media automatisch moeten worden gedownload.
-Zo kun je bijvoorbeeld afbeeldingen automatisch laten laden, maar
-bij grote video's zelf beslissen.
+In de "Downloadinstellingen" stel je per soort -- afbeeldingen, video's,
+bestanden, spraakberichten -- in tot welke grootte Cleona vanzelf laadt.
+Grotere media worden pas geladen wanneer je erop tikt. "Afbeeldingen zonder
+groottelimiet" heft de grens alleen voor afbeeldingen op. Op het mobiele
+netwerk worden alleen kleine afbeeldingen onder 256 KB vanzelf geladen, tenzij
+je "Mobiele data" inschakelt. Staat "Afbeeldingen" op "Uit", dan wordt geen
+enkele afbeelding vanzelf geladen. In elke chat kun je hiervan afwijken.
 
 ### Apparaten
 

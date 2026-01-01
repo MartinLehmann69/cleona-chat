@@ -11,7 +11,9 @@
 /// holds — a late copy never displaces a newer batch (§4.6 "confirmed",
 /// F-3 a). A batch older than 7 days is not taken; a third pushes out the
 /// oldest. A batch of a higher round discards those of lower rounds; the
-/// caller seals again what is open (§9.3, P8).
+/// caller seals again what is open (§9.3, P8). Not taken either: one issued
+/// up to the day of `prekey_take_after.dart` (§14.3) — a higher round it
+/// names still discards the lower ones, whose keys the peer has deleted.
 ///
 /// ── SEALING ([PrekeyStock.sealKey]) — P-1 ──────────────────────────────
 /// Only while the batch is less than 7 days old. The capsule is formed once
@@ -71,6 +73,13 @@ enum PrekeyTakeIn {
   lowerRound,
   tooOld,
   future,
+  /// Issued before the set was settled or the own round raised (§4.6).
+  beforeChange,
+  /// The same, of a higher round: the held batches of lower rounds are gone.
+  beforeChangeNewRound;
+
+  /// What is open to the peer is sealed again (§9.3).
+  bool get roundChanged => this == newRound || this == beforeChangeNewRound;
 }
 
 /// What the stock shows of a held batch.
@@ -167,6 +176,9 @@ class PrekeyStock {
   /// The positions this device seals against (§14.3); P9b sets it.
   PrekeyShare Function() share = () => kPrekeyShareAlone;
 
+  /// A higher round of [pair] is about to be kept: called BEFORE the record (§9.3).
+  void Function(String pair)? roundGoes;
+
   PrekeyStock(this.pool);
 
   /// The held entries of [held] as they stand on [today], or `null` if
@@ -196,8 +208,8 @@ class PrekeyStock {
   }
 
   /// Takes [b], a batch of [pair], in — see the file head. [fromOwn]: passed
-  /// on by an own device (§14.3), not told back to the shared stock.
-  PrekeyTakeIn take(String pair, PrekeyBatch b, {DateTime? now, bool fromOwn = false}) {
+  /// on by an own device (§14.3), not told back; [roundOnly]: only its round counts.
+  PrekeyTakeIn take(String pair, PrekeyBatch b, {DateTime? now, bool fromOwn = false, bool roundOnly = false}) {
     now ??= DateTime.now();
     final today = prekeyDay(now);
     if (today - b.day >= kPrekeyUseDays) return PrekeyTakeIn.tooOld;
@@ -213,7 +225,8 @@ class PrekeyStock {
     final rounds = [...held.map((h) => h.batch.round), ...before.map((x) => x.id.round)];
     final top = rounds.isEmpty ? b.round : rounds.reduce((x, y) => x > y ? x : y);
     if (b.round < top) return _done(held, PrekeyTakeIn.lowerRound);
-    final newRound = b.round > top;
+    final newRound = b.round > top, refused = roundOnly || b.day <= pool.store.takeAfter();
+    if (refused && !newRound) return _done(held, PrekeyTakeIn.beforeChange);
     var keep = <Uint8List>[];
     if (newRound) {
       _done(held, null);
@@ -232,17 +245,19 @@ class PrekeyStock {
         ...keep
       ];
     }
-    final entries = [...keep, for (final h in held) h.toBytes(), _Held(b).toBytes()];
+    final entries = [
+      ...keep, for (final h in held) h.toBytes(), refused ? _beforeOf(b) : _Held(b).toBytes()]; // refused: the round stays known
     for (final h in held) {
       h.erase();
     }
-    pool.store.put(
-        pair,
-        PrekeyRecord(
-            own: r?.own ?? const [], held: entries, opened: r?.opened ?? const []));
+    // Before the record: after a crash in between, the copy that comes again
+    // still finds the lower round, or is taken anew — and is told then.
+    if (newRound) roundGoes?.call(pair);
+    if (!fromOwn) refused ? pool.events?.peerRefused(pair, b) : pool.events?.peerTaken(pair, b.id);
+    pool.store.put(pair, PrekeyRecord(own: r?.own ?? const [], held: entries, opened: r?.opened ?? const []));
+    if (refused) return PrekeyTakeIn.beforeChangeNewRound;
     pool.report?.call('prekeys: batch of ${_short(pair)}… taken '
         '(round ${b.round}, day ${b.day}${newRound ? ', new round' : ''})');
-    if (!fromOwn) pool.events?.peerTaken(pair, b.id);
     return newRound ? PrekeyTakeIn.newRound : PrekeyTakeIn.taken;
   }
 

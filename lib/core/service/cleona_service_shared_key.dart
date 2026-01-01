@@ -120,10 +120,13 @@ extension CleonaServiceSharedKey on CleonaService {
 
   /// §4.6 "Within 4.2", §14.3 "Capability": bit 32 while this identity has
   /// one device, or while every other own device has sent a Type 15
-  /// (`cleona_service_prekey_line.dart`).
+  /// (`cleona_service_prekey_line.dart`); bit 2048 so while every other own
+  /// device named the display mark in its last one.
   int get _skOwnCaps => sharedKeyOff
       ? kCapMemberList | kCapGroupProfile | kCapCalendarCopy
-      : capsShownBy(_devices.length, everyStockSent: _pairRenewalAllowed());
+      : capsShownBy(_devices.length,
+          everyStockSent: _pairRenewalAllowed(),
+          everyDisplayMark: _prekeyLineEveryReadsMark);
 
   /// Tells mycelium whether this identity shows bit 32 (U-0 P6) — before a
   /// notice goes, so that no batch is issued that the notice does not back.
@@ -141,6 +144,64 @@ extension CleonaServiceSharedKey on CleonaService {
     return (_capabilities[hex]?.$1 ?? 0) & kCapSharedKey != 0;
   }
 
+  /// S459 E-11, FS-1 a (E-21) (§16.2.5 "Keepers"): whether this device keeps
+  /// now (`HostChannel.keeps`: a desktop with evidenced reachability, §11.8a;
+  /// a phone with a family found open, not in data-saving mode on a metered
+  /// link) — what the bit [kCapKeeper] shows.
+  bool get _skKeepsNow {
+    final p = myceliumMailbox;
+    return !sharedKeyOff && p != null && HostChannel.of(p.host.node).keeps();
+  }
+
+  /// S459 E-11, FS-1 a: the bits of the notice to [hex] — [_skOwnCaps], and
+  /// [kCapKeeper] while this device (desktop or phone) keeps and [hex] is an
+  /// owner or admin of a group or channel this identity belongs to (they
+  /// draw the keeper lists). Any other recipient gets the same value as
+  /// before, so a change of keeping owes it no notice (§16.2.5 "Mixed
+  /// operation within 4.2").
+  int _skCapsTo(String hex) {
+    if (!_skKeepsNow) return _skOwnCaps;
+    bool lead(String gid) {
+      final r = _skRoles(gid)[hex];
+      return r == 'owner' || r == 'admin';
+    }
+
+    final leads = _groups.values.any((g) => g.joined && lead(g.groupIdHex)) ||
+        _channels.keys.any(lead);
+    return leads ? _skOwnCaps | kCapKeeper : _skOwnCaps;
+  }
+
+  /// S459 E-11, FS-1 a: this node keeps now, seen at an edge of the host — a
+  /// family found open or a router mapping granted
+  /// (`NodeOutside.ownKeeperEdge`, no clock). A desktop or phone tells each
+  /// owner and admin whose last notice lacks the bit [kCapKeeper]; where it
+  /// is sent already, nothing goes. That it no longer keeps reaches them
+  /// with the next notice owed ([_capabilityNoticeFirst], an acceptance, a
+  /// role change) — no notice of its own.
+  void ownKeeperShown() {
+    if (sharedKeyOff) return;
+    unawaited(_capabilityNoticesDue());
+  }
+
+  /// The bits the capability notice [frame] names; 0 if it is unreadable.
+  int _capabilityBitsOf(proto.ApplicationFrame frame) {
+    try {
+      return proto.CapabilityNotice.fromBuffer(frame.payload).capabilities;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// When [hex] sent the capability notice held here (ms, its own clock); 0
+  /// without one, or for one held since before the time was kept.
+  int _capabilityNoticeAt(String hex) {
+    try {
+      return store.loadArea(kCapabilityArea)[hex]?['at'] as int? ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   /// `MT_CAPABILITY_NOTICE`.
   void _capabilityNoticeReceived(HarvestEvent event) {
     if (sharedKeyOff) return; // a version without §16.2.5 does not read it
@@ -155,8 +216,12 @@ extension CleonaServiceSharedKey on CleonaService {
     _skLoadAll();
     _capabilities[from] = (n.capabilities, n.deviceClass);
     try {
-      store.putEntry(kCapabilityArea, from,
-          {'caps': n.capabilities, 'class': n.deviceClass});
+      // 'at' orders the copies of other own devices ([_capabilityNoticeAt]).
+      store.putEntry(kCapabilityArea, from, {
+        'caps': n.capabilities,
+        'class': n.deviceClass,
+        'at': event.claimedSentAt?.millisecondsSinceEpoch ?? 0,
+      });
     } catch (_) {}
     // Channel step 1 kept the bit per channel member; it goes up here.
     for (final c in _channels.values) {
@@ -170,16 +235,28 @@ extension CleonaServiceSharedKey on CleonaService {
         'bits ${n.capabilities}, class ${n.deviceClass}');
     // §4.6 "Within 4.2": bit 32 shown, or withdrawn — then its batches go.
     myceliumMailbox?.prekeysNoticed(from, n.capabilities & kCapPrekeys != 0);
+    // §14.7 Type 18: a copy records what the peer shows; what follows from
+    // it for the identity the collecting device has done.
+    if (identical(_roleOwnCopyEvent, event)) return;
     // §18.1.5: a contact that shows the calendar-copy bit can hold a copy.
     if (n.capabilities & kCapCalendarCopy != 0) {
       unawaited(_calendarCopy.reconcile());
+    }
+    // §11.6a, D-176 (1): a contact that reads private doors gets the door if
+    // it is chosen (`cleona_service_door_for_contacts.dart`).
+    if (n.capabilities & kCapPrivateDoor != 0) _privateDoorNoticed(from);
+    // S461: and its private WebRTC door, if it reads type 219.
+    if (n.capabilities & kCapPrivateWebrtcDoor != 0 &&
+        n.capabilities & kCapPrivateDoor == 0) {
+      _privateDoorNoticed(from);
     }
     // §16.2.2 (S407 group profile): a change of the profile made here that
     // did not reach it reaches it now.
     _profileOwedNotice(from);
     // A member that can now be served on the shared key gets its keys; the
-    // owner's keeper list takes a desktop it did not know of yet (the next
-    // post or key delivery carries the list).
+    // owner's keeper list takes a desktop it did not know of yet, or a phone
+    // that keeps now (S459 E-11) — the next post or key delivery carries the
+    // list.
     for (final s in _sharedKeys.values.toList()) {
       if (!s.on || !_skRoles(s.gid).containsKey(from)) continue;
       _skKeepersTopUp(s);
@@ -229,7 +306,9 @@ extension CleonaServiceSharedKey on CleonaService {
     _capabilities.forEach((hex, c) {
       if (c.$1 & kCapPrekeys != 0) p.prekeysNoticed(hex, true);
     });
-    final value = '$_skOwnCaps/$_skOwnClass';
+    // S459 E-11: the value per recipient — an owner or admin may get the bit
+    // "keeps now" of a phone ([_skCapsTo]).
+    String valueTo(String hex) => '${_skCapsTo(hex)}/$_skOwnClass';
     Map<String, Map<String, dynamic>> sent;
     try {
       sent = store.loadArea(kCapabilitySentArea);
@@ -241,7 +320,7 @@ extension CleonaServiceSharedKey on CleonaService {
       _skRoles(gid).forEach((hex, role) {
         if (hex != identity.userIdHex &&
             (role == 'owner' || role == 'admin') &&
-            sent[hex]?['v'] != value) {
+            sent[hex]?['v'] != valueTo(hex)) {
           due.putIfAbsent(hex, () => gid);
         }
       });
@@ -249,6 +328,17 @@ extension CleonaServiceSharedKey on CleonaService {
 
     for (final g in _groups.values) {
       if (g.joined) owe(g.groupIdHex);
+      // §18.4.2 option B (S457): any member may start an anonymous poll, and
+      // it gets a vote box only when every member showed bit 128 — so in a
+      // group on pairwise legs every co-member learns the bits, once per
+      // value (a one-time notice, nothing standing).
+      if (g.joined && anonymousPollPossible(g.groupIdHex)) {
+        for (final hex in g.members.keys) {
+          if (hex != identity.userIdHex && sent[hex]?['v'] != valueTo(hex)) {
+            due.putIfAbsent(hex, () => g.groupIdHex);
+          }
+        }
+      }
     }
     // Public channels too (S446 K8b): owner and admins post there on the
     // shared key and are served by [kCapPublicChannel]. A reader holds no
@@ -258,29 +348,36 @@ extension CleonaServiceSharedKey on CleonaService {
       owe(c.channelIdHex);
     }
     for (final hex in p.servedContacts()) {
-      if (sent[hex]?['v'] != value && _contacts[hex]?.status == 'accepted') {
+      if (sent[hex]?['v'] != valueTo(hex) &&
+          _contacts[hex]?.status == 'accepted') {
         due[hex] = null;
       }
     }
     if (due.isEmpty) return;
-    final payload = Uint8List.fromList((proto.CapabilityNotice()
-          ..capabilities = _skOwnCaps
-          ..deviceClass = _skOwnClass)
-        .writeToBuffer());
+    var keeper = 0;
     await Future.wait([
       for (final e in due.entries)
-        sendToUser(
-          recipientUserId: hexToBytes(e.key),
-          messageType: proto.MessageType.MT_CAPABILITY_NOTICE,
-          payload: payload,
-          groupId: e.value == null ? null : hexToBytes(e.value!),
-        ).then((ok) {
-          if (!ok) return;
-          _capabilitySent(e.key, value);
-        }),
+        () {
+          final caps = _skCapsTo(e.key);
+          if (caps & kCapKeeper != 0) keeper++;
+          final value = '$caps/$_skOwnClass';
+          return sendToUser(
+            recipientUserId: hexToBytes(e.key),
+            messageType: proto.MessageType.MT_CAPABILITY_NOTICE,
+            payload: Uint8List.fromList((proto.CapabilityNotice()
+                  ..capabilities = caps
+                  ..deviceClass = _skOwnClass)
+                .writeToBuffer()),
+            groupId: e.value == null ? null : hexToBytes(e.value!),
+          ).then((ok) {
+            if (!ok) return;
+            _capabilitySent(e.key, value);
+          });
+        }(),
     ]);
     _log.info('capability notice to ${due.length} owner(s), admin(s) or '
-        'served contact(s): bits $_skOwnCaps, class $_skOwnClass');
+        'served contact(s): bits $_skOwnCaps, class $_skOwnClass'
+        '${keeper > 0 ? ' — $keeper with "keeps now" (§16.2.5, S459 E-11)' : ''}');
   }
 
   /// [hex] got the notice with [value]: the store area [kCapabilitySentArea]
@@ -308,6 +405,12 @@ extension CleonaServiceSharedKey on CleonaService {
     return cache[hex];
   }
 
+  /// Whether the notice last sent to [hex] showed capability [bit].
+  bool _capabilitySentShows(String hex, int bit) =>
+      (int.tryParse(_capabilitySentValue(hex)?.split('/').first ?? '') ?? 0) &
+          bit !=
+      0;
+
   /// §16.2.5 "once to every contact and group pair before the first delivery
   /// to it after the notice's content changed" (G-B point 3; D-161: the bit
   /// for signed key changes must reach every pair, or the renewal of the pair
@@ -324,7 +427,8 @@ extension CleonaServiceSharedKey on CleonaService {
     final hex = bytesToHex(recipientUserId);
     if (hex == identity.userIdHex) return;
     _skPrekeysOwn(p); // a device added or gone changes bit 32 (§4.6)
-    final value = '$_skOwnCaps/$_skOwnClass';
+    final caps = _skCapsTo(hex); // S459 E-11: "keeps now" to owners/admins
+    final value = '$caps/$_skOwnClass';
     if (_capabilitySentValue(hex) == value) return;
     String? gid;
     if (_contacts[hex]?.status != 'accepted') {
@@ -341,14 +445,14 @@ extension CleonaServiceSharedKey on CleonaService {
         recipientUserId: recipientUserId,
         messageType: proto.MessageType.MT_CAPABILITY_NOTICE,
         payload: Uint8List.fromList((proto.CapabilityNotice()
-              ..capabilities = _skOwnCaps
+              ..capabilities = caps
               ..deviceClass = _skOwnClass)
             .writeToBuffer()),
         groupId: gid == null ? null : hexToBytes(gid),
       );
       if (ok) _capabilitySent(hex, value);
       _log.info('capability notice to ${_skShort(hex)} before its first '
-          'delivery: bits $_skOwnCaps${ok ? '' : ' — not handed over'}');
+          'delivery: bits $caps${ok ? '' : ' — not handed over'}');
     } finally {
       underway.remove(hex);
     }
@@ -391,9 +495,14 @@ extension CleonaServiceSharedKey on CleonaService {
   }
 
   /// The keeper list (§16.2.5 "Keepers"), drawn by the owner: desktops of the
-  /// owner and the admins, then desktops of the other members, then the
-  /// owner's fixed neighbours — each one that showed the capability, at an
-  /// address this device holds; up to five, without [without].
+  /// owner and the admins, then (S459 E-11, owner E-12) phones of the owner
+  /// and the admins that keep now, then desktops of the other members, then
+  /// phones of the other members that keep now, then the owner's fixed
+  /// neighbours — each one that showed the capability, at an address this
+  /// device holds; up to five, without [without]. The role first, the class
+  /// within it — "desktops before phones among equals" as lane 3 (D-30). A
+  /// desktop of 4.2.11 on counts only while it shows "keeps now" (S459 FS-1
+  /// a, E-21); one of 4.2.8–4.2.10 counts by its class.
   List<Uint8List> _skKeeperList(String gid, {Set<String> without = const {}}) {
     final p = myceliumMailbox;
     if (p == null) return const [];
@@ -405,24 +514,51 @@ extension CleonaServiceSharedKey on CleonaService {
       out.add(a);
     }
 
-    bool desktop(String hex) =>
-        _skCapable(hex) && (_capabilities[hex]?.$2 ?? 0) == kClassDesktop;
+    // S459 FS-1 a (E-21): a desktop of 4.2.11 on (it shows [kCapPrivateDoor])
+    // says whether it keeps now — taken only with [kCapKeeper]; one of
+    // 4.2.8–4.2.10 shows neither and is taken by its class, as before.
+    bool desktop(String hex) {
+      if (!_skCapable(hex) || (_capabilities[hex]?.$2 ?? 0) != kClassDesktop) {
+        return false;
+      }
+      final caps = _capabilities[hex]?.$1 ?? 0;
+      return caps & kCapPrivateDoor == 0 || caps & kCapKeeper != 0;
+    }
+    // S459 E-11: a phone that showed "keeps now" in its last notice.
+    bool phone(String hex) =>
+        _skCapable(hex) &&
+        (_capabilities[hex]?.$2 ?? 0) == kClassPhone &&
+        (_capabilities[hex]?.$1 ?? 0) & kCapKeeper != 0;
     final roles = _skRoles(gid);
     final node = p.host.node;
-    // The own desktop first, when it keeps (evidenced reachability).
-    if (_skOwnClass == kClassDesktop && HostChannel.of(node).keeps()) {
-      add(node.publicAddress);
-    }
-    for (final pass in [true, false]) {
+    final channel = HostChannel.of(node);
+    // [leads]: the owner and the admins, else the other members.
+    void members(bool Function(String hex) ofClass, {required bool leads}) {
       roles.forEach((hex, role) {
         final lead = role == 'owner' || role == 'admin';
-        if (hex == identity.userIdHex || lead != pass || !desktop(hex)) return;
+        if (hex == identity.userIdHex || lead != leads || !ofClass(hex)) return;
         add(p.contactOrNull(hex)?.lastSeen);
       });
     }
+
+    // The own desktop first, when it keeps (evidenced reachability).
+    if (_skOwnClass == kClassDesktop && channel.keeps()) {
+      add(node.publicAddress);
+    }
+    members(desktop, leads: true);
+    // S459 E-11, owner E-12 (stages b and c swapped): the phones of owner and admins
+    // come before the desktops of the other members — the own phone when it
+    // keeps (at an address of an open family), then those that keep now.
+    if (_skOwnClass == kClassPhone && channel.keeps()) {
+      add(channel.ownKeeperAddress());
+    }
+    members(phone, leads: true);
+    members(desktop, leads: false);
+    members(phone, leads: false);
     for (final n in node.neighbourhood.fixedNeighbours) {
       // R-1 a (S447 E-10): a fixed neighbour whose own `0x25` showed the
-      // keeper capability (desktop, evidenced reachability) — contact or not.
+      // keeper capability (desktop with evidenced reachability, or — S459
+      // E-11 — a phone with a family found open) — contact or not.
       // One of 4.2.8/4.2.9 shows nothing and qualifies only as a contact's
       // desktop below.
       if (node.keeperShown(n.id)) {
@@ -499,8 +635,8 @@ extension CleonaServiceSharedKey on CleonaService {
 
   /// Takes the key state of another own device: generations this device
   /// does not hold, the keys of days it lacks, the construction, the newest
-  /// keeper list.
-  void _skTwinTake(String gid, Object? json) {
+  /// keeper list. [epoch]: the membership epoch of the state it came with.
+  void _skTwinTake(String gid, Object? json, int epoch) {
     if (json is! Map || sharedKeyOff) return;
     final SharedKeyState other;
     try {
@@ -532,8 +668,23 @@ extension CleonaServiceSharedKey on CleonaService {
         ..keepers = other.keepers
         ..keepersVersion = other.keepersVersion;
     }
+    // §16.2.5 "Size changes": a return to pairwise legs is named by its
+    // epoch, and own-line deliveries keep no order. "On" never switches off,
+    // and it switches on where the sender knows every return this device
+    // knows (it grew again after it) or names a later epoch — a subscriber's
+    // epoch can lag behind. "Off" is news only when it names a return this
+    // device has not followed yet, or when neither side names one
+    // (4.2.8–4.2.10).
+    final known = s.pairwiseEpoch;
+    if (other.pairwiseEpoch > known) s.pairwiseEpoch = other.pairwiseEpoch;
+    final on = other.on
+        ? s.on ||
+            s.pairwiseEpoch == 0 ||
+            epoch > s.pairwiseEpoch ||
+            other.pairwiseEpoch >= known
+        : s.on && known != 0 && other.pairwiseEpoch <= known;
     s
-      ..on = other.on
+      ..on = on
       ..served = {...s.served, ...other.served}
       ..authorKeys.addAll(other.authorKeys);
     // A reader's other device reads from the same directory entry.
@@ -542,8 +693,53 @@ extension CleonaServiceSharedKey on CleonaService {
     _skSave(s);
   }
 
-  /// "Always load images" (§9.4) of a group or channel — on by default; the
-  /// setting lives with the group or channel (`setAlwaysLoadImages`).
-  bool _skLoadImages(String gid) =>
-      _groups[gid]?.alwaysLoadImages ?? _channels[gid]?.alwaysLoadImages ?? true;
+  /// Whether an inline image of a group or channel is collected as it
+  /// arrives (§9.4): it is below 256 KB, so only the limit 0 stops it.
+  bool _skLoadImages(String gid) => _autoLoadOf(gid)
+      .shouldAutoDownload('image/', 0, metered: _meteredNow);
+
+  /// Runs [change] on the settings for automatic loading and then collects
+  /// the inline images of every group and channel that did not load them
+  /// before and does now.
+  void _skAutoLoadChange(void Function() change) {
+    _skLoadAll();
+    final off = [
+      for (final gid in _sharedKeys.keys)
+        if (_skOn(gid) && !_skLoadImages(gid)) gid,
+    ];
+    change();
+    for (final gid in off.where(_skLoadImages)) {
+      unawaited(_skCollect(gid, reason: 'automatic loading'));
+    }
+  }
+
+  /// A profile of 4.2.10 or older: a group or channel whose switch for
+  /// loading images was off keeps that as the image limit 0 of its chat
+  /// (D-227). Without a conversation yet the note waits for a later start.
+  void _autoLoadTakeFormer() {
+    var groups = false, channels = false, moved = false;
+    bool take(String id) {
+      final conv = conversations[id];
+      if (conv == null) return false;
+      (conv.autoLoad ??= ChatAutoLoad()).maxImage ??= 0;
+      return moved = true;
+    }
+
+    for (final g in _groups.values.where((g) => g.formerImagesOff)) {
+      if (take(g.groupIdHex)) {
+        g.formerImagesOff = false;
+        groups = true;
+      }
+    }
+    for (final c in _channels.values.where((c) => c.formerImagesOff)) {
+      if (take(c.channelIdHex)) {
+        c.formerImagesOff = false;
+        channels = true;
+      }
+    }
+    // The conversation first: a stop in between repeats the step.
+    if (moved) _saveConversationsNow();
+    if (groups) _saveGroups();
+    if (channels) _saveChannels();
+  }
 }

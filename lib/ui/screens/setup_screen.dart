@@ -19,6 +19,7 @@ import 'package:cleona/ui/components/reconcile_widgets.dart';
 import 'package:cleona/ui/components/app_screenshot_button.dart';
 import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 import 'package:cleona/ui/focus_trace.dart';
 
 class SetupScreen extends StatefulWidget {
@@ -143,7 +144,7 @@ class _SetupScreenState extends State<SetupScreen> {
                           child: Text(
                             locale.tr('identity_retired', {
                               'name': _retired[i].name,
-                              'date': material.formatMediumDate(_retired[i].at),
+                              'date': df.formatDateNumeric(_retired[i].at, locale),
                             }),
                             key: Key('setup_identity_retired_$i'),
                           ),

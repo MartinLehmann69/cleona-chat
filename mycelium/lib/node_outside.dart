@@ -90,13 +90,27 @@ extension NodeOutside on Node {
       _evidence[this] = source;
 
   /// Whether this node is a keeper (§16.2.5 "Keepers": an always-on desktop
-  /// with evidenced reachability) — shown in the evidence byte of its `0x25`
+  /// with evidenced reachability, or — S459 E-11 — a phone while a family is
+  /// found open) — shown in the evidence byte of its `0x25`
   /// to a device that reads it (R-1 a, `code_registration.dart`). The host
   /// answers it ([keeperCapableFrom], `HostChannel.keeps`); without one, no.
   bool get keeperCapable => _keeper[this]?.call() ?? false;
 
   /// Wired by the host's channel wiring (`host_channel.dart`).
   void keeperCapableFrom(bool Function() source) => _keeper[this] = source;
+
+  /// S459 E-11 (§16.2.5 "Keepers", "Mixed operation within 4.2"): called by
+  /// the host network where this node's reachability may have become
+  /// evidenced — a family found open (§8.1) or a router mapping granted
+  /// (§7.3), an edge, never a clock. When this node keeps now, the
+  /// application ([onOwnKeeperShown]) tells the owners and admins of its
+  /// groups and channels with the bit "keeps now" (phone or desktop, FS-1 a).
+  void ownKeeperEdge() {
+    if (keeperCapable) _ownKeeperShown[this]?.call();
+  }
+
+  /// Set by the app seam (`mycelium_seam.dart`); `null` removes it.
+  set onOwnKeeperShown(void Function()? f) => _ownKeeperShown[this] = f;
 
   /// The outer IPv4 endpoint of a granted, unexpired router mapping (§7.3),
   /// or `null`. The host network answers it ([mappedAddressFrom]).
@@ -105,6 +119,17 @@ extension NodeOutside on Node {
   /// Wired by the host network (`host_network.dart`) at its construction.
   void mappedAddressFrom(CardAddress? Function() source) =>
       _mapped[this] = source;
+
+  /// The part of the current outside pass (`OutsideSource.afterSources`) up
+  /// to the own public address (§7.3) — asked of answering neighbours, or of
+  /// the addresses read from the relays. Whoever seals [publicAddress] into
+  /// something it sends waits for it (§14.6.1 step 3 enrolment request,
+  /// S459 L3-ENR-1). It ends with or without an address and never throws;
+  /// without a pass it has ended. No clock: the pass of an edge ends.
+  Future<void> get publicAddressPass => _addressPass[this] ?? Future.value();
+
+  /// Set by the outside source at the start of every pass.
+  set publicAddressPass(Future<void> pass) => _addressPass[this] = pass;
 }
 
 bool _sameIp(CardAddress a, CardAddress b) =>
@@ -114,3 +139,6 @@ final Expando<Uint8List? Function()> _publisher = Expando('publisher key');
 final Expando<bool Function()> _evidence = Expando('own reachability evidence');
 final Expando<CardAddress? Function()> _mapped = Expando('granted mapping');
 final Expando<bool Function()> _keeper = Expando('own keeper capability');
+final Expando<Future<void>> _addressPass = Expando('public address pass');
+final Expando<void Function()> _ownKeeperShown =
+    Expando('own keeper capability shown at an edge');

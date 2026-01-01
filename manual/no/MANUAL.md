@@ -580,9 +580,11 @@ til hvert medlem, men at meldingen er lagt i nettverket. Synker gruppen til
 
 ### Bilder i grupper og kanaler
 
-I innstillingene til en gruppe eller en kanal bestemmer du med «Last alltid
-inn bilder» om bilder lastes inn umiddelbart eller først når du trykker på
-et av dem.
+I innstillingene for hver chat, gruppe og kanal finner du under
+«Auto-nedlastingsgrenser» de samme radene som i «Nedlastingsinnstillinger».
+Hver rad følger først enheten; endrer du den, gjelder valget ditt bare i denne
+chatten. Setter du «Bilder» til «Av» der, lastes bilder først inn når du
+trykker på et av dem.
 
 ### Invitere medlemmer
 
@@ -644,6 +646,15 @@ du er over 18.
 
 For offentlige kanaler kan du angi om innholdet klassifiseres som «Ikke
 mindreårige».
+
+**Ventetid før den første offentlige kanalen:** For å opprette en offentlig
+kanal, melde innhold eller være med på å avgjøre saker i en jury trenger
+Cleona en anonym registrering. Den opprettes så snart du slår på «Jeg er over
+18» i innstillingene, og trer først i kraft når andre enheter i nettverket har
+bekreftet den. Det tar vanligvis noen minutter, noen ganger opptil en halvtime.
+Slå derfor helst på innstillingen tidlig. Så lenge registreringen ennå ikke har
+trådt i kraft, viser innstillingene under «Registrering for anmeldelse og jury»
+merknaden «Registrert, alderen er ennå ikke bekreftet».
 
 ### Melde innhold
 
@@ -1081,9 +1092,13 @@ for enheten; språket (automatisk eller fast) per identitet.
 
 ### Automatisk nedlasting
 
-Du kan angi fra hvilken størrelse medier skal lastes ned automatisk. Slik kan
-du for eksempel la bilder laste automatisk, men ta stilling manuelt til store
-videoer.
+I «Nedlastingsinnstillinger» bestemmer du for hver type -- bilder, videoer,
+filer, talemeldinger -- opp til hvilken størrelse Cleona laster inn av seg
+selv. Større medier lastes først inn når du trykker på dem. «Bilder uten
+størrelsesgrense» opphever grensen bare for bilder. På mobilnettet lastes bare
+små bilder under 256 KB inn av seg selv, med mindre du slår på «Mobildata».
+Står «Bilder» på «Av», lastes ingen bilder inn av seg selv. I hver chat kan du
+velge noe annet.
 
 ### Enheter
 

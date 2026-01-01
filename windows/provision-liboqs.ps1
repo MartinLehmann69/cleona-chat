@@ -167,7 +167,7 @@ function Invoke-Native([string]$exe, [string[]]$argv, [string]$what) {
 # CMake wants forward slashes even on Windows. A backslash path reaches the CMake
 # language as an escape sequence -- "...\AppData\Local\..." carries \A and \L --
 # which is why every CMake path variable is normalised this way (see
-# file(TO_CMAKE_PATH ...) in native/cleona_pow/CMakeLists.txt). The PowerShell
+# file(TO_CMAKE_PATH ...) in windows/runner/CMakeLists.txt). The PowerShell
 # cmdlets accept both, so only the cmake arguments are converted.
 function ToCMakePath([string]$p) { return $p.Replace('\', '/') }
 

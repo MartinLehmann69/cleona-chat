@@ -377,17 +377,21 @@ class SmbTransport extends ArchiveTransport {
     }
   }
 
+  /// A share password is set. `-N` means "no password" to smbclient and
+  /// overrides PASSWD, so the two never go together.
+  bool get _hasPassword => (_password ?? '').isNotEmpty;
+
   List<String> _smbArgs(SmbTarget t, String commands) => [
         '//${t.host}/${t.share}',
         if (t.port != null) ...['-p', '${t.port}'],
         if (_username != null) ...['-U', _username!],
-        '-N',
+        if (!_hasPassword) '-N',
         '-c',
         commands,
       ];
 
   Map<String, String>? get _smbEnv =>
-      _password != null ? {'PASSWD': _password!} : null;
+      _hasPassword ? {'PASSWD': _password!} : null;
 
   File _tmp(String tag) => _transientFile(tempDir,
       'cleona_smb_${tag}_${DateTime.now().microsecondsSinceEpoch}');
@@ -774,7 +778,7 @@ class SftpTransport extends ArchiveTransport {
       return const ShareIdentityProbe.unavailable(
           'host key not found in the archive known_hosts');
     }
-    return ShareIdentityProbe.presented(fp);
+    return sshPresentedProbe(fp, pinned);
   }
 
   @override

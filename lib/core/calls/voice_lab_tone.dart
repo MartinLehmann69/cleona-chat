@@ -27,7 +27,7 @@
 //
 // The mock lies there only in a lab: `scripts/build-daemon.sh
 // --with-voice-mock` (workstation daemons, `build/daemon/lib/`) and
-// `scripts/e2e-ensure.sh` (Node1/Node2, `~/cleona-app/lib/`). No shipping
+// `scripts/e2e-ensure.sh` (a test node/a test node, `~/cleona-app/lib/`). No shipping
 // path puts it there (`scripts/preflight.sh` Check 15; build-daemon removes
 // it without the switch; `vm-deploy.sh` skips it).
 //

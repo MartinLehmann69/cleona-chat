@@ -3,24 +3,20 @@
 /// Here is wired what is built individually:
 ///
 /// * the **forwarder** (`forward.dart`) — with the own codes, the code table and the neighbours of this node;
-/// * the **code table** (`code_table.dart`) — filled from the
-///   registrations that arrive as `0x24`, each answered with `0x25`;
-/// * the **registration** (`code_registration.dart`, `code_registrants.dart`,
-///   `code_registration_send.dart`) — `0x24` packets of its own to EACH
-///   fixed neighbour, at the edges of §8.1 only, never inside cover (§5.5);
-/// * the **sender** — compute the code, ONE `0x20` for the fixed neighbours
-///   of the recipient, inside ONE `0x22` to the own fixed neighbour
-///   (`code_send.dart`: no node is both hops);
-/// * the **route loss** — remember `0x21`, and if no receipt came from step 4 either
-///   within [kRouteLossWindow], ONE `0x23` (at most one per contact per [kSuchInterval]).
+/// * the **code table** (`code_table.dart`) — filled from the registrations that arrive as `0x24`, each answered with `0x25`;
+/// * the **registration** (`code_registration.dart`, `code_registrants.dart`, `code_registration_send.dart`) — `0x24`
+///   packets of its own to EACH fixed neighbour, at the edges of §8.1 only, never inside cover (§5.5);
+/// * the **sender** — compute the code, ONE `0x20` for the fixed neighbours of the recipient, inside ONE `0x22` to the own
+///   fixed neighbour (`code_send.dart`: no node is both hops);
+/// * the **route loss** — remember `0x21`, and if no receipt came from step 4 either within [kRouteLossWindow], ONE `0x23`
+///   (at most one per contact per [kSuchInterval]); a signed bundle request without its bundle too (D-203,
+///   `mailbox_recovery_plea_search.dart`).
 ///
-/// The mailboxes deliver via four callbacks what only they know
-/// ([CodeRoute.inboundCodes], [CodeRoute.pairFrom], [CodeRoute.whereAreYouContent],
-/// [CodeRoute.whereAreYouAccept]). As long as nobody sets them, this node has
-/// no codes, and step 3 is dropped for every sending. Since S392 they are set
-/// in `host_codes.dart` — there and only there, because only the host holds
-/// the node AND all mailboxes. Two of them take the sending identity along;
-/// the reasoning is at the fields.
+/// The mailboxes deliver via four callbacks what only they know ([CodeRoute.inboundCodes], [CodeRoute.pairFrom],
+/// [CodeRoute.whereAreYouContent], [CodeRoute.whereAreYouAccept]). As long as nobody sets them, this node has no codes,
+/// and step 3 is dropped for every sending. Since S392 they are set in `host_codes.dart` — there and only there, because
+/// only the host holds the node AND all mailboxes. Two of them take the sending identity along; the reasoning is at the
+/// fields.
 library;
 
 import 'dart:async';
@@ -37,13 +33,15 @@ import 'package:mycelium/code_table.dart';
 import 'package:mycelium/code_move.dart';
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/code_send.dart';
+import 'package:mycelium/code_send_held_now.dart';
+import 'package:mycelium/code_send_not_held.dart';
 import 'package:mycelium/code_send_retry.dart';
 import 'package:mycelium/node.dart';
 import 'package:mycelium/neighbour_keys.dart';
 import 'package:mycelium/node_outside.dart' show NodeOutside;
 import 'package:mycelium/node_silence.dart';
 import 'package:mycelium/node_helpers.dart' show hexFrom, shortFrom, ownTarget;
-import 'package:mycelium/ladder.dart' show Shipment;
+import 'package:mycelium/ladder.dart' show Shipment, endedOf;
 import 'package:mycelium/pair.dart';
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/split.dart' show kMaxPayload, SendEnd;
@@ -70,28 +68,22 @@ class CodeRoute {
   List<Uint8List> Function(int day) inboundCodes = (_) => const [];
   Iterable<Uint8List> Function() replyCodes = () => const []; // one-time reply codes of own requests (§15.1, node_bundle_plea_signed.dart)
 
-  /// Pair secret and current fixed neighbours of a contact, asked for the
-  /// SENDING identity [from]. Both arguments are required: `K_AB` depends on
-  /// BOTH founding keys (§4.3); with only the contact the setter would guess
-  /// the sending identity and, with more than one, deliver a silently WRONG
-  /// code. The same rule as `Node.routesTo` (`host.dart`).
+  /// Pair secret and current fixed neighbours of a contact, asked for the SENDING identity [from]. Both are
+  /// required: `K_AB` depends on BOTH founding keys (§4.3); with only the contact the setter would guess the
+  /// sending identity and deliver a silently WRONG code. The same rule as `Node.routesTo` (`host.dart`).
   PairAnswer? Function(Address contact, Address from) pairFrom = (_, __) => null;
 
-  /// A `0x23` content that arrived under an own code: opened under `K_AB`,
-  /// the sender's fixed neighbours remembered; `true` if it opened. Only the
-  /// mailboxes know which contact sends under the code (`mailbox_pair.dart`).
+  /// A `0x23` content that arrived under an own code: opened under `K_AB`, the sender's fixed neighbours remembered;
+  /// `true` if it opened. Only the mailboxes know which contact sends under the code (`mailbox_pair.dart`).
   bool Function(Uint8List code, Uint8List content) whereAreYouAccept = (_, __) => false;
 
-  /// The sealed content "my fixed neighbours" for a `0x23`, sealed BY the
-  /// identity [from] to [contact] — [from] as with [pairFrom], and more
-  /// compelling: the seal depends on `K_AB`; a guessed mailbox would seal
-  /// under another identity's `K_AB`, the seal would not open, and two
-  /// identities would be linked towards the contact.
-  Uint8List? Function(Address contact, Address from) whereAreYouContent =
-      (_, __) => null;
+  /// The sealed content "my fixed neighbours" for a `0x23`, sealed BY the identity [from] to [contact] — [from] as with
+  /// [pairFrom], and more compelling: the seal depends on `K_AB`; a guessed mailbox would seal under another identity's
+  /// `K_AB`, the seal would not open, and two identities would be linked towards the contact.
+  Uint8List? Function(Address contact, Address from) whereAreYouContent = (_, __) => null;
+  void Function(OpenSending o) sendAgainSealed = (_) {}; // S462 GJC-1: its mailbox sends it again (host_codes.dart)
 
-  /// Every packet of step 3 and every registration piece that arrives here
-  /// ([out] `false`) or goes out — for probes and the statistics.
+  /// Every packet of step 3 and every registration piece that arrives here ([out] `false`) or goes out — for probes.
   void Function(Uint8List packet, bool out)? recording;
 
   DateTime Function() now = DateTime.now; // this and the next: changeable ONLY for tests
@@ -133,13 +125,13 @@ class CodeRoute {
     registration = RegistrationSend(_out,
         neighbour: (id) =>
             _k.neighbourhood.fixedNeighbours.where((n) => n.id == id).firstOrNull,
-        speaks: _k.speaks,
+        speaks: _k.speaks, stands: (id) => isFormerId(id) || _k.neighbourhood.all.any((n) => n.id == id),
         silence: _k.silence, // §11.3a: repeats and failure in the transport
         confirm: (a, port) => _k.neighbourhood.confirm(a, port, DateTime.now()),
         report: _k.report)
-      ..onRecordKey = _k.recordKeyLearn;
-    // A new fixed neighbour is an edge (§8.1): registration anew.
-    _k.neighbourhood.observe(removed: (_) => edge(), onConfirmed: (_) => edge());
+      ..onRecordKey = _k.recordKeyLearn ..onUnanswered = registrants.unheard;
+    // Edges (§8.1): a new fixed neighbour, and the answer of one that left a list without 0x25 (D-198).
+    _k.neighbourhood.observe(removed: (_) => edge(), onConfirmed: (n) { registrants.heard(n.id); edge(); });
     _day.arm();
   }
 
@@ -159,9 +151,9 @@ class CodeRoute {
   }
 
   Future<SendEnd> _out(Uint8List packet, CardAddress destination,
-      {bool foreign = false}) {
+      {bool foreign = false, bool Function()? ended}) {
     recording?.call(packet, true);
-    return _k.rawSend(packet, destination, foreign: foreign);
+    return _k.rawSend(packet, destination, foreign: foreign, ended: ended);
   }
 
   // ── Own codes ───────────────────────────────────────────────────────
@@ -211,6 +203,7 @@ class CodeRoute {
         '$taken/${a.codes.length} accepted, first ${a.codes.isEmpty ? "-" : shortFrom(hexFrom(a.codes.first))}, table '
         '${table.countCodes} code(s) / ${table.countDevices} device(s) — 0x25 back'
         '${e == null ? "" : ", evidence ${e ? (kp ? 3 : 1) : 0}"}');
+    heldNowDue(a.codes, _open, self: (t) => ownTarget(_k, t), report: _k.report).forEach(sendAgainSealed); // §8.1, S462 GJC-1
     return true;
   }
 
@@ -240,24 +233,26 @@ class CodeRoute {
   ({Uint8List code, List<CardAddress> neighbours})? codeFor(Address to, Address from) {
     final p = pairFrom(to, from);
     if (p == null) return null;
-    return (
-      code: pairCode(p.kAB, fromPk: foundingPk(from), toPk: p.foundingPk, day: _today),
-      neighbours: p.neighbours,
-    );
+    return (code: pairCode(p.kAB, fromPk: foundingPk(from), toPk: p.foundingPk, day: _today), neighbours: p.neighbours);
   }
 
-  /// [underCodeSendTo] with the one neighbour a card names — first contact (M1, §15.2) and its way back.
-  void underCodeSend(Uint8List code, CardAddress neighbour, Uint8List packet) =>
-      underCodeSendTo(code, [neighbour], packet);
+  /// [underCodeSendTo] with the one neighbour a card names — first contact (M1, §15.2) and its way back. [firstContact]:
+  /// the `0x20` also goes to [neighbour] at once, in parallel to the first hop (§8.1; S457 K10-2 a, E-21/E-22).
+  void underCodeSend(Uint8List code, CardAddress neighbour, Uint8List packet, {bool firstContact = false}) {
+    underCodeSendTo(code, [neighbour], packet);
+    if (!firstContact || ownTarget(_k, neighbour)) return;
+    _out(Forwarder.build(code: code, content: packet), neighbour, ended: endedOf(packet));
+    _k.report('Step 3: first contact also to the card neighbour $neighbour at once (§8.1)');
+  }
 
   /// Sends [packet] under [code] to the recipient's fixed neighbours [next] — named itself and holding
   /// the code, first to its device (D-110), then ONE `0x22` via the own fixed neighbour, without one directly (§8.1,
-  /// the choice of the first hop: `code_send.dart`; never [recipientAt], S408). [resortToo]: also to the last resort at once (§8.1, signed bundle request).
-  void underCodeSendTo(Uint8List code, List<CardAddress> next, Uint8List packet, {List<CardAddress> recipientAt = const [], bool urgent = false, bool resortToo = false}) {
-    final inside = Forwarder.build(code: code, content: packet);
+  /// the choice of the first hop: `code_send.dart`; never [recipientAt], S408). [resortToo]: also to the last resort at once (§8.1, signed bundle request). Returns whether a packet left (S459 L2-15b, §9.1).
+  bool underCodeSendTo(Uint8List code, List<CardAddress> next, Uint8List packet, {List<CardAddress> recipientAt = const [], bool urgent = false, bool resortToo = false}) {
+    final inside = Forwarder.build(code: code, content: packet), over = endedOf(packet); var held = false; // S459 L2-15b: the direct 0x20 left
     next = heldHereFirst(table.who(code), next, code: shortFrom(hexFrom(code)), report: _k.report,
-        direct: (a) => _out(inside, a), self: (a) => ownTarget(_k, a)); // §7.3 public address too
-    if (next.isEmpty) return;
+        direct: (a) { held = true; _out(inside, a, ended: over); }, self: (a) => ownTarget(_k, a)); // §7.3 public address too
+    if (next.isEmpty) return held;
     final n = _k.neighbourhood;
     final plan = stepThreePlan(
         fixed: n.fixedNeighbours,
@@ -267,46 +262,49 @@ class CodeRoute {
         contact: n.isContactDevice, sameNode: sameNodeBy(_k.readiness.nodeOf), // C17 U-2
         speaks: (c) => _k.speaks(InternetAddress.fromRawAddress(c.address)));
     if (plan == null) {
-      _k.report('Step 3: no next address this node can reach '
-          '(${next.join(", ")}) — not sent (§11.1)');
-      return;
+      _k.report('Step 3: no next address this node can reach (${next.join(", ")}) — not sent (§11.1)');
+      return held;
     }
     final hop = plan.hop;
     stepThreeSent++;
     if (hop == null) {
       for (final a in plan.next) {
-        _out(inside, a);
+        _out(inside, a, ended: over);
       }
     } else {
-      retry.sent(hop, inside, plan.next, plan.later, plan.resort, shortFrom(hexFrom(code)), open: plan.open);
-      retry.watch(_out(Forwarder.buildDetour(plan.next, inside), hop), hop); // §11.3, fix B
+      final w = retry.sent(hop, inside, plan.next, plan.later, plan.resort, shortFrom(hexFrom(code)), open: plan.open, ended: over);
+      retry.watch(_out(Forwarder.buildDetour(plan.next, inside), hop, ended: over), hop, w); // §11.3, fix B
       final also = resortNowLine(urgent, resortToo, hop, plan.resort, (c) => _k.stands(InternetAddress.fromRawAddress(c.address), c.port));
-      if (also != null) { _out(inside, plan.resort!); _k.report(also); } // D-127; §8.1 signed bundle request
+      if (also != null) { _out(inside, plan.resort!, ended: over); _k.report(also); } // D-127; §8.1 signed bundle request
     }
     // AFTER sending (S392 B-3): THE funnel of every `0x20`/`0x22`; the code prefix joins two logs (proposal M).
     _k.report('Step 3: ${plan.why} to ${plan.next.join(", ")}'
         '${hop == null ? "" : " (sent to $hop)"} '
         'under code ${shortFrom(hexFrom(code))} (${packet.length} B)');
+    return true;
   }
 
-  /// Step 3 of the ladder: [code] missing → the step is dropped.
-  void stepThree(Uint8List packet, List<CardAddress> next, Uint8List? code, {List<CardAddress> recipientAt = const [], bool urgent = false}) {
+  /// Step 3 of the ladder: [code] missing → the step is dropped. Returns whether a packet left (S459 L2-15b, §9.1).
+  bool stepThree(Uint8List packet, List<CardAddress> next, Uint8List? code, {List<CardAddress> recipientAt = const [], bool urgent = false}) {
     if (code == null) {
       withoutCode++;
       _k.report('Neighbour step without code — not sent');
-      return;
+      return false;
     }
-    underCodeSendTo(code, next, packet, recipientAt: recipientAt, urgent: urgent);
+    return underCodeSendTo(code, next, packet, recipientAt: recipientAt, urgent: urgent);
   }
 
   /// Remember a sending from [from] to [to] that waits for a receipt under
   /// [code].
   void shipmentRemember(Uint8List code, Shipment s, Address to, Address from) {
-    _open.removeWhere((_, l) {
-      l.removeWhere((e) => e.s.finished);
-      return l.isEmpty;
-    });
-    _open.putIfAbsent(hexFrom(code), () => []).add((s: s, to: to, from: from));
+    _open.removeWhere((_, l) => (l..removeWhere((e) => e.s.finished)).isEmpty);
+    final e = (s: s, to: to, from: from);
+    _open.putIfAbsent(hexFrom(code), () => []).add(e);
+    // S466 L-A-1 (§8.1): named here, code not held — the 0x21 of the own forwarder step 3; the entry stays listed.
+    if (!namedNotHeld(s, held: table.who(code) != null, self: (a) => ownTarget(_k, a))) return;
+    _k.report('Step 3: code ${shortFrom(hexFrom(code))} named this node, not registered here — as a 0x21, waiting '
+        '${routeLossWindow.inMilliseconds} ms for a receipt (§8.1 "Losing the way")');
+    routeLossWindowStart([e], routeLossWindow, _clocks, (t, f) => namedNotHeldSearch(this, searched, whereAreYou, t, f));
   }
 
   // ── Reception ───────────────────────────────────────────────────────
@@ -331,8 +329,8 @@ class CodeRoute {
         '${onto ? "fixed neighbour of the sender adopted — registering anew" : "seal does "
             "not open — discarded"}');
     // EDGE (§8.1, S398 N-1c): the sender found no fixed neighbour holding
-    // this code — a registration was lost (it counts as delivered when
-    // sent). The whole list anew to every fixed neighbour; a `0x23` comes at
+    // this code — a registration was lost (e.g. the neighbour restarted
+    // after its 0x25). The whole list anew to every fixed neighbour; a `0x23` comes at
     // most once an hour per contact, and only a sealed one gets here.
     if (onto) newRegister();
   }
@@ -341,41 +339,36 @@ class CodeRoute {
 
   void _onUnknown(Uint8List code) {
     final l = _open.remove(hexFrom(code));
-    final open = l?.where((e) => !e.s.finished).toList() ?? const [];
+    final open = l?.where((e) => !e.s.finished && !e.s.target.signal).toList() ?? const []; // §8.1: a call signal starts no 0x23
     if (open.isEmpty) {
       _k.report('0x21 for code ${shortFrom(hexFrom(code))} without open send — '
-          'only noted');
+          'only noted (a call signal starts no 0x23, §8.1)');
       return;
     }
-    final o = open.first;
-    _k.report('0x21: the neighbour of ${shortFrom(hexFrom(o.to.identifier))} does not '
+    _k.report('0x21: the neighbour of ${shortFrom(hexFrom(open.first.to.identifier))} does not '
         'know the code — waiting ${routeLossWindow.inMilliseconds} ms for a receipt');
     // §8.1 "Losing the way": no step is sent again — steps 1 and 4 are
     // already under way (§7.1); after the window ONE `0x23`.
-    late final Timer clock;
-    clock = Timer(routeLossWindow, () {
-      _clocks.remove(clock);
-      if (open.any((e) => e.s.finished)) return;
-      whereAreYou(o.to, o.from);
-    });
-    _clocks.add(clock);
+    routeLossWindowStart(open, routeLossWindow, _clocks, whereAreYou);
   }
 
-  /// ONE `0x23` to all neighbours — at most one per contact per
-  /// [kSuchInterval]. `true` if it went out.
-  bool whereAreYou(Address to, Address from) {
-    final who = hexFrom(to.identifier);
+  /// ONE `0x23` to all neighbours — at most one per contact per [kSuchInterval]. `true` if it went out.
+  bool whereAreYou(Address to, Address from) => whereAreYouUnder(
+      hexFrom(to.identifier), () => codeFor(to, from)?.code, () => whereAreYouContent(to, from));
+
+  /// [whereAreYou] by identifier [who] (hex), code and content built only past the bound — also for a restored pair
+  /// that has no address yet (§13.2.1, D-203, `mailbox_recovery_plea_search.dart`).
+  bool whereAreYouUnder(String who, Uint8List? Function() codeOf, Uint8List? Function() contentOf) {
     final last = searched[who];
     final t = now();
     if (last != null && t.difference(last) < kSuchInterval) {
       _k.report('0x23 to ${shortFrom(who)} throttled (one per hour)');
       return false;
     }
-    final code = codeFor(to, from)?.code;
-    final content = whereAreYouContent(to, from);
+    final code = codeOf();
+    final content = contentOf();
     if (code == null || content == null || content.length > kSuchContentAtMost) {
-      _k.report('0x23 to ${shortFrom(who)} not possible '
-          '(${code == null ? "no code" : "no or too large content"})');
+      _k.report('0x23 to ${shortFrom(who)} not possible (${code == null ? "no code" : "no or too large content"})');
       return false;
     }
     searched[who] = t;
@@ -389,8 +382,15 @@ class CodeRoute {
     return true;
   }
 
+  /// [f] once after [routeLossWindow] (§8.1 "Losing the way"); stopping the node cancels it (D-203).
+  void afterRouteLossWindow(void Function() f) {
+    late final Timer clock;
+    clock = Timer(routeLossWindow, () { _clocks.remove(clock); f(); });
+    _clocks.add(clock);
+  }
+
   void stop() {
-    registration.stop();
+    registration.stop(); retry.stop();
     _day.stop();
     for (final u in _clocks) {
       u.cancel();

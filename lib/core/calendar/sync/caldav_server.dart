@@ -30,6 +30,17 @@
 //   - PUT on event → create/update (with If-Match / If-None-Match)
 //   - DELETE on event
 //
+// Read-only mode ([CalDAVServer.readOnly], the app process on Android,
+// v4_2 §18.2, D-125 (5), S461 E-22): every method except OPTIONS, PROPFIND,
+// REPORT, GET and HEAD is answered `403` with the RFC 3744 §7.1.1 body
+// `DAV:need-privileges` / `DAV:write` ([CalDAVServer.readOnlyRefusal]);
+// OPTIONS advertises no writing method and every calendar carries
+// `current-user-privilege-set` = `read`, so a client marks it read-only.
+// Reason: §18.2 rules out two-way Android sync — a CalDAV synchroniser on
+// the phone writes into `CalendarContract`, and a writable server would turn
+// every app with `WRITE_CALENDAR` into an editor of the end-to-end
+// encrypted calendar. Host check, token and body cap stay as they are.
+//
 // Deliberately NOT implemented (not needed by any of the common desktop
 // clients for read-write sync):
 //   - WebDAV ACL / owner / permissions (single-user)
@@ -94,9 +105,37 @@ class CalDAVServer {
   HttpServer? _server;
   bool _running = false;
 
+  /// Serve the calendars without accepting any change (v4_2 §18.2: no
+  /// two-way Android sync). Fixed for the life of the server.
+  final bool readOnly;
+
+  /// The methods a read-only server lets through to the usual dispatch;
+  /// everything else is refused with `403` before the request body is read.
+  /// HEAD reads too and keeps the desktop answer (`405`, not handled).
+  static const Set<String> _readMethods = {'PROPFIND', 'REPORT', 'GET', 'HEAD'};
+
+  /// The body of the `403` a read-only server answers to a writing method
+  /// on [href]. RFC 3744 §7.1.1: a `403` for lacking privileges MUST carry
+  /// `DAV:error` with `DAV:need-privileges` naming the resource and the
+  /// privilege. The server announces `read` as the only privilege
+  /// (`current-user-privilege-set`), so the lacking one is `DAV:write`, the
+  /// aggregate of write-content, write-properties, bind and unbind.
+  static String readOnlyRefusal(String href) =>
+      '<?xml version="1.0" encoding="utf-8"?>\n'
+      '<d:error xmlns:d="DAV:">\n'
+      '  <d:need-privileges>\n'
+      '    <d:resource>\n'
+      '      <d:href>${const HtmlEscape(HtmlEscapeMode.element).convert(href)}'
+      '</d:href>\n'
+      '      <d:privilege><d:write/></d:privilege>\n'
+      '    </d:resource>\n'
+      '  </d:need-privileges>\n'
+      '</d:error>\n';
+
   CalDAVServer({
     int port = defaultPort,
     InternetAddress? bindAddress,
+    this.readOnly = false,
   })  : _configuredPort = port,
         _bindAddress = bindAddress ?? InternetAddress.loopbackIPv4;
 
@@ -117,7 +156,8 @@ class CalDAVServer {
       cancelOnError: false,
     );
     _log.info('Local CalDAV server listening on '
-        '${_bindAddress.address}:${_server!.port}');
+        '${_bindAddress.address}:${_server!.port}'
+        '${readOnly ? ' (read-only)' : ''}');
     return _server!.port;
   }
 
@@ -215,6 +255,16 @@ class CalDAVServer {
         return;
       }
 
+      // Read-only (Android, §18.2): refuse every writing method before its
+      // body is read — nothing of it reaches the calendar.
+      if (readOnly && !_readMethods.contains(method)) {
+        _log.info('Refused $method $path: the server is read-only');
+        await _send(req, 403,
+            body: readOnlyRefusal(path),
+            contentType: 'application/xml; charset=utf-8');
+        return;
+      }
+
       switch (method) {
         case 'PROPFIND':
           await _handlePropfind(req, path, authedShort);
@@ -292,8 +342,11 @@ class CalDAVServer {
     // `1, 2, 3` enable the base WebDAV behaviours Thunderbird probes for;
     // `calendar-access` is the RFC 4791 capability flag.
     req.response.headers.set('DAV', '1, 2, 3, calendar-access');
-    req.response.headers.set('Allow',
-        'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT');
+    req.response.headers.set(
+        'Allow',
+        readOnly
+            ? 'OPTIONS, GET, PROPFIND, REPORT'
+            : 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT');
     req.response.headers.set('Content-Length', '0');
     await req.response.close();
   }
@@ -473,6 +526,9 @@ class CalDAVServer {
       '          <c:comp name="VTODO"/>\n'
       '        </c:supported-calendar-component-set>\n'
       '        <cs:getctag>$ctag</cs:getctag>\n'
+      '${readOnly ? '        <d:current-user-privilege-set>'
+          '<d:privilege><d:read/></d:privilege>'
+          '</d:current-user-privilege-set>\n' : ''}'
       '      </d:prop>\n'
       '      <d:status>HTTP/1.1 200 OK</d:status>\n'
       '    </d:propstat>\n'

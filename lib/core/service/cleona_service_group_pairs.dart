@@ -38,6 +38,12 @@ const Set<proto.MessageType> kGroupPairTypes = {
   // group post it ends — without it a member who is no contact would show
   // another reason than the sender (OP-30).
   proto.MessageType.MT_MEDIA_ABORT,
+  // §9.3 "asks the sender once by itself for the stripes not on its disk …
+  // The sender answers every request of a party of the transfer": a party of
+  // a group file may be no contact of its sender. A sender of 4.2.8–4.2.10
+  // discards the type over a group pair, so none is sent there and the file
+  // ends at once (`cleona_service_image_again.dart`).
+  proto.MessageType.MT_MEDIA_REQUEST,
   proto.MessageType.MT_VOICE_MESSAGE,
   proto.MessageType.MT_REACTION,
   proto.MessageType.MT_EDIT,
@@ -264,7 +270,8 @@ extension CleonaServiceGroupPairs on CleonaService {
           groupPair: true);
     }
     try {
-      return p.groupPairSend(recipientHex, frame);
+      return p.groupPairSend(recipientHex, frame,
+          acknowledges: messageType == proto.MessageType.MT_DELIVERY_RECEIPT);
     } on mycelium.MailboxError catch (e) {
       _log.warn('group pair ${recipientHex.substring(0, 8)}: $e');
       return null;
@@ -426,8 +433,14 @@ extension CleonaServiceGroupPairs on CleonaService {
   /// their choosing (`smoke_group_update_late_run.dart`).
   @visibleForTesting
   Uint8List groupUpdateForTesting(GroupInfo g, String recipientHex,
-          {Set<String> fresh = const {}}) =>
-      _buildSignedGroupInviteBytes(g, recipientHex: recipientHex, fresh: fresh);
+          {Set<String> fresh = const {},
+          Set<String> newMembers = const {},
+          Map<String, Uint8List>? seeds}) =>
+      _buildSignedGroupInviteBytes(g,
+          recipientHex: recipientHex,
+          fresh: fresh,
+          newMembers: newMembers,
+          seeds: seeds);
 
   /// The ML-DSA key of [m] from its signed entry — for a membership update
   /// of an admin who is not a contact (build step 9 of the proposal).
@@ -521,8 +534,15 @@ extension CleonaServiceGroupPairs on CleonaService {
       payload: Uint8List.fromList(join.writeToBuffer()),
       groupId: hexToBytes(groupIdHex),
     );
-    _groupPairsSync(g);
-    _sendTwinGroupCreated(g);
+    // An update of this group may have arrived while the join was being
+    // sent: it replaced [g] in `_groups` (keeping `joined`). Pairs and the
+    // own devices follow the state held now, never the one the join started
+    // from (S462 LCE-2); a group left meanwhile has ended its pairs.
+    final now = _groups[groupIdHex];
+    if (now != null) {
+      _groupPairsSync(now);
+      _sendTwinGroupCreated(now);
+    }
     onStateChanged?.call();
     _log.info('Joined group ${groupIdHex.substring(0, 8)} — own entry to '
         '${to.substring(0, 8)} (${sent ? 'handed over' : 'not sent'})');
@@ -531,7 +551,8 @@ extension CleonaServiceGroupPairs on CleonaService {
 
   /// `GROUP_JOIN` at the inviter: the joiner's self-signed entry is checked,
   /// kept with the fixed neighbours this identity knows of it, and goes to
-  /// every member in the next update (a full entry only for it, E2 = c).
+  /// every member in the next update (a full entry only for it, E2 = c). An
+  /// entry already held is not counted again ([_channelJoinReceived]).
   void _handleGroupJoin(HarvestEvent event) {
     final senderHex = event.senderUserId.hex;
     final proto.GroupJoin join;
@@ -558,6 +579,13 @@ extension CleonaServiceGroupPairs on CleonaService {
     // §4.4.3 (S407-UMSCHLAG): only the mark, no entry — the one-time renewal
     // of a member that joined before (`cleona_service_pair_tag.dart`).
     if (_groupEntryMarkOnly(g, senderHex, member, w, join)) return;
+    if (_signedEntryRepeated(w, senderHex,
+        address: member.address,
+        ed: member.addressSigEd25519,
+        mlDsa: member.addressSigMlDsa)) {
+      _groupJoinRepeated(g, member, join);
+      return;
+    }
     final a = w.nodeId.hex == senderHex
         ? groupMemberCheck(hexToBytes(gid), Uint8List.fromList(w.address),
             Uint8List.fromList(w.addressSigEd25519),
@@ -579,13 +607,72 @@ extension CleonaServiceGroupPairs on CleonaService {
       ..neighbours = known.isNotEmpty
           ? groupMemberNeighboursWire(known)
           : (w.neighbours.isEmpty ? null : Uint8List.fromList(w.neighbours));
+    _groupAuthorKeyNamed(gid, senderHex, join);
+    _groupJoinPassOn(g, member);
+    _sendTwinGroupCreated(g); // §14.7 Type 6: the entry arrived here
+    // §16.2.2, §21.5.4: a member who joins is told the settings in force —
+    // one 1:1 delivery, none on the defaults.
+    _settingsToNewcomer(gid, senderHex);
+    onStateChanged?.call();
+  }
+
+  /// The author key a joining names (§16.2.5 "Joining").
+  void _groupAuthorKeyNamed(
+      String gid, String senderHex, proto.GroupJoin join) {
+    if (join.authorPk.length != 32) return;
+    final s = _skOrNew(gid);
+    s.named[senderHex] = bytesToHex(Uint8List.fromList(join.authorPk));
+    _skSave(s);
+  }
+
+  /// A `GROUP_JOIN` whose entry [member] already holds: another own device
+  /// took this joining and its state came over the own line (§14.2, §14.7
+  /// Type 6). The epoch stays (§16.2.2) and nothing is passed on; what only
+  /// the joining itself says is taken — the author key and the pair-tag mark,
+  /// which goes on at the held epoch (§16.2.2).
+  void _groupJoinRepeated(
+      GroupInfo g, GroupMemberInfo member, proto.GroupJoin join) {
+    final gid = g.groupIdHex;
+    final senderHex = member.nodeIdHex;
+    _groupAuthorKeyNamed(gid, senderHex, join);
+    if (join.member.readsPairTag && !member.readsPairTag) {
+      member.readsPairTag = true;
+      _saveGroups();
+      _pairTagMarkPass(g, senderHex);
+    }
+    _log.info('GROUP_JOIN: ${senderHex.substring(0, 8)} in '
+        '${gid.substring(0, 8)} — this entry is already held, epoch stays '
+        '${g.membershipEpoch}');
+    // Admits only where no own device has yet (§16.2.5 "Joining").
+    unawaited(_skAdmit(gid, senderHex));
+  }
+
+  /// As [_channelEntriesKeep], for a group (§14.7 Type 6).
+  List<GroupMemberInfo> _groupEntriesKeep(GroupInfo held, GroupInfo taken) {
+    final again = <GroupMemberInfo>[];
+    if (held.membershipEpoch != taken.membershipEpoch) return again;
+    for (final m in taken.members.values) {
+      final had = held.members[m.nodeIdHex];
+      if (had == null || !had.hasSignedEntry || m.hasSignedEntry) continue;
+      m
+        ..address = had.address
+        ..addressSigEd25519 = had.addressSigEd25519
+        ..addressSigMlDsa = had.addressSigMlDsa
+        ..neighbours = had.neighbours
+        ..readsPairTag = had.readsPairTag;
+      if (had.joinTakenHere) again.add(m);
+    }
+    return again;
+  }
+
+  /// The joining of [member], whose checked entry [g] holds, as one step of
+  /// the epoch: counted, stored and passed on (§16.2.2).
+  void _groupJoinPassOn(GroupInfo g, GroupMemberInfo member) {
+    final gid = g.groupIdHex;
+    final senderHex = member.nodeIdHex;
+    member.joinTakenHere = true;
     g.membershipEpoch++;
     _saveGroups();
-    if (join.authorPk.length == 32) {
-      final s = _skOrNew(gid);
-      s.named[senderHex] = bytesToHex(Uint8List.fromList(join.authorPk));
-      _skSave(s);
-    }
     _log.info('GROUP_JOIN: ${senderHex.substring(0, 8)} joined '
         '${gid.substring(0, 8)} — entry passed on');
     // §16.2.5 "Joining": the keys first — `_skAdmit` advances the step before
@@ -596,9 +683,5 @@ extension CleonaServiceGroupPairs on CleonaService {
     unawaited(_skAdmit(gid, senderHex));
     unawaited(_broadcastGroupUpdate(g, fresh: {senderHex}));
     unawaited(_skSizeCheck(gid));
-    // §16.2.2, §21.5.4: a member who joins is told the settings in force —
-    // one 1:1 delivery, none on the defaults.
-    _settingsToNewcomer(gid, senderHex);
-    onStateChanged?.call();
   }
 }

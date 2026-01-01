@@ -39,6 +39,11 @@
 /// lays nothing, asks again once its own collection round has ended (which
 /// brings the key package, §14.7 Type 16), and is held until released.
 ///
+/// **At the start and a network change (§13.6, owner S449 E-14).** The same
+/// reading once, the day of the own last deposit included
+/// ([BundleBox.lockReadDue]): a device locked out on that day learns it as
+/// soon as it is online. Only `retired` counts there; nothing is laid.
+///
 /// **For 7 days after a takeover (§13.3.4 "At a rotation").** The recovering
 /// device names the former fixed neighbours of the taken-over bundle first
 /// among the holders of its own deposits ([BundleBox.alsoNamed]) — there the
@@ -54,11 +59,12 @@ import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_collect_edge.dart';
 import 'package:mycelium/node_first_contact_box.dart';
-import 'package:mycelium/node_post_box.dart';
+import 'package:mycelium/node_post_box.dart' show NodePostBox;
 import 'package:mycelium/pair.dart' show dayValue, utcDay;
 import 'package:mycelium/post_box_deposit.dart' show Neighbour;
 import 'package:mycelium/recovery_bundle_ask.dart';
 import 'package:mycelium/recovery_bundle_reach.dart';
+import 'package:mycelium/recovery_bundle_read.dart';
 
 export 'package:mycelium/recovery_bundle_ask.dart';
 
@@ -132,9 +138,18 @@ class BundleBox {
   int deposits = 0;
   int seeks = 0;
 
+  /// §13.6 (owner S449 E-14): the start (the attachment) and every network
+  /// change (§8.2) read ONCE the days since the own last deposit, its day
+  /// included ([renewAsk] `ownDay`) — a device locked out meanwhile learns
+  /// it as soon as it is online. Stays due until that question went out.
+  bool lockReadDue = true;
+
+  /// EDGE network change (§8.2): read once more, at the next edge.
+  void networkChanged() => lockReadDue = true;
+
   bool _attached = false;
   bool _depositRuns = false;
-  late final BundleReach _reach = BundleReach(node);
+  late final BundleReach reach = BundleReach(node);
 
   BundleBox(
     this.node, {
@@ -151,22 +166,36 @@ class BundleBox {
     this.lastHolders = 0,
   });
 
-  Node get _node => node;
-
-  /// From now on at every collection edge of the node. Once.
+  /// From now on at every collection edge of the node. Once. This is the edge
+  /// "start" of this box: the host's start collection ran before it ([lockReadDue]).
   void attach() {
     if (_attached) return;
     _attached = true;
-    _node.addCollectEdge(_edge);
-    _reach.listen(_reachableShown);
+    node.addCollectEdge(_edge);
+    reach.listen(_reachableShown);
+    if (seeking) {
+      lockReadDue = false; // the recovery case: no deposit of its own to read
+    } else if (!_renewDue) {
+      unawaited(bundleLockedOutRead(this, null));
+    }
   }
+
+  /// The FIRST deposit of an identity set up on a running node (§14.6.1).
+  void firstDeposit() {
+    if (_attached && !seeking && !retired && !held && lastDeposit == null &&
+        node.collectNeighbours.isNotEmpty) { unawaited(_renew(null)); }
+  }
+
+  /// Due, the renewal's own question reads the own day as well ([_mayLay]).
+  bool get _renewDue =>
+      bundleRenewDue(lastDeposit, now()) || (renewNow?.call() ?? false);
 
   /// EDGE §13.3.4 "When a reachable holder appears" (D-167,
   /// `recovery_bundle_reach.dart`); a running deposit is judged at its end.
   void _reachableShown() {
     if (!_attached || retired || held || seeking || _running != null) return;
-    if (!_reach.lacking) return;
-    _reach.lacking = false;
+    if (!reach.lacking) return;
+    reach.lacking = false;
     _say('recovery bundle: a fixed neighbour shows evidenced reachability, the'
         ' last deposit had no holder with it — laid once more (§13.3.4, D-167)');
     unawaited(_renew(null));
@@ -189,14 +218,23 @@ class BundleBox {
   void _edge(List<Neighbour>? only, Future<int>? round) {
     if (!_attached || retired || held) return;
     if (seeking) {
-      unawaited(seek(withWhom: only));
-    } else if (bundleRenewDue(lastDeposit, now()) ||
-        (renewNow?.call() ?? false)) {
+      lockReadDue = false;
+      unawaited(seek(withWhom: only, why: only == null ? 'a collection edge' : 'the edge "a new neighbour"'));
+    } else if (_renewDue) {
       unawaited(_renew(round));
+    } else if (lockReadDue) {
+      unawaited(bundleLockedOutRead(this, null));
     }
   }
 
   bool _renewRuns = false;
+
+  /// An edge of §8.2 found the bundle due while a deposit ran, whose holders
+  /// were chosen before that edge. Answered when that deposit ends: laid
+  /// once more if the bundle is still due then (§13.3.4 "Cadence: at a
+  /// post-box edge"; as `MailboxOutbound._placingEnded` does for a message).
+  /// No clock (§5.4): without an edge in between nothing follows.
+  bool _edgeWhileRuns = false;
 
   /// A renewal at an edge: first the question of [renewAsk], then the
   /// deposit — unless the device is retired by what came.
@@ -209,7 +247,11 @@ class BundleBox {
       _renewRuns = false;
     }
     if (!_attached || seeking) return;
-    unawaited(deposit());
+    if (_depositRuns) {
+      _edgeWhileRuns = true;
+    } else {
+      unawaited(deposit());
+    }
     // The post of this edge is fed after that bundle was built: once the
     // round has ended and brought pieces, one more is laid with them.
     unawaited(round?.then((pieces) {
@@ -226,16 +268,15 @@ class BundleBox {
   Future<bool> _mayLay(Future<int>? round) async {
     final check = retiredBy;
     final last = lastDeposit;
+    final ownDay = lockReadDue; // the start or a network change: [lockReadDue]
+    lockReadDue = false;
     if (check == null || last == null) return true;
-    final ask = renewAsk(keyFor, last, now());
-    if (ask.isEmpty) return true;
-    final found = await _node.compartmentCollect(ask,
-        withWhom: _node.collectNeighbours, keep: true);
-    if (!_attached) return false;
-    _say('recovery bundle: before the renewal ${ask.length} day value(s) '
-        'read — ${found == null ? "not asked" : "${found.length} piece(s)"}');
+    final found = await bundleRead(node, keyFor, last, now(),
+        at: 'before the renewal', ownDay: ownDay, report: report);
+    if (found == null && ownDay) lockReadDue = true;
+    if (!_attached || retired) return false; // retired meanwhile: judged once
     if (found == null || found.isEmpty) return true;
-    var finding = _judged(check, found, false);
+    var finding = bundleJudged(check, found, false, report);
     if (finding == BundleFinding.behind) {
       // The pieces of the own round are fed synchronously; one turn of the
       // event loop lets what they started finish (a key package taken over).
@@ -243,7 +284,7 @@ class BundleBox {
       await round;
       await Future<void>.delayed(Duration.zero);
       if (!_attached) return false;
-      finding = _judged(check, found, true);
+      finding = bundleJudged(check, found, true, report);
       if (finding == BundleFinding.behind) {
         held = true;
         _say('recovery bundle: a newer bundle continues these keys and the '
@@ -259,41 +300,13 @@ class BundleBox {
   }
 
   /// Before a further device is admitted (§14.6.1 step 2, S449 K-C2): the
-  /// same reading question as before a renewal (§13.3.4). A device outside
-  /// the set that rotated these keys locked this one out (D-107 note) —
-  /// then [retiredBy] says `retired`, the box is retired and `true` comes
-  /// back: the request must not be taken. Nothing asked (no last deposit,
-  /// no day since it, no check): `false`. Does not throw.
-  Future<bool> lockedOutBeforeAdmission() async {
-    final check = retiredBy;
-    final last = lastDeposit;
-    if (retired) return true;
-    if (check == null || last == null) return false;
-    final ask = renewAsk(keyFor, last, now());
-    if (ask.isEmpty) return false;
-    final found = await _node.compartmentCollect(ask,
-        withWhom: _node.collectNeighbours, keep: true);
-    _say('recovery bundle: before an admission ${ask.length} day value(s) '
-        'read — ${found == null ? "not asked" : "${found.length} piece(s)"}');
-    if (!_attached || found == null || found.isEmpty) return false;
-    if (_judged(check, found, false) != BundleFinding.retired) return false;
-    retired = true;
-    _say('recovery bundle: a newer bundle continues these keys — this device '
-        'is locked out, no device is admitted (§13.3.4)');
-    return true;
-  }
+  /// reading question of a renewal (§13.3.4), the own day included; `true`:
+  /// locked out, the request must not be taken ([bundleLockedOutRead]).
+  Future<bool> lockedOutBeforeAdmission() =>
+      bundleLockedOutRead(this, 'an admission');
 
-  BundleFinding _judged(
-      BundleFinding Function(List<Uint8List>, bool) check,
-      List<Uint8List> found,
-      bool afterRound) {
-    try {
-      return check(List.of(found), afterRound);
-    } on Object catch (e) {
-      _say('recovery bundle: the check before the renewal failed — $e');
-      return BundleFinding.none;
-    }
-  }
+  /// Whether the owner still holds the box ([attach] without [detach]).
+  bool get attached => _attached;
 
   /// Lays the bundle under today's value (E1-b, E6-a). Returns how many
   /// holders acknowledged it; `0` also when nothing was laid (a deposit is
@@ -303,7 +316,14 @@ class BundleBox {
     final f = _deposit();
     _running = f.whenComplete(() {
       _running = null;
-      if (_reach.dueAfterDeposit) _reachableShown();
+      final missed = _edgeWhileRuns;
+      _edgeWhileRuns = false;
+      // A waiting [depositSoon] lays its own, with the holders of then.
+      if (missed && _again == null && _attached && !held && _renewDue) {
+        unawaited(deposit());
+      } else if (reach.dueAfterDeposit) {
+        _reachableShown();
+      }
     });
     return f;
   }
@@ -324,9 +344,9 @@ class BundleBox {
       final p = keyFor(utcDay(at));
       deposits++;
       final first = alsoNamed?.call() ?? const <CardAddress>[];
-      final named = bundleNamed(_node, first);
-      _reach.starts(named);
-      final r = await _node.depositNamed(s, dayValue(p.pk), named);
+      final named = bundleNamed(node, first);
+      reach.starts(named);
+      final r = await node.depositNamed(s, dayValue(p.pk), named, way: const BoxWay.own('recovery bundle'));
       _say('recovery bundle: ${s.length} B, ${named.length - first.length} '
           'own fixed neighbour(s)'
           '${first.isEmpty ? "" : " after ${first.length} former one(s)"} '
@@ -338,7 +358,7 @@ class BundleBox {
       if (r.$1) {
         lastDeposit = at;
         lastHolders = r.$2;
-        if (_reach.placed()) {
+        if (reach.placed()) {
           _say('recovery bundle: no holder with evidenced reachability (§11.8a)'
               ' — laid once more when a fixed neighbour shows it (D-167)');
         }
@@ -372,29 +392,9 @@ class BundleBox {
   /// asked holder is done (§8.2: each is, after two quiet periods at the
   /// latest) everything found goes to [onFound] as ONE list — the newest of
   /// several copies wins over ALL holders (§13.3.2). Returns how many came;
-  /// "none" concludes nothing (D-40). Does not throw.
-  Future<int> seek({List<Neighbour>? withWhom}) async {
-    seeks++;
-    final to = withWhom ?? _node.collectNeighbours;
-    // What a holder hands out after it was done for the edge (§8.2) comes
-    // alone. A search of the recovery case whose case is settled meanwhile
-    // ([seeking] went off: a bundle was taken over) takes none any more:
-    // such a piece is not acknowledged and stays with its holder.
-    var ended = false;
-    final recovery = seeking;
-    final found = await _node.compartmentCollect(bundleAsk(keyFor, now()),
-        withWhom: to, keep: readOnly, onPiece: (p) {
-      if (!ended) return true;
-      if (recovery && !seeking) return false;
-      onFound?.call([p]);
-      return true;
-    });
-    ended = true;
-    if (found != null && found.isNotEmpty) onFound?.call(List.of(found));
-    _say('recovery bundle: looked for at ${to.length} holder(s) — '
-        '${found == null ? "not asked" : "${found.length} piece(s)"}');
-    return found?.length ?? 0;
-  }
+  /// "none" concludes nothing (D-40). Does not throw. [why]: log only (S469 PB-48C04).
+  Future<int> seek({List<Neighbour>? withWhom, String? why}) =>
+      bundleSeek(this, withWhom: withWhom, why: why);
 
   void _say(String s) => report?.call(s);
 }

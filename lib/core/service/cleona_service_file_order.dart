@@ -293,6 +293,18 @@ extension CleonaServiceFileOrder on CleonaService {
     for (final (to, wire) in legs) {
       final key = _key(msg.conversationId, to);
       final line = _fileOrder.putIfAbsent(key, () => []);
+      // S469 V-1: the slot stands already — the last run ended between it
+      // and the sender record. It keeps its place.
+      final held =
+          line.indexWhere((s) => s['k'] == 'file' && s['msg'] == msg.id);
+      if (held >= 0) {
+        if (held > 0) waits = true;
+        line[held]
+          ..['started'] = held == 0 || fanout
+          ..['done'] = false;
+        _fileOrderSave(key);
+        continue;
+      }
       final first = line.isEmpty;
       if (!first) waits = true;
       line.add({
@@ -376,7 +388,8 @@ extension CleonaServiceFileOrder on CleonaService {
         if (s['started'] == true &&
             s['done'] != true &&
             !records.containsKey(id) &&
-            !_transfersRunning.contains(id)) {
+            !_transfersRunning.contains(id) &&
+            !_mediaPreparing.contains(id)) {
           s['done'] = true;
           changed = true;
         }
@@ -445,6 +458,9 @@ extension CleonaServiceFileOrder on CleonaService {
               continue;
             }
             if (head['started'] != true) {
+              // S469 V-1: its sender record is still to be written by the
+              // resume, which then starts it itself (`_fileOrderFile`).
+              if (_mediaPreparing.contains(msg.id)) break;
               head['started'] = true;
               _fileOrderSave(key);
               _fileOrderStart(head, msg);
@@ -493,7 +509,7 @@ extension CleonaServiceFileOrder on CleonaService {
     if (record['lane'] == 'stream') return _streamFromRecord(msg, object, record);
     _transfersRunning.add(msg.id);
     unawaited(_laneThree(msg, object, record)
-        .whenComplete(() => _transfersRunning.remove(msg.id)));
+        .whenComplete(() => _transferEnded(msg.id)));
   }
 
   /// Hands one waiting message on, carrying the identifier of the file it
@@ -640,9 +656,7 @@ extension CleonaServiceFileOrder on CleonaService {
     // it stays announced, which is not incomplete.
     final allowed = running ||
         entry['started'] == true ||
-        ((conversations[conv]?.config.allowDownloads ?? true) &&
-            _mediaSettings.shouldAutoDownload(
-                entry['mime'] as String?, file.fileSize ?? 0));
+        _loadsByItself(conv, entry['mime'] as String?, file.fileSize ?? 0);
     if (!allowed) {
       _log.info('[E2E file-order-collect] msgId=${file.id.substring(0, 8)} '
           'not collected — the download is left to the user');

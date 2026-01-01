@@ -111,8 +111,9 @@ class PrekeyEnvelopePort implements EnvelopePrekeys {
   /// The message of the envelope with [envelopeHash], carrying
   /// [identifier], has been handed to the application and stored (§4.6
   /// item 3): the pool takes the capsule in, deletes `sk_i` and leaves the
-  /// mark — before the acknowledgement leaves. False if nothing was open.
-  bool stored(Uint8List envelopeHash, Uint8List identifier, {DateTime? now}) {
+  /// mark — before the acknowledgement leaves, whose display mark is
+  /// [withheld]. False if nothing was open.
+  bool stored(Uint8List envelopeHash, Uint8List identifier, {DateTime? now, bool? withheld}) {
     final p = _pending.remove(_hex(envelopeHash));
     if (p == null) return false;
     pool.handedOver(p.pair, p.index,
@@ -120,7 +121,8 @@ class PrekeyEnvelopePort implements EnvelopePrekeys {
         identifier: identifier,
         capsule: p.capsule,
         capsuleKeySecrets: p.secrets,
-        now: now);
+        now: now,
+        withheld: withheld);
     return true;
   }
 

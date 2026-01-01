@@ -108,10 +108,8 @@ class NatWizardDialog extends StatelessWidget {
     this.routerRefused = false,
   });
 
-  String _qrPayload() {
-    final ip = localIp ?? '0.0.0.0';
-    return 'cleona-router-forward://$ip:$currentPort/UDP';
-  }
+  String _qrPayload(String ip) =>
+      'cleona-router-forward://$ip:$currentPort/UDP';
 
   Future<void> _copy(BuildContext context, String value, String confirmKey) async {
     await Clipboard.setData(ClipboardData(text: value));
@@ -175,7 +173,7 @@ class NatWizardDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final locale = AppLocale.of(context);
-    final qrData = _qrPayload();
+    final ip = localIp;
     final ipDisplay = localIp ?? '—';
 
     return AlertDialog(
@@ -207,7 +205,8 @@ class NatWizardDialog extends StatelessWidget {
               label: locale.get('nat_wizard_local_ip_label'),
               value: ipDisplay,
             ),
-            if (!_skipQrCode) ...[
+            // Without an own address there is nothing to forward to: no code.
+            if (!_skipQrCode && ip != null) ...[
               const SizedBox(height: 16),
               Center(
                 child: Container(
@@ -226,7 +225,7 @@ class NatWizardDialog extends StatelessWidget {
                     width: 140,
                     height: 140,
                     child: QrImageView(
-                      data: qrData,
+                      data: _qrPayload(ip),
                       version: QrVersions.auto,
                       errorCorrectionLevel: QrErrorCorrectLevel.L,
                       size: 140,

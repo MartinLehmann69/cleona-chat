@@ -394,9 +394,9 @@ class KeyMigration {
   ///   post_box          (`FileDeviceRecords`, the names `kRecord*`)
   ///   outside
   ///   bulk/bulk_index   mycelium/lib/bulk_disk.dart (`indexSave`)
-  ///   bulk/h_*          mycelium/lib/bulk_disk.dart (`piecesSave`): the
-  ///                     sealed pieces held for third parties, one file
-  ///                     per transfer (`h_<hash>`)
+  ///   bulk/h_*          mycelium/lib/bulk_disk.dart (`_segmentSave`): the
+  ///                     sealed pieces held for third parties, one or more
+  ///                     files per transfer (`h_<hash>`, `h_<hash>_<i>`)
   ///
   /// `host`, `post_box`, `outside` (S403 step 3): the host's memory, the
   /// post box and the key of the own address record. The APP never lets

@@ -216,6 +216,7 @@ const PollAction$json = {
     {'1': 'POLL_ACTION_REMOVE_OPTIONS', '2': 3},
     {'1': 'POLL_ACTION_EXTEND_DEADLINE', '2': 4},
     {'1': 'POLL_ACTION_DELETE', '2': 5},
+    {'1': 'POLL_ACTION_VOTE_BOX', '2': 6},
   ],
 };
 
@@ -224,7 +225,7 @@ final $typed_data.Uint8List pollActionDescriptor = $convert.base64Decode(
     'CgpQb2xsQWN0aW9uEhUKEVBPTExfQUNUSU9OX0NMT1NFEAASFgoSUE9MTF9BQ1RJT05fUkVPUE'
     'VOEAESGwoXUE9MTF9BQ1RJT05fQUREX09QVElPTlMQAhIeChpQT0xMX0FDVElPTl9SRU1PVkVf'
     'T1BUSU9OUxADEh8KG1BPTExfQUNUSU9OX0VYVEVORF9ERUFETElORRAEEhYKElBPTExfQUNUSU'
-    '9OX0RFTEVURRAF');
+    '9OX0RFTEVURRAFEhgKFFBPTExfQUNUSU9OX1ZPVEVfQk9YEAY=');
 
 @$core.Deprecated('Use dateAvailabilityDescriptor instead')
 const DateAvailability$json = {
@@ -1560,6 +1561,7 @@ const GroupCallSenderKey$json = {
     {'1': 'd_candidates', '3': 8, '4': 1, '5': 12, '10': 'dCandidates'},
     {'1': 'joined_participants', '3': 9, '4': 3, '5': 12, '10': 'joinedParticipants'},
     {'1': 'd_kem_key_id', '3': 10, '4': 1, '5': 12, '10': 'dKemKeyId'},
+    {'1': 'reply_requested', '3': 11, '4': 1, '5': 8, '10': 'replyRequested'},
   ],
 };
 
@@ -1571,7 +1573,8 @@ final $typed_data.Uint8List groupCallSenderKeyDescriptor = $convert.base64Decode
     'gMUgxkRXBoWDI1NTE5UGsSKAoQZF9rZW1fY2lwaGVydGV4dBgGIAEoDFIOZEtlbUNpcGhlcnRl'
     'eHQSGQoIZF9jb29raWUYByABKAxSB2RDb29raWUSIQoMZF9jYW5kaWRhdGVzGAggASgMUgtkQ2'
     'FuZGlkYXRlcxIvChNqb2luZWRfcGFydGljaXBhbnRzGAkgAygMUhJqb2luZWRQYXJ0aWNpcGFu'
-    'dHMSHwoMZF9rZW1fa2V5X2lkGAogASgMUglkS2VtS2V5SWQ=');
+    'dHMSHwoMZF9rZW1fa2V5X2lkGAogASgMUglkS2VtS2V5SWQSJwoPcmVwbHlfcmVxdWVzdGVkGA'
+    'sgASgIUg5yZXBseVJlcXVlc3RlZA==');
 
 @$core.Deprecated('Use whiteboardStrokeDescriptor instead')
 const WhiteboardStroke$json = {
@@ -2064,6 +2067,7 @@ const TwinSyncEnvelope$json = {
     {'1': 'neighbours', '3': 7, '4': 1, '5': 12, '10': 'neighbours'},
     {'1': 'segment_addresses', '3': 8, '4': 1, '5': 12, '10': 'segmentAddresses'},
     {'1': 'node', '3': 9, '4': 1, '5': 12, '10': 'node'},
+    {'1': 'key_proof', '3': 10, '4': 1, '5': 12, '10': 'keyProof'},
   ],
 };
 
@@ -2074,7 +2078,8 @@ final $typed_data.Uint8List twinSyncEnvelopeDescriptor = $convert.base64Decode(
     'dHlwZRgEIAEoDjIULmNsZW9uYS5Ud2luU3luY1R5cGVSCHN5bmNUeXBlEhgKB3BheWxvYWQYBS'
     'ABKAxSB3BheWxvYWQSHwoLZGVsaXZlcnlfaWQYBiABKAxSCmRlbGl2ZXJ5SWQSHgoKbmVpZ2hi'
     'b3VycxgHIAEoDFIKbmVpZ2hib3VycxIrChFzZWdtZW50X2FkZHJlc3NlcxgIIAEoDFIQc2VnbW'
-    'VudEFkZHJlc3NlcxISCgRub2RlGAkgASgMUgRub2Rl');
+    'VudEFkZHJlc3NlcxISCgRub2RlGAkgASgMUgRub2RlEhsKCWtleV9wcm9vZhgKIAEoDFIIa2V5'
+    'UHJvb2Y=');
 
 @$core.Deprecated('Use deviceRecordDescriptor instead')
 const DeviceRecord$json = {
@@ -2354,6 +2359,8 @@ const PollCreateMsg$json = {
     {'1': 'created_by', '3': 8, '4': 1, '5': 12, '10': 'createdBy'},
     {'1': 'created_by_name', '3': 9, '4': 1, '5': 9, '10': 'createdByName'},
     {'1': 'created_at', '3': 10, '4': 1, '5': 3, '10': 'createdAt'},
+    {'1': 'vote_box_seed', '3': 11, '4': 1, '5': 12, '10': 'voteBoxSeed'},
+    {'1': 'vote_box_holders', '3': 12, '4': 3, '5': 12, '10': 'voteBoxHolders'},
   ],
 };
 
@@ -2365,7 +2372,9 @@ final $typed_data.Uint8List pollCreateMsgDescriptor = $convert.base64Decode(
     'IVLmNsZW9uYS5Qb2xsT3B0aW9uTXNnUgdvcHRpb25zEjMKCHNldHRpbmdzGAYgASgLMhcuY2xl'
     'b25hLlBvbGxTZXR0aW5nc01zZ1IIc2V0dGluZ3MSGQoIZ3JvdXBfaWQYByABKAxSB2dyb3VwSW'
     'QSHQoKY3JlYXRlZF9ieRgIIAEoDFIJY3JlYXRlZEJ5EiYKD2NyZWF0ZWRfYnlfbmFtZRgJIAEo'
-    'CVINY3JlYXRlZEJ5TmFtZRIdCgpjcmVhdGVkX2F0GAogASgDUgljcmVhdGVkQXQ=');
+    'CVINY3JlYXRlZEJ5TmFtZRIdCgpjcmVhdGVkX2F0GAogASgDUgljcmVhdGVkQXQSIgoNdm90ZV'
+    '9ib3hfc2VlZBgLIAEoDFILdm90ZUJveFNlZWQSKAoQdm90ZV9ib3hfaG9sZGVycxgMIAMoDFIO'
+    'dm90ZUJveEhvbGRlcnM=');
 
 @$core.Deprecated('Use dateResponseMsgDescriptor instead')
 const DateResponseMsg$json = {
@@ -2416,6 +2425,9 @@ const PollUpdateMsg$json = {
     {'1': 'removed_options', '3': 5, '4': 3, '5': 5, '10': 'removedOptions'},
     {'1': 'new_deadline', '3': 6, '4': 1, '5': 3, '10': 'newDeadline'},
     {'1': 'updated_at', '3': 7, '4': 1, '5': 3, '10': 'updatedAt'},
+    {'1': 'vote_box_seed', '3': 8, '4': 1, '5': 12, '10': 'voteBoxSeed'},
+    {'1': 'vote_box_holders', '3': 9, '4': 3, '5': 12, '10': 'voteBoxHolders'},
+    {'1': 'vote_box_generation', '3': 10, '4': 1, '5': 13, '10': 'voteBoxGeneration'},
   ],
 };
 
@@ -2426,7 +2438,9 @@ final $typed_data.Uint8List pollUpdateMsgDescriptor = $convert.base64Decode(
     'ZWRCeRI6Cg1hZGRlZF9vcHRpb25zGAQgAygLMhUuY2xlb25hLlBvbGxPcHRpb25Nc2dSDGFkZG'
     'VkT3B0aW9ucxInCg9yZW1vdmVkX29wdGlvbnMYBSADKAVSDnJlbW92ZWRPcHRpb25zEiEKDG5l'
     'd19kZWFkbGluZRgGIAEoA1ILbmV3RGVhZGxpbmUSHQoKdXBkYXRlZF9hdBgHIAEoA1IJdXBkYX'
-    'RlZEF0');
+    'RlZEF0EiIKDXZvdGVfYm94X3NlZWQYCCABKAxSC3ZvdGVCb3hTZWVkEigKEHZvdGVfYm94X2hv'
+    'bGRlcnMYCSADKAxSDnZvdGVCb3hIb2xkZXJzEi4KE3ZvdGVfYm94X2dlbmVyYXRpb24YCiABKA'
+    '1SEXZvdGVCb3hHZW5lcmF0aW9u');
 
 @$core.Deprecated('Use optionCountMsgDescriptor instead')
 const OptionCountMsg$json = {
@@ -2478,6 +2492,7 @@ const PollVoteAnonymousMsg$json = {
     {'1': 'ring_signature', '3': 4, '4': 1, '5': 12, '10': 'ringSignature'},
     {'1': 'ring_members', '3': 5, '4': 3, '5': 12, '10': 'ringMembers'},
     {'1': 'voted_at', '3': 6, '4': 1, '5': 3, '10': 'votedAt'},
+    {'1': 'vote_seq', '3': 7, '4': 1, '5': 4, '10': 'voteSeq'},
   ],
 };
 
@@ -2486,7 +2501,8 @@ final $typed_data.Uint8List pollVoteAnonymousMsgDescriptor = $convert.base64Deco
     'ChRQb2xsVm90ZUFub255bW91c01zZxIXCgdwb2xsX2lkGAEgASgMUgZwb2xsSWQSKQoQZW5jcn'
     'lwdGVkX2Nob2ljZRgCIAEoDFIPZW5jcnlwdGVkQ2hvaWNlEhsKCWtleV9pbWFnZRgDIAEoDFII'
     'a2V5SW1hZ2USJQoOcmluZ19zaWduYXR1cmUYBCABKAxSDXJpbmdTaWduYXR1cmUSIQoMcmluZ1'
-    '9tZW1iZXJzGAUgAygMUgtyaW5nTWVtYmVycxIZCgh2b3RlZF9hdBgGIAEoA1IHdm90ZWRBdA==');
+    '9tZW1iZXJzGAUgAygMUgtyaW5nTWVtYmVycxIZCgh2b3RlZF9hdBgGIAEoA1IHdm90ZWRBdBIZ'
+    'Cgh2b3RlX3NlcRgHIAEoBFIHdm90ZVNlcQ==');
 
 @$core.Deprecated('Use pollVoteRevokeMsgDescriptor instead')
 const PollVoteRevokeMsg$json = {
@@ -2497,6 +2513,7 @@ const PollVoteRevokeMsg$json = {
     {'1': 'ring_signature', '3': 3, '4': 1, '5': 12, '10': 'ringSignature'},
     {'1': 'ring_members', '3': 4, '4': 3, '5': 12, '10': 'ringMembers'},
     {'1': 'revoked_at', '3': 5, '4': 1, '5': 3, '10': 'revokedAt'},
+    {'1': 'vote_seq', '3': 6, '4': 1, '5': 4, '10': 'voteSeq'},
   ],
 };
 
@@ -2505,7 +2522,7 @@ final $typed_data.Uint8List pollVoteRevokeMsgDescriptor = $convert.base64Decode(
     'ChFQb2xsVm90ZVJldm9rZU1zZxIXCgdwb2xsX2lkGAEgASgMUgZwb2xsSWQSGwoJa2V5X2ltYW'
     'dlGAIgASgMUghrZXlJbWFnZRIlCg5yaW5nX3NpZ25hdHVyZRgDIAEoDFINcmluZ1NpZ25hdHVy'
     'ZRIhCgxyaW5nX21lbWJlcnMYBCADKAxSC3JpbmdNZW1iZXJzEh0KCnJldm9rZWRfYXQYBSABKA'
-    'NSCXJldm9rZWRBdA==');
+    'NSCXJldm9rZWRBdBIZCgh2b3RlX3NlcRgGIAEoBFIHdm90ZVNlcQ==');
 
 @$core.Deprecated('Use textMessageDescriptor instead')
 const TextMessage$json = {

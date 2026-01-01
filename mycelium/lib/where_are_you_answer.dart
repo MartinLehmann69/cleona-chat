@@ -43,7 +43,13 @@ library;
 
 import 'dart:typed_data';
 
+import 'package:mycelium/code_send_held_now.dart' show handBackOnce;
+import 'package:mycelium/code_send_not_held.dart' show startedByNamedNotHeld;
+import 'package:mycelium/day_key_notice.dart' show DayKeyNotice;
 import 'package:mycelium/envelope.dart' show Address;
+import 'package:mycelium/envelope_prekey.dart' show envelopeFormStage3;
+import 'package:mycelium/mailbox_outbound.dart' show MailboxOutbound;
+import 'package:mycelium/node_helpers.dart' show hexFrom;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_edge.dart' show MailboxEdge;
 import 'package:mycelium/mailbox_pair.dart' show MailboxPair;
@@ -66,9 +72,12 @@ extension WhereAreYouAnswer on Mailbox {
       return false;
     }
     _answered[this]![who] = now;
-    identity.messages.receiptSend(Uint8List(kIdentifierLength), to);
+    // §4.6 "Stage 3 is used … for the acknowledgement that answers a `0x23` (§8.1)" (D-203, owner S470 E-15): the
+    // searcher may be a recovering device that lost the one-time prekeys this device still holds of it.
+    identity.messages.receiptSend(
+        Uint8List(kIdentifierLength), to, null, envelopeFormStage3(identity.postBox, to));
     report?.call('0x23 from ${who.substring(0, 8)} answered: acknowledgement '
-        'with ${ownNeighboursFor(to).length} fixed neighbour(s) on the ordinary way');
+        'with ${ownNeighboursFor(to).length} fixed neighbour(s) on the ordinary way, on stage 3 (§4.6)');
     return true;
   }
 
@@ -89,5 +98,23 @@ extension WhereAreYouAnswer on Mailbox {
     report?.call('0x23 answered by ${who.substring(0, 8)}: what rests for it '
         'goes again (§8.1, D-76)');
     atEdge(only: from);
+    if (startedByNamedNotHeld(node.codeRoute, who, asked)) _placedAgain(from);
+  }
+
+  /// Owner S466 E-13 ("f5 a"; D-192 extended, §9.3): the answer to a `0x23`
+  /// that a sender the recipient named but that did not hold its code
+  /// started (`code_send_not_held.dart`) sends each message to [to] that is
+  /// not acknowledged and whose post box copy is placed or still being
+  /// placed once more on steps 1 and 3, sealed anew under its identifier,
+  /// without a second placing — the way of the recipient's `0x24`
+  /// (`host_codes.dart` `sendAgainSealed`). What rests went with [atEdge]
+  /// above. Each sending at most once ([handBackOnce]).
+  void _placedAgain(Address to) {
+    for (final e in historyFor(to).openOutbounds.toList()) {
+      final s = node.shipmentOf(hexFrom(e.identifier));
+      if (s == null || s.finished || s.placed == false || s.target.signal) continue;
+      if (!handBackOnce(s) || dayKeyNoticeHeldNow(s)) continue; // a day-key notice goes its own way (as sendAgainSealed)
+      sendStepThreeHeldNow(to, s);
+    }
   }
 }

@@ -16,6 +16,18 @@ cmake_policy(SET CMP0063 NEW)
 # Load bundled libraries from the lib/ directory relative to the binary.
 set(CMAKE_INSTALL_RPATH "$ORIGIN/lib")
 
+# By default, "installing" just makes a relocatable bundle in the build
+# directory. Set before any step that can stop the configure (the
+# cleona_translate build below ends in FATAL_ERROR when it fails): a configure
+# that stopped earlier left CMAKE_INSTALL_PREFIX=/usr/local in the cache, and
+# the next run, no longer "initialized to default", installed there —
+# "file INSTALL cannot copy file … to /usr/local/cleona: Permission denied"
+# (S467, vm-deploy after a failed translate build).
+set(BUILD_BUNDLE_DIR "${PROJECT_BINARY_DIR}/bundle")
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+  set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
+endif()
+
 # Root filesystem for cross-building.
 if(FLUTTER_TARGET_PLATFORM_SYSROOT)
   set(CMAKE_SYSROOT ${FLUTTER_TARGET_PLATFORM_SYSROOT})
@@ -81,7 +93,7 @@ add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_net" "${CMAKE_BINARY_DIR}
 # correctness risk, not a cosmetic packaging detail.
 #
 # Deliberately NOT a system libopus-dev dependency the way libsodium is
-# (native/cleona_pow/CMakeLists.txt's find_library(SODIUM_LIB ...)): a distro
+# (a package dependency, scripts/build-linux-packages.sh): a distro
 # package is whatever that distro happens to ship, not a pin, and the other
 # four platforms already build this exact tag from source (see
 # scripts/build-ios-libs.sh's build_libopus(), the template for all three
@@ -139,6 +151,17 @@ add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_voice" "${CMAKE_BINARY_DI
 set(CLEONA_LINK_BUILD_SMOKE OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_link" "${CMAKE_BINARY_DIR}/cleona_link_build")
 
+# === cleona_webrtc (libcleona_webrtc.so) — WebRTC door, D-176 (2) ===
+# Linux is door and caller (S461 E-20 "g-8 b": libwebrtc; S462 E-3). Built
+# from native/cleona_webrtc/ against the pinned libwebrtc m160.8195.0.1 —
+# the first configure loads and verifies it once (scripts/fetch-libwebrtc.sh,
+# a cache outside git) and fails on any hash mismatch; there is no silent
+# skeleton on Linux. Installed into bundle/lib/ — same pattern as
+# cleona_link (install(TARGETS) further down). The library carries
+# libwebrtc, BoringSSL and libc++ inside and exports only cleona_webrtc_*;
+# licence texts: assets/licenses/libwebrtc.txt.
+add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_webrtc" "${CMAKE_BINARY_DIR}/cleona_webrtc_build")
+
 # === liboqs (liboqs.so) — S410, finding I-6 ===
 # Packaged by no distribution Cleona targets, so every Linux bundle carries
 # it. Built from the pinned 0.15.0 source (SHA-256 of the archive, the same
@@ -149,26 +172,88 @@ add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_link" "${CMAKE_BINARY_DIR
 add_subdirectory("${CMAKE_SOURCE_DIR}/liboqs" "${CMAKE_BINARY_DIR}/cleona_oqs_build")
 add_dependencies(${BINARY_NAME} cleona_oqs)
 
-# === cleona_video — NOT wired in (open: BUGFIX_CURRENT.md AV-V0.3 §2) ===
-# docs/SPEC_VOICE_VIDEO_REWORK.md V0.5 (build ownership).
+# === cleona_translate (libcleona_translate.so) — S462 TR-1 ===
+# On-device translation of received posts (v4_2 §21.7a, D-64, D-175):
+# Bergamot + CLD2 behind the C ABI of native/cleona_translate/. The window
+# and the daemon open it from bundle/lib/ (lib/core/translation/
+# bergamot_ffi.dart, AppPaths.bundleLibDir); until S462 no Linux bundle
+# carried it and translation was unavailable on Linux.
 #
-# The real Linux backend exists (native/cleona_video/linux, V1.13, VA-API +
-# V4L2; conformance 34/34 in 3b71b760, 37/0 in bd9fadc4) but is not bundled.
-# Open before wiring it: cross-implementation H.264 interop is unproven, and
-# scripts/build-linux-packages.sh lists no libva/libdrm runtime dependency
-# (BUGFIX_CURRENT.md AV-V1.13). The mock (native/cleona_video/mock) answers
-# every call with a synthetic bitstream and must never reach a release build;
-# scripts/preflight.sh Check "Mock backend not in production build wiring"
-# enforces that this file never names `cleona_video_mock`.
+# Built apart by scripts/build-translate-linux.sh into
+# build/cleona_translate/linux-x86_64/ from the sources
+# scripts/lib/translate-sources.sh pins and verifies — not an
+# add_subdirectory, because the engine's directories overwrite
+# CMAKE_CXX_FLAGS and cache options and would do so inside this build tree
+# (same reason as windows/runner/CMakeLists.txt, cleona_translate.dll).
+# Same rule as the Windows package: built when the library is missing OR
+# its inputs stamp differs from the inputs (`--check`); the script alone
+# knows the inputs. The engine is built with the system's default compiler,
+# as measured in S407-BERGAMOT-PROBE.md (GCC), not with the clang the
+# Flutter tool hands this configure through CC/CXX. The work directory lies
+# in this build tree, so two trees never share one.
+# No hand-placed fallback and no skip: a configure that cannot produce the
+# library fails.
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  message(FATAL_ERROR "cleona_translate: scripts/build-translate-linux.sh builds "
+          "x86_64 only; no Linux bundle for ${CMAKE_SYSTEM_PROCESSOR} is defined.")
+endif()
+set(CLEONA_TRANSLATE_SCRIPT "${CMAKE_SOURCE_DIR}/../scripts/build-translate-linux.sh")
+set(CLEONA_TRANSLATE_LIBRARY
+    "${CMAKE_SOURCE_DIR}/../build/cleona_translate/linux-x86_64/libcleona_translate.so")
+execute_process(COMMAND bash "${CLEONA_TRANSLATE_SCRIPT}" --inputs
+  RESULT_VARIABLE _ct_rc OUTPUT_VARIABLE _ct_inputs OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _ct_rc EQUAL 0 OR NOT _ct_inputs)
+  message(FATAL_ERROR "cleona_translate: ${CLEONA_TRANSLATE_SCRIPT} --inputs failed (exit ${_ct_rc})")
+endif()
+string(REPLACE "\n" ";" _ct_inputs "${_ct_inputs}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_ct_inputs})
+execute_process(COMMAND bash "${CLEONA_TRANSLATE_SCRIPT}" --check
+  RESULT_VARIABLE _ct_rc OUTPUT_VARIABLE _ct_out OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _ct_rc EQUAL 0)
+  message(STATUS "cleona_translate: ${_ct_out} — building with scripts/build-translate-linux.sh")
+  execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env --unset=CC --unset=CXX --unset=CFLAGS
+            --unset=CXXFLAGS --unset=LDFLAGS
+            "BUILD_DIR=${CMAKE_BINARY_DIR}/cleona_translate_work"
+            bash "${CLEONA_TRANSLATE_SCRIPT}"
+    RESULT_VARIABLE _ct_rc)
+  if(NOT _ct_rc EQUAL 0)
+    message(FATAL_ERROR "cleona_translate: scripts/build-translate-linux.sh failed "
+            "(exit ${_ct_rc}); see its output above.")
+  endif()
+  execute_process(COMMAND bash "${CLEONA_TRANSLATE_SCRIPT}" --check
+    RESULT_VARIABLE _ct_rc OUTPUT_VARIABLE _ct_out OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT _ct_rc EQUAL 0)
+    message(FATAL_ERROR "cleona_translate: still not usable after the build: ${_ct_out}")
+  endif()
+endif()
+message(STATUS "cleona_translate: ${_ct_out}")
+
+# === cleona_video (libcleona_video.so) — VA-API + V4L2 (S461 V-6) ===
+# The Linux backend (native/cleona_video/linux; conformance 34/34 in
+# 3b71b760, 37/0 in bd9fadc4) runs in the WINDOW process: camera, codec and
+# the remote picture of a desktop call live there, the daemon passes the
+# frames through (v4_2 §17.5, norm text N-1; lib/core/ipc/ipc_video_relay.dart).
+# Installed into bundle/lib/ like cleona_voice — install(TARGETS) further
+# down, after the bundle wipe. Build dependency: libva-dev (libva, libva-drm).
+# Runtime: libva2 and libva-drm2 are linked (the ELF part of
+# scripts/build-linux-packages.sh finds them); the VA driver of the GPU is
+# opened at run time and is not linked, so it is not derived from the bundle
+# and stands in that script by name.
 #
-# Shape when wiring, same as cleona_voice above:
-#   add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_video" "${CMAKE_BINARY_DIR}/cleona_video_build")
-#   install the `cleona_video` target (NOT `cleona_video_mock`)
-#   into ${INSTALL_BUNDLE_LIB_DIR}, same pattern as cleona_net below.
-# CMake options: V0.3 asked for -DCLEONA_VIDEO_BUILD_MOCK=OFF and
-# -DCLEONA_VIDEO_BUILD_SMOKE=OFF; the cleona_voice block above instead keeps
-# MOCK at its default ON for the conformance harness. Decide consistently
-# when wiring.
+# Same posture as cleona_voice above: SMOKE off, MOCK at its default ON so
+# the conformance harness (native/cleona_video/test) has a library to link
+# against. The mock (native/cleona_video/mock) answers every call with a
+# synthetic bitstream and is never installed — this file installs only the
+# real target and never names the mock (scripts/preflight.sh, check
+# "Mock backend not in production build wiring").
+#
+# Not proven: cross-implementation H.264 interop of this encoder's inter
+# frames (native/cleona_video/linux/cleona_video_linux.c, "KNOWN
+# LIMITATION") — measured only with a device that has a camera and a
+# hardware codec (D-117).
+set(CLEONA_VIDEO_BUILD_SMOKE OFF CACHE BOOL "" FORCE)
+add_subdirectory("${CMAKE_SOURCE_DIR}/../native/cleona_video" "${CMAKE_BINARY_DIR}/cleona_video_build")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
@@ -189,12 +274,7 @@ include(flutter/generated_plugins.cmake)
 
 
 # === Installation ===
-# By default, "installing" just makes a relocatable bundle in the build
-# directory.
-set(BUILD_BUNDLE_DIR "${PROJECT_BINARY_DIR}/bundle")
-if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-  set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
-endif()
+# BUILD_BUNDLE_DIR and the install prefix are set at the top of this file.
 
 # Start with a clean build bundle directory every time.
 install(CODE "
@@ -228,6 +308,21 @@ install(TARGETS cleona_voice_apm LIBRARY DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 
 # cleona_link — same install pattern as cleona_net.
 install(TARGETS cleona_link LIBRARY DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
+# cleona_translate (S462 TR-1) — built above by scripts/build-translate-linux.sh.
+# Keep this on ONE line: scripts/release-build.sh
+# (derive_linux_bundle_lib_targets) reads the RENAME of this form as a
+# bundle target, so a bundle without the file is refused.
+install(FILES "${CLEONA_TRANSLATE_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" RENAME "libcleona_translate.so" COMPONENT Runtime)
+
+# cleona_video (S461 V-6) — the real backend only, same install pattern as
+# cleona_net; video_pipeline.dart looks for it in bundle/lib/.
+install(TARGETS cleona_video LIBRARY DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
+# cleona_webrtc — same install pattern as cleona_link.
+install(TARGETS cleona_webrtc LIBRARY DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
 # liboqs (S410, I-6) — the real file under the name the loader opens; one

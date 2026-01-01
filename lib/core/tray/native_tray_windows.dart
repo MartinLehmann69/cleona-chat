@@ -171,7 +171,7 @@ String trayMenuSpec({
 /// — the return value was discarded, `init` reported `true` as soon as
 /// `CreateWindowExW` had succeeded, and `service_daemon.dart` thereupon printed
 /// "Tray icon: OK". Measured on 06.09.2026 on the
-/// Windows build VM 192.168.10.74:
+/// Windows build VM 192.0.2.74:
 ///
 ///   12:09:13.901399 [INFO ] [daemon] Tray icon: OK (icon: …app_icon_beta.ico)
 ///   PS> Get-Process cleona-daemon | Select Id,SessionId -> 5156, session 0

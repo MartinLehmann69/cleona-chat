@@ -12,8 +12,8 @@
 /// ([ManifestCompartment.check]) and by the holder ([manifestVerifier]).
 ///
 /// Asking happens at the moments at which the node asks the
-/// post box anyway — start, network change, app opened, new neighbour —
-/// and NEVER on a clock. Whoever calls [ManifestCompartment.ask] is the moment; this
+/// post box anyway — start, network change, app opened (no longer a new
+/// neighbour, D-202) — and NEVER on a clock. Whoever calls [ManifestCompartment.ask] is the moment; this
 /// file knows no timer.
 ///
 /// ── READ, NEVER DELETED (V-1 variant B, S388) ───────────────────────

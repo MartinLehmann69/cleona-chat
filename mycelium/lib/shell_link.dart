@@ -217,6 +217,39 @@ class Link {
   /// leaves with this link.
   (Uint8List, DateTime)? replaced;
 
+  /// Address → the link that gave way there to this one without a handshake
+  /// (`roamReceive`, `shell_counterpart.dart`): its key still opens packets
+  /// from there, because the counterpart seals under it until it has this
+  /// node's answer (§11.8.6, §11.8.7). [asked]: the path request of §11.8.6
+  /// runs. At most one per address (`keepAside`, `shell_replaced.dart`).
+  final Map<String, ({Link link, bool asked})> aside = {};
+
+  /// The order in which this node's links were agreed: of two links of one
+  /// counterpart the higher number is the newer (S469 K-2, K-4). A count,
+  /// not a time: the clock of the device may be set back.
+  final int born = _born++;
+  static int _born = 0;
+
+  /// Address → the OLDER link there, under which a packet of this link's
+  /// counterpart came although this one stands (`readOlder`,
+  /// `shell_counterpart.dart`): both are links of one node. The first
+  /// packet under this link puts it there as well ([heardUnder]).
+  final Map<String, Link> older = {};
+
+  /// Whether a packet opened under [receiveKey] at an address this link
+  /// stands under: the counterpart seals under it ([heardUnder]).
+  bool opened = false;
+
+  /// The addresses to which this node's own handshakes still ran when this
+  /// link was set up: each sets up its link later here, but possibly earlier
+  /// at the counterpart — [born] then says different things at the two ends
+  /// (`handshakesCrossed`, `shell_counterpart.dart`).
+  final Set<String> beside = {};
+
+  /// The addresses asked under this link whether they are its counterpart's
+  /// (`shell_asked.dart`): once per address and link. Leaves with the link.
+  final Set<String> asked = {};
+
   Link(this.sendKey, this.receiveKey, this.heard)
       : last = heard,
         lastReal = heard;
@@ -224,8 +257,15 @@ class Link {
 
 /// Called for every real, non-empty packet sent on [l] ([kCompanionAfter]).
 /// A second real packet in the same turn cancels a waiting companion;
-/// otherwise [sendEmpty] runs once the turn is over.
-void companion(Link l, DateTime now, void Function() sendEmpty) {
+/// otherwise [sendEmpty] runs once the turn is over. [trace] is told, for a
+/// counterpart silent that long, what became of its companion.
+void companion(Link l, DateTime now, void Function() sendEmpty,
+    {void Function(String line)? trace}) {
+  if (trace != null && now.difference(l.heard) > kCompanionAfter) {
+    trace('heard ${now.difference(l.heard).inMilliseconds} ms ago under the '
+        'link of ${l.born}, companion '
+        '${l.companionPending ? 'cancelled by a second packet' : l.companionSpent ? 'spent' : 'follows'}');
+  }
   if (l.companionPending) {
     l.companionPending = false;
     return;

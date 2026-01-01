@@ -213,7 +213,7 @@ abstract final class LogRedaction {
   /// A foreign home directory — one that is not the own and
   /// therefore does not go via [registerPath]. Measured on 06.09.2026:
   /// in the crash log of a run with `HOME=/tmp/...` there nonetheless stood
-  /// `/home/claude/flutter/bin/...`, because the load path of the native
+  /// `/home/<user>/flutter/bin/...`, because the load path of the native
   /// libraries comes from the compiler path. Only the
   /// user segment is replaced; the rest of the path carries the
   /// diagnostics.

@@ -88,6 +88,9 @@ typedef Answered = Address?;
 /// an answer — the neighbourhood, which stamps it (§11.8.4).
 typedef AddressAnswered = void Function(InternetAddress a, int port);
 
+/// Who learns that [a]:[port] was declared failed ([Silence.onDeclared]).
+typedef AddressDeclared = void Function(InternetAddress a, int port);
+
 class Silence {
   final AddressesOf _addressesOf;
   final AddressFailed _failed;
@@ -99,6 +102,11 @@ class Silence {
   /// [failedAddress]. Set by the host (`host_network.dart`), which stamps
   /// only an address its list holds; unset, an answer stamps nothing.
   AddressAnswered? onAnswered;
+
+  /// Who else learns that an address was declared failed here — also one the
+  /// shell declared after a handshake ([failedAddress] with 'handshake',
+  /// `node_split.dart`). Only what counted (D-68).
+  final List<AddressDeclared> onDeclared = [];
 
   /// Counters for probes and the network statistics (§25) — read only.
   int asked = 0;
@@ -143,7 +151,8 @@ class Silence {
   /// [send] returning [SendEnd.unreachable] means the handshake towards that
   /// address got no answer to its own sendings (`Shell`, the same rule): the
   /// address has failed without further repeats. [SendEnd.refused] means the
-  /// node's own bound took nothing (§20.2): the request ends without blame.
+  /// node's own bound took nothing (§20.2), [SendEnd.withdrawn] that its
+  /// sending ended before it left (§7.1): the request ends without blame.
   /// [SendEnd.unconfirmed] means a transmission of several parts got neither
   /// end mark nor request (§11.3): that sending stayed without an answer.
   ///
@@ -156,6 +165,13 @@ class Silence {
   /// answer comes over a path of unknown length (RFC 3261 §17.1.1.2, Timer A:
   /// starts at T1, doubles at every retransmission). Only the call
   /// invitation on step 3 asks for it (§17.2, `ladder.dart`).
+  ///
+  /// [onFailed]: called, before the request ends, for an address this
+  /// request declared failed — not where nothing is declared (D-68: no other
+  /// neighbour confirmed the same way), which `null` alone does not tell
+  /// apart. Not called for a [send] that reports [SendEnd.unreachable]: that
+  /// address the shell declared, and [onDeclared] of the node's one instance
+  /// tells it.
   Future<Answered> ask(
     Future<Object?> answer, {
     required InternetAddress to,
@@ -167,6 +183,7 @@ class Silence {
     bool Function()? cancelled,
     String what = 'request',
     bool evidence = true,
+    void Function()? onFailed,
   }) async {
     asked++;
     var done = false, withValue = false;
@@ -207,7 +224,7 @@ class Silence {
             t.cancel();
           }
           if (done) return answeredAt(a, p);
-          if (end == SendEnd.refused) return null;
+          if (end == SendEnd.refused || end == SendEnd.withdrawn) return null;
           // The handshake had its sendings, and the shell has declared the
           // address (`Shell.onSilent`): on to the next one.
           if (end == SendEnd.unreachable) {
@@ -227,7 +244,9 @@ class Silence {
       } finally {
         if (inSilence) _quiet(k, -1);
       }
-      if (!shellDeclared && evidence) failedAddress(a, p, what);
+      if (!shellDeclared && evidence && failedAddress(a, p, what)) {
+        onFailed?.call();
+      }
     }
     return null;
   }
@@ -241,13 +260,19 @@ class Silence {
   /// [a]:[port] has failed: a packet and its repeats, or a handshake and its
   /// repeats, stayed without an answer (§11.3a). The readiness decides
   /// whether that counts (another neighbour confirmed the same way, D-68)
-  /// and removes it.
-  void failedAddress(InternetAddress a, int port, [String what = 'request']) {
+  /// and removes it. Returns whether it counted.
+  bool failedAddress(InternetAddress a, int port, [String what = 'request']) {
     final counted = _failed(a, port, silentNow: _silent.keys.toSet());
     if (counted) addressesFailed++;
     _report?.call('Silence: ${a.address}:$port — $what and its '
         '$kRepeatsAtMost repeats without an answer'
         '${counted ? ' — address failed' : ' — nothing declared failed (no other neighbour confirmed the same way)'}');
+    if (counted) {
+      for (final f in onDeclared) {
+        f(a, port);
+      }
+    }
+    return counted;
   }
 
   /// Whether [answer] completes within [wait].

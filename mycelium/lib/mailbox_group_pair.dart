@@ -10,22 +10,17 @@
 ///
 /// ── A GROUP PAIR IS NOT A CONTACT ───────────────────────────────────────
 ///
-/// It lives in its own store (`memory_group_pair.dart`, E5 = b), not in the
-/// contact list — so [Mailbox.contacts], the contact seats
-/// (`host_contact_seats.dart`: a group pair never takes a fixed seat, §5.2),
-/// the search call and the three route sources (`mailbox.dart`) never see
-/// it. It has no route: its legs go by code and post box only. What it may
-/// carry into the application is the application's gate (§15.7: group types
-/// naming a shared group); mycelium only knows WHO it is.
+/// It lives in its own store (`memory_group_pair.dart`, E5 = b): [Mailbox.contacts], the contact
+/// seats (a group pair never takes a fixed seat, §5.2), the search call and the route sources
+/// never see it. Its legs go by code and post box only; what it may carry into the application
+/// is the application's gate (§15.7); mycelium only knows WHO it is.
 ///
 /// ── WHEN IT ARISES AND ENDS ─────────────────────────────────────────────
 ///
-/// A seed that arrives before the pair can be formed WAITS ([groupPairSeed])
-/// — before the own explicit join, or before the co-member's self-signed
-/// address is known (§16.2.2 "only then are its group pairs formed"). The
-/// application forms the pair ([groupPairRemember]) and ends it per group
-/// ([groupPairLeave]); with the last group the pair, its codes and its day
-/// keys are gone. (A separate file: `mailbox.dart` stands at the line limit.)
+/// A seed that arrives before the pair can be formed WAITS ([groupPairSeed]) — before the own
+/// join or the co-member's self-signed address (§16.2.2). The application forms the pair
+/// ([groupPairRemember]) and ends it per group ([groupPairLeave]); with the last group the pair,
+/// its codes and its day keys are gone.
 library;
 
 import 'dart:typed_data';
@@ -159,6 +154,11 @@ extension MailboxGroupPair on Mailbox {
         null => '',
       };
 
+  /// An `s_AB` for [identifier] in [group] waits or the pair carries [group] (S457 LC-9).
+  bool groupPairSeedHeld(Uint8List group, Uint8List identifier) =>
+      (_store?.seeds.containsKey(GroupPairStore.seedKey(_hex(group), _hex(identifier))) ?? false) ||
+      (_store?.pairs[_hex(identifier)]?.groupSeeds.containsKey(_hex(group)) ?? false);
+
   /// An `s_AB` for the co-member [identifier] in [group] arrived in an
   /// invitation leg (§16.2.2). It waits until [groupPairRemember] forms the
   /// pair or adds [group] to it. A contact keeps its own `s_AB` and ignores
@@ -203,7 +203,7 @@ extension MailboxGroupPair on Mailbox {
       if (s != null) known.groupSeeds.putIfAbsent(g, () => s);
       if (!known.groupSeeds.containsKey(g)) return false;
       _adopt(known, a);
-      _neighboursTake(known, neighbours);
+      if (s != null || known.neighbours.isEmpty) _neighboursTake(known, neighbours); // else a late copy (§9.2)
       store.save();
       if ('${_hex(known.pairRandom)}${_groupPairInboundKey(id)}' != before) {
         node.codeRoute.codesChanged();
@@ -243,51 +243,51 @@ extension MailboxGroupPair on Mailbox {
   /// [group] no longer carries the co-members outside [keep] (identifiers,
   /// hex; `null`: none of them — the own identity left the group). A pair
   /// without any group ends: its codes and day keys are gone (§4.3 "ends
-  /// when no shared group carries it"). Waiting seeds of [group] outside
-  /// [keep] go too. Returns the number of pairs that ended.
-  int groupPairLeave(Uint8List group, {Set<String>? keep}) {
+  /// when no shared group carries it"). Waiting seeds of [group] outside [keep] go too,
+  /// unless [seedsToo] is false (a short list, §16.2.2). Returns the pairs that ended.
+  int groupPairLeave(Uint8List group, {Set<String>? keep, bool seedsToo = true}) {
     final store = _store;
     if (store == null) return 0;
     final g = _hex(group);
-    var changed = false;
-    final inbound = {
-      for (final id in store.pairs.keys) id: _groupPairInboundKey(id),
-    };
-    final ended = <String>[];
-    for (final e in store.pairs.entries) {
-      if (keep != null && keep.contains(e.key)) continue;
-      if (!e.value.groupSeeds.containsKey(g)) continue;
-      e.value.groupSeeds.remove(g);
-      e.value.heard.remove(g); // D-131: no longer a group it may send under
-      changed = true;
-      if (e.value.groupSeeds.isEmpty) ended.add(e.key);
-    }
-    for (final id in ended) {
+    final inbound = {for (final id in store.pairs.keys) id: _groupPairInboundKey(id)};
+    final left = [
+      for (final e in store.pairs.entries)
+        if (!(keep?.contains(e.key) ?? false) && e.value.groupSeeds.containsKey(g)) e,
+    ];
+    // §9.3: a pair another group still carries — not a contact, which has its own `s_AB`.
+    final stay = [
+      for (final MapEntry(key: id, value: p) in left)
+        if (p.groupSeeds.length > 1 && contactOrNull(id) == null) p.address,
+    ]..forEach((a) => placingsGo(only: a)); // before the seed goes
+    var ended = 0;
+    for (final MapEntry(key: id, value: p) in left) {
+      p.groupSeeds.remove(g);
+      p.heard.remove(g); // D-131: no longer a group it may send under
+      if (p.groupSeeds.isNotEmpty) continue;
       store.pairs.remove(id);
-      peerEnd(id); // its history and prekeys end with it (S401 U-11, §4.6)
+      if (contactOrNull(id) == null) peerEnd(id); // S401 U-11, §4.6; a contact keeps history and prekeys (§15.9)
       report?.call('group pair ${id.substring(0, 8)} ended');
+      ended++;
     }
     final before = store.seeds.length;
-    store.seeds.removeWhere((k, _) =>
-        k.startsWith('$g:') && (keep == null || !keep.contains(k.substring(g.length + 1))));
-    if (changed || store.seeds.length != before) store.save();
-    // Another group's seed may be the pair's `s_AB` now, and the seeds it
-    // arrives under are fewer: its codes changed.
-    final codes = store.pairs.keys
-        .any((id) => _groupPairInboundKey(id) != inbound[id]);
-    if (ended.isNotEmpty || codes) node.codeRoute.codesChanged();
-    return ended.length;
+    store.seeds.removeWhere((k, _) => k.startsWith('$g:') &&
+        (keep == null || (seedsToo && !keep.contains(k.substring(g.length + 1)))));
+    if (left.isNotEmpty || store.seeds.length != before) store.save();
+    // Another group's seed may be the pair's `s_AB` now, and the seeds it arrives under are fewer.
+    if (ended > 0 || store.pairs.keys.any((id) => _groupPairInboundKey(id) != inbound[id])) node.codeRoute.codesChanged();
+    for (final a in stay) { giveUpAgain(only: a, reseal: true); } // under the seed that stays
+    return ended;
   }
 
   /// Sends [content] to the group pair [identifier] — by code and post box
   /// only: a group pair has no route and no search call (`mailbox.dart`,
   /// "exactly three sources"). Throws [MailboxError] for an unknown pair.
-  Outbound groupPairSend(String identifier, Uint8List content) {
+  Outbound groupPairSend(String identifier, Uint8List content, {bool acknowledges = false}) {
     final p = groupPairOrNull(identifier) ??
         (throw MailboxError('no group pair $identifier'));
     // Through the one entrance of the outbound: the placing of this leg is
     // remembered on its own entry (`mailbox_outbound.dart`, §9.3).
-    final outbound = dispatch(p.address, content, null);
+    final outbound = dispatch(p.address, content, null, acknowledges: acknowledges);
     historyFor(p.address).append(HistoryEntry(
       identifier: outbound.identifier,
       outgoing: true,
@@ -317,13 +317,13 @@ extension MailboxGroupPair on Mailbox {
   bool groupPairNoticeAccept(Inbound e, int today) {
     final p = groupPairOrNull(identifierFrom(e.from));
     if (p == null || e.kind != kinds.kDayKey) return false;
-    if (keysPassedOver(e)) return true; // D-161 (§8.2): only under a signature
+    if (keysPassedOver(e)) { report?.call('group pair ${identifierFrom(e.from).substring(0, 8)}: day keys under the tag alone — passed over (D-161, §4.4.3)'); return true; }
     final first = p.dayKey.isEmpty;
     p.dayKey = dayKeysMerge(p.dayKey, dayKeyRead(e.content), today);
     _store!.save();
-    // EDGE "the pair's first day keys arrived" (§8.2, S398 N-1a): the
-    // counterpart formed the pair after our notice, which then found no code
-    // and was lost. One notice, no clock; only while ours has no receipt.
+    // EDGE "the pair's first day keys arrived" (§8.2 "new group pair", §9.3; S398 N-1a, S459 L2-15b): what rests for the
+    // pair goes again as at every edge (`mailbox_edge.dart`), then our notice while unreceipted. Once per pair, no clock.
+    if (first) giveUpAgain(only: p.address);
     if (first && p.dayKeySent == null) dayKeyDistribute(only: p.address);
     return true;
   }

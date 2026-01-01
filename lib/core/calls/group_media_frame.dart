@@ -47,7 +47,7 @@
 ///
 /// The case nevertheless does not fall through silently: a wrongly attributed
 /// frame is opened with the wrong `send_key`, the AEAD tag does not
-/// match, and `AudioMixer._decryptFrame` discards it. **Misattribution
+/// match, and `SenderKeyring.open` discards it. **Misattribution
 /// costs frames, it does not produce wrong playback.** That is the
 /// promise of this format — no more.
 ///

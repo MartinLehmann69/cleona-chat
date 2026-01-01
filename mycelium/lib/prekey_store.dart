@@ -56,7 +56,12 @@ final class PrekeyOpened {
   /// When the envelope was opened — the 15 days run from here.
   final DateTime at;
 
-  PrekeyOpened(this.hash, this.identifier, this.at) {
+  /// The display mark of the acknowledgement that went for it (§21.5.5;
+  /// `true`: withheld, `null`: none) — a second copy is acknowledged with the
+  /// same. Not in the 48 B: [PrekeyRecord.openedSaid].
+  final bool? withheld;
+
+  PrekeyOpened(this.hash, this.identifier, this.at, [this.withheld]) {
     if (hash.length != kOpenedHashLength) {
       throw ArgumentError.value(hash.length, 'hash', 'must be 32 bytes');
     }
@@ -92,6 +97,12 @@ final class PrekeyOpened {
     );
   }
 }
+
+/// Whether a mark carries no message identifier (zeros): the acceptance of a
+/// first contact, or an envelope another own device opened (§14.3
+/// "Consumption") — a copy of it is discarded without an acknowledgement.
+bool openedWithoutIdentifier(Uint8List identifier) =>
+    identifier.every((b) => b == 0);
 
 /// The stored length of one [PrekeyOpened].
 const int kOpenedStoredLength =
@@ -134,14 +145,31 @@ final class PrekeyRecord {
     return out;
   }
 
-  /// The marks out of [openedBytes], or `null` if they do not read.
-  static List<PrekeyOpened>? openedFrom(Uint8List b) {
+  /// The display marks beside [openedBytes], one character per mark in the
+  /// same order (`s` shown, `w` withheld, `-` none); `null` if none has one.
+  /// A field of its own, because 4.2.10 refuses marks that are not 48 B each
+  /// and then drops the whole record; a field it does not know it passes over.
+  String? openedSaid() => opened.every((m) => m.withheld == null)
+      ? null
+      : [for (final m in opened) _said[m.withheld]].join();
+
+  static const Map<bool?, String> _said = {null: '-', false: 's', true: 'w'};
+
+  /// The marks out of [openedBytes], or `null` if they do not read. [said]:
+  /// [openedSaid]; one that does not fit the marks says nothing.
+  static List<PrekeyOpened>? openedFrom(Uint8List b, [String? said]) {
     if (b.length % kOpenedStoredLength != 0) return null;
+    final fits = said != null && said.length * kOpenedStoredLength == b.length;
     final out = <PrekeyOpened>[];
     for (var o = 0; o < b.length; o += kOpenedStoredLength) {
       final m = PrekeyOpened.fromBytes(b, o);
       if (m == null) return null;
-      out.add(m);
+      final w = switch (fits ? said[o ~/ kOpenedStoredLength] : '-') {
+        's' => false,
+        'w' => true,
+        _ => null,
+      };
+      out.add(w == null ? m : PrekeyOpened(m.hash, m.identifier, m.at, w));
     }
     return out;
   }
@@ -169,6 +197,13 @@ abstract interface class PrekeyStore {
 
   /// Keeps the identity's own round.
   void roundKeep(int round);
+
+  /// The day of issue up to which no batch of a peer is taken (§4.6, §14.3;
+  /// `prekey_take_after.dart`), 0 if none was kept.
+  int takeAfter();
+
+  /// Keeps that day.
+  void takeAfterKeep(int day);
 }
 
 /// The records in memory — for a caller without a store: the lab daemon
@@ -180,6 +215,7 @@ abstract interface class PrekeyStore {
 class PrekeyStoreMemory implements PrekeyStore {
   final Map<String, PrekeyRecord> _byPair = {};
   int _round = 0;
+  int _takeAfter = 0;
 
   PrekeyStoreMemory();
 
@@ -214,6 +250,12 @@ class PrekeyStoreMemory implements PrekeyStore {
 
   @override
   void roundKeep(int round) => _round = round;
+
+  @override
+  int takeAfter() => _takeAfter;
+
+  @override
+  void takeAfterKeep(int day) => _takeAfter = day;
 }
 
 /// Per registration ([MailboxDetails]) — given before the mailbox exists,

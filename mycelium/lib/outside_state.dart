@@ -84,8 +84,11 @@ class OutsideState {
   final String publicHex;
 
   /// The x-only public key (32 B) — what an issued card carries as its
-  /// publisher key (§15.2) while [publishedAt] holds.
-  Uint8List get publicKey => secp256k1PubkeyFromSecret(secret);
+  /// publisher key (§15.2) while [publishedAt] holds. Derived once and
+  /// always this one instance: every `0x25` of a publishing node reads it
+  /// (§8.1), and one derivation is a pure-Dart scalar multiplication on the
+  /// main loop. Read-only: its readers copy it into the packet or the card.
+  final Uint8List publicKey;
 
   /// Does a record of this node stand at the relays at [now] (Unix
   /// seconds)? One was deposited, not withdrawn, and its day (§11.9
@@ -126,8 +129,11 @@ class OutsideState {
   /// `null`.
   int? lastCreated;
 
-  OutsideState._(this._records, this.secret)
-      : publicHex = hexFrom(secp256k1PubkeyFromSecret(secret));
+  OutsideState._(DeviceRecords? records, Uint8List secret)
+      : this._keyed(records, secret, secp256k1PubkeyFromSecret(secret));
+
+  OutsideState._keyed(this._records, this.secret, this.publicKey)
+      : publicHex = hexFrom(publicKey);
 
   /// The state from [records], or a fresh key if none lies
   /// there. The fresh one is NOT saved immediately: a node behind CGNAT

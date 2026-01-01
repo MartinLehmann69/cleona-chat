@@ -58,6 +58,7 @@ extension MailboxPrekeys on Mailbox {
         idOf: identifierFrom,
         report: report,
         roundChanged: prekeyRoundChanged); // §9.3, U-28 (`prekey_round.dart`)
+    prekeys.held.roundGoes = prekeyRoundGoes; // §9.3: before the record
     port.onOpened = (sender, oneTime, timing) {
       prekeysShown(identifierFrom(sender));
       rider.counted(sender, oneTime, timing); // stage 3 notes a batch due (§4.6 item 1)
@@ -67,7 +68,8 @@ extension MailboxPrekeys on Mailbox {
     envelopeUnopenedWire(identity.postBox, rider.unopened); // P11: log only
     messagePrekeysWire(identity.postBox, rider);
     firstContactPrekeysWire(identity.postBox, prekeys,
-        own: () => _c.own, shown: prekeysShown, report: report); // §15.5, P7
+        own: () => _c.own, shown: prekeysShown,
+        roundChanged: prekeyRoundChanged, report: report); // §15.5, P7; §9.3
     node.addCollectEdge((_, __) => rider.edge()); // §8.2 edges: an unconfirmed batch rides again
   }
 

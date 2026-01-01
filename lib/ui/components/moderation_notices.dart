@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/service/moderation_registration_info.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// Whether the role registration is attached to the network. While it was
 /// not (owner S443 E-2), switching on "over 18" created no registration and
@@ -51,14 +52,11 @@ String registrationStatusText(ModerationRegistrationInfo info,
   });
 }
 
-/// Date and time of [at] in local time — the live network counts days, the
-/// beta network minutes (§16.4 "Beta network"), so the time is shown too.
-String formatModerationInstant(BuildContext context, DateTime at) {
-  final m = MaterialLocalizations.of(context);
-  final local = at.toLocal();
-  return '${m.formatMediumDate(local)} '
-      '${m.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
-}
+/// Date and time of [at] in local time, in the app's language — the live
+/// network counts days, the beta network minutes (§16.4 "Beta network"),
+/// so the time is shown too.
+String formatModerationInstant(DateTime at, AppLocale locale) =>
+    df.formatDateTimeNumeric(at.toLocal(), locale);
 
 /// The registration state of this identity's role pseudonym, read once per
 /// [refreshToken] change from the service.
@@ -99,7 +97,7 @@ class _ModerationRegistrationTileState
           subtitle: info == null
               ? null
               : Text(registrationStatusText(info, locale,
-                  (at) => formatModerationInstant(context, at))),
+                  (at) => formatModerationInstant(at, locale))),
         );
       },
     );
@@ -122,6 +120,15 @@ String? badgeLabelKey(int level) => switch (level) {
       1 => 'bad_badge_questionable',
       2 => 'bad_badge_misleading',
       _ => 'bad_badge_permanent',
+    };
+
+/// The badge stage a `getChannelModerationInfo` answer names; 0 for none.
+int badgeStageOfInfo(Map<String, dynamic> info) =>
+    switch (info['badBadgeLevel']) {
+      'questionable' => 1,
+      'repeatedly_misleading' => 2,
+      'permanent' => 3,
+      _ => 0,
     };
 
 /// The bad badge of a channel; nothing for stage 0.

@@ -221,6 +221,202 @@ class PortMapper {
     return null;
   }
 
+  // ── The quiet door's TCP 443 (S457 A, E-17 A-F2) ───────────────────
+  //
+  // A door asks the router that granted the data port's mapping for TCP
+  // [doorExternalPort] → its listener, with ONE request ([mapDoor]) — and
+  // only in a generation in which that mapping stands, so only after an
+  // edge at which the router was asked anyway (start, network change, §7.3);
+  // never twice in one generation. It is renewed with the data port's
+  // mapping, by one request on the same timer (no clock of its own), and
+  // torn down with it ([stop]). A router without a data port mapping is
+  // not asked for the door: the request would cost a packet the edge did
+  // not already cost.
+
+  /// The external port a door asks for.
+  static const int doorExternalPort = 443;
+
+  int? _doorInternal;
+  int _doorAskedIn = -1;
+  bool _doorMapped = false;
+
+  /// The router granted TCP [doorExternalPort] to the door in this
+  /// generation — the evidence "the door is open from outside" a router can
+  /// give (`HostDoor.openEvidenced`).
+  bool get doorMapped => _doorMapped && hasMapping;
+
+  /// Asks the router of the standing mapping for TCP [doorExternalPort] →
+  /// [internalPort] (the port the door's listener bound). One request per
+  /// generation; `false` without a standing mapping or on a refusal.
+  Future<bool> mapDoor(int internalPort) async {
+    final m = _activeMapping;
+    if (_disposed || m == null || !hasMapping) return false;
+    if (_doorAskedIn == _generation && _doorInternal == internalPort) {
+      return _doorMapped;
+    }
+    final gen = _doorAskedIn = _generation;
+    _doorInternal = internalPort;
+    _doorMapped = false;
+    final ok = await _doorRequest(m, internalPort, requestedLifetime);
+    if (_disposed || gen != _generation) return false;
+    _doorMapped = ok;
+    _log?.call('Door: TCP $doorExternalPort at the router '
+        '${ok ? 'granted' : 'not granted'} (via $_mappingSource)');
+    return ok;
+  }
+
+  /// The door closed: its mapping is torn down (one request), and the next
+  /// door asks anew.
+  Future<void> unmapDoor() async {
+    final m = _activeMapping;
+    final internal = _doorInternal;
+    final had = _doorMapped;
+    _doorMapped = false;
+    _doorInternal = null;
+    _doorAskedIn = -1;
+    if (!had || m == null || internal == null) return;
+    await _doorTearDown(m, internal);
+  }
+
+  Future<bool> _doorRequest(PortMappingResult m, int internal, int lifetime) {
+    if (_mappingSource == 'upnp') {
+      return _upnp.requestTcp(
+        internalPort: internal,
+        externalPort: doorExternalPort,
+        knownDevices: _upnp.lastDiscoveredDevices,
+        leaseDuration: lifetime,
+      );
+    }
+    final gw = m.gatewayIp;
+    if (gw == null) return Future.value(false);
+    return _natPmp.requestTcp(
+      gatewayIp: gw,
+      grantedBy: m.grantedBy,
+      internalPort: internal,
+      externalPort: doorExternalPort,
+      lifetime: lifetime,
+    );
+  }
+
+  Future<void> _doorTearDown(PortMappingResult m, int internal) async {
+    try {
+      if (_mappingSource == 'upnp') {
+        await _upnp.deleteMapping(
+          externalPort: doorExternalPort,
+          protocol: 'TCP',
+          knownDevices: _upnp.lastDiscoveredDevices,
+        );
+      } else if (m.gatewayIp != null) {
+        await _natPmp.requestTcp(
+          gatewayIp: m.gatewayIp!,
+          grantedBy: m.grantedBy,
+          internalPort: internal,
+          externalPort: doorExternalPort,
+          lifetime: 0,
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// With the renewal of the data port's mapping: the door's, one request
+  /// (and the WebRTC door's, one more, S461).
+  Future<void> _doorRenew(PortMappingResult m) async {
+    await _webrtcDoorRenew(m);
+    final internal = _doorInternal;
+    if (!_doorMapped || internal == null) return;
+    _doorMapped = await _doorRequest(m, internal, requestedLifetime);
+  }
+
+  // ── The WebRTC door's own UDP port (S461 E-24 "g-14 b") ─────────────────
+  //
+  // The same rule as the door's 443 above: asked of the router that granted
+  // the data port's mapping, once per generation, renewed by one request on
+  // the data port's timer, torn down with it. External port = the door's own
+  // port (it stands in the door's entries), UDP.
+
+  int? _webrtcPort;
+  int _webrtcAskedIn = -1;
+  bool _webrtcDoorMapped = false;
+
+  /// The router granted the WebRTC door's UDP port in this generation.
+  bool get webrtcDoorMapped => _webrtcDoorMapped && hasMapping;
+
+  /// Asks the router of the standing mapping for UDP [port] → [port]. One
+  /// request per generation; `false` without a standing mapping.
+  Future<bool> mapWebrtcDoor(int port) async {
+    final m = _activeMapping;
+    if (_disposed || m == null || !hasMapping) return false;
+    if (_webrtcAskedIn == _generation && _webrtcPort == port) {
+      return _webrtcDoorMapped;
+    }
+    final gen = _webrtcAskedIn = _generation;
+    _webrtcPort = port;
+    _webrtcDoorMapped = false;
+    final ok = await _webrtcRequest(m, port, requestedLifetime);
+    if (_disposed || gen != _generation) return false;
+    _webrtcDoorMapped = ok;
+    _log?.call('WebRTC door: UDP $port at the router '
+        '${ok ? 'granted' : 'not granted'} (via $_mappingSource)');
+    return ok;
+  }
+
+  /// The WebRTC door closed: its mapping is torn down (one request).
+  Future<void> unmapWebrtcDoor() async {
+    final m = _activeMapping;
+    final port = _webrtcPort;
+    final had = _webrtcDoorMapped;
+    _webrtcDoorMapped = false;
+    _webrtcPort = null;
+    _webrtcAskedIn = -1;
+    if (!had || m == null || port == null) return;
+    try {
+      if (_mappingSource == 'upnp') {
+        await _upnp.deleteMapping(
+          externalPort: port,
+          protocol: 'UDP',
+          knownDevices: _upnp.lastDiscoveredDevices,
+        );
+      } else if (m.gatewayIp != null) {
+        await _natPmp.requestTcp(
+          gatewayIp: m.gatewayIp!,
+          grantedBy: m.grantedBy,
+          internalPort: port,
+          externalPort: port,
+          lifetime: 0,
+          udp: true,
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _webrtcRequest(PortMappingResult m, int port, int lifetime) {
+    if (_mappingSource == 'upnp') {
+      return _upnp.requestTcp(
+        internalPort: port,
+        externalPort: port,
+        knownDevices: _upnp.lastDiscoveredDevices,
+        leaseDuration: lifetime,
+        protocol: 'UDP',
+      );
+    }
+    final gw = m.gatewayIp;
+    if (gw == null) return Future.value(false);
+    return _natPmp.requestTcp(
+      gatewayIp: gw,
+      grantedBy: m.grantedBy,
+      internalPort: port,
+      externalPort: port,
+      lifetime: lifetime,
+      udp: true,
+    );
+  }
+
+  Future<void> _webrtcDoorRenew(PortMappingResult m) async {
+    final port = _webrtcPort;
+    if (!_webrtcDoorMapped || port == null) return;
+    _webrtcDoorMapped = await _webrtcRequest(m, port, requestedLifetime);
+  }
+
   final StreamController<PortMapperEvent> _eventController =
       StreamController<PortMapperEvent>.broadcast();
 
@@ -272,9 +468,9 @@ class PortMapper {
       // paths, and the file header above this class had always claimed
       // the opposite ("the first result wins").
       //
-      // MEASURED IN THE FIELD on 10.09.2026 on the owner's bootstrap:
+      // MEASURED IN THE FIELD on 10.09.2026 on a bootstrap node:
       // UPnP had a confirmed mapping after 3.2 s
-      // (188.174.130.132:8081, static port forwarding of the FRITZ!Box).
+      // (public IPv4, static port forwarding of the router).
       // NAT-PMP/PCP ran alongside through its four stages — gateway,
       // PCP at the gateway, PCP at two CGNAT addresses — with nine
       // retries each in the RFC 6886 backoff, together around eight and a half
@@ -349,6 +545,8 @@ class PortMapper {
       // says so; an unconditional second teardown would be a packet for
       // a mapping that mostly does not exist.
       final alsoTcp = _activeMapping!.tcpMapped;
+      await unmapDoor(); // the door's half first: it needs the source
+      await unmapWebrtcDoor(); // S461: the WebRTC door's UDP port likewise
       try {
         if (_mappingSource == 'upnp') {
           await _upnp.deleteMapping(
@@ -372,6 +570,8 @@ class PortMapper {
 
     _activeMapping = null;
     _mappingSource = null;
+    _doorMapped = false; // asked anew in the next generation
+    _webrtcDoorMapped = false;
     _carrierOutsideIp = null; // evidence of the old network (S447 B-8)
     _state = PortMapperState.idle;
   }
@@ -652,6 +852,8 @@ class PortMapper {
 
     if (result != null) {
       _activeMapping = result;
+      await _doorRenew(result); // the door's half, one request (S457 A)
+      if (_disposed || gen != _generation) return;
       _log?.call('Mapping renewed: ${result.externalPort} '
           '(${result.lifetimeSeconds}s)');
 
@@ -701,6 +903,8 @@ class PortMapper {
           _lostMapping();
         } else if (retryResult != null) {
           _activeMapping = retryResult;
+          await _doorRenew(retryResult); // the door's half (S457 A)
+          if (_disposed || gen != _generation) return;
           _log?.call('Mapping renewed (retry): '
               '${retryResult.externalPort}');
           _emitEvent(PortMapperEvent(

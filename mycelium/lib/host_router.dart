@@ -61,8 +61,9 @@ class HostRouter {
   /// The question to the router for [type] at this edge has ended — granted
   /// or not ([ipv4Proven]/[ipv6Proven] say which). The callability
   /// assistant of §25.9 decides here (S440 F13): the end of the router's
-  /// answer is the one moment at start and network change at which "not
-  /// open and nothing granted" is settled — no clock, no packet.
+  /// answer is one of the two moments at start and network change (the
+  /// other: `OpenCheck.onEdgeCheckEnded`) at which "not open and nothing
+  /// granted" can become settled — no clock, no packet.
   void Function(InternetAddressType type)? onAnswered;
 
   /// The address types whose question to the router ended at this edge.

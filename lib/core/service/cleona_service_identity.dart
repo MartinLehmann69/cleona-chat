@@ -131,7 +131,8 @@ extension IdentityDeviceOps on CleonaService {
       final json = jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
       final groupInfo = GroupInfo.fromJson(json);
       // §14.7 Type 6, §16.2.5: the key state of the other own device.
-      _skTwinTake(groupInfo.groupIdHex, json['sharedKey']);
+      _skTwinTake(groupInfo.groupIdHex, json['sharedKey'],
+          groupInfo.membershipEpoch);
       // The state of the device that created or joined is taken where this
       // device holds none, holds only the invitation, or holds an epoch that
       // is not newer. A newer state here came over the group's own protocol
@@ -141,12 +142,12 @@ extension IdentityDeviceOps on CleonaService {
       // alone in is asked on each device — another own device's answer is
       // not taken over.
       groupInfo.aloneQuestion = known?.aloneQuestion;
-      // Two values of the group are this device's own choice and never the
-      // other device's (S407-EINSTELLUNGEN A-6): "always load images"
-      // (§9.4, "local") and the withholding of the delivery status
-      // (§21.5.5, "local, and not negotiated"; D-72: not in Type 8). A group
-      // new here starts on the defaults.
-      groupInfo.alwaysLoadImages = known?.alwaysLoadImages ?? true;
+      // The withholding of the delivery status is this device's own choice
+      // and never the other device's (S407-EINSTELLUNGEN A-6; §21.5.5,
+      // "local, and not negotiated"; D-72: not in Type 8), and so was the
+      // former switch for loading images, which an own device of 4.2.10 or
+      // older still names here. A group new here starts on the defaults.
+      groupInfo.formerImagesOff = known?.formerImagesOff ?? false;
       groupInfo.withholdDeliveryStatus =
           known?.withholdDeliveryStatus ?? false;
       // §16.2.2 "members, roles and epoch stay those of the newer state":
@@ -197,6 +198,9 @@ extension IdentityDeviceOps on CleonaService {
               namesMe: groupInfo.members.containsKey(identity.userIdHex))) {
         return;
       }
+      final joinedHere = known == null
+          ? const <GroupMemberInfo>[]
+          : _groupEntriesKeep(known, groupInfo);
       _groups[groupInfo.groupIdHex] = groupInfo;
       _saveGroups();
       _ownLineGroupPairsTake(json, groupInfo);
@@ -217,6 +221,15 @@ extension IdentityDeviceOps on CleonaService {
       // refused against the older one is tried again.
       _groupWaitingApply(groupInfo.groupIdHex);
       _log.info('Twin-synced group created: ${groupInfo.name}');
+      // §16.2.2: both devices counted a step the other had not seen. The
+      // joinings counted here follow on the state just taken, and the other
+      // device learns them (§14.7 Type 6 "when a member's entry … arrives").
+      if (joinedHere.isNotEmpty && _hasGroupPermission(groupInfo, 'invite')) {
+        for (final m in joinedHere) {
+          _groupJoinPassOn(groupInfo, m);
+        }
+        _sendTwinGroupCreated(groupInfo);
+      }
       onStateChanged?.call();
     } catch (e) {
       _log.warn('Twin GROUP_CREATED failed: $e');
@@ -285,7 +298,7 @@ extension IdentityDeviceOps on CleonaService {
       final id = channel.channelIdHex;
       if (!channel.members.containsKey(identity.userIdHex)) return;
       // §14.7 Type 22, §16.2.5: the key state of the other own device.
-      _skTwinTake(id, json['sharedKey']);
+      _skTwinTake(id, json['sharedKey'], channel.membershipEpoch);
       // §16.3: the channel key of a public channel (S444 K6).
       _moderation.directory.twinKeyTake(id, json['directoryKey']);
       final known = _channels[id];
@@ -297,8 +310,12 @@ extension IdentityDeviceOps on CleonaService {
               epoch: channel.membershipEpoch, namesMe: true)) {
         return;
       }
-      // "Always load images" is this device's own choice (§9.4, A-6).
-      channel.alwaysLoadImages = known?.alwaysLoadImages ?? true;
+      // As for a group: the former switch for loading images of an own device
+      // of 4.2.10 or older is not taken over (A-6).
+      channel.formerImagesOff = known?.formerImagesOff ?? false;
+      final joinedHere = known == null
+          ? const <ChannelMemberInfo>[]
+          : _channelEntriesKeep(known, channel);
       _channels[id] = channel;
       _saveChannels();
       final conv = conversations.putIfAbsent(
@@ -319,8 +336,17 @@ extension IdentityDeviceOps on CleonaService {
         conv.config = ChatConfig.fromJson(settings.cast<String, dynamic>());
       }
       _saveConversations();
+      // What waited here for this channel (§16.2.2), as for a group above.
+      _groupWaitingApply(id);
       _log.info('Twin-synced channel ${id.substring(0, 8)} at epoch '
           '${channel.membershipEpoch} (§14.7 Type 22)');
+      // §16.2.2: as for a group above; the update that passes the joining on
+      // sends the own other devices the Type 22 itself.
+      if (joinedHere.isNotEmpty && _hasChannelPermission(channel, 'invite')) {
+        for (final m in joinedHere) {
+          _channelJoinPassOn(channel, m);
+        }
+      }
       onStateChanged?.call();
     } catch (e) {
       _log.warn('Twin CHANNEL_JOINED failed: $e');
@@ -350,15 +376,23 @@ extension IdentityDeviceOps on CleonaService {
   }
 
 
-  void _handleTwinDeviceRenamed(List<int> payload) {
+  void _handleTwinDeviceRenamed(List<int> payload, int atMs) {
     try {
       final json = jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
       final deviceId = json['deviceId'] as String;
       final newName = json['deviceName'] as String;
       final device = _devices[deviceId];
       if (device != null) {
+        // §14.7 (D-168, S457 SF-1): a rename collected out of order never
+        // undoes a later name — the later change wins, by the envelope's
+        // `timestamp`.
+        if (atMs < device.nameAtMs) {
+          _log.info('Twin device rename of $deviceId older than the name '
+              'held — kept (§14.7)');
+          return;
+        }
         // D-99 (§14.9.1): the name holds in the sets of every identity.
-        identitySetRenameEverywhere(device, newName);
+        identitySetRenameEverywhere(device, newName, atMs: atMs);
         _log.info('Twin device renamed: $deviceId → $newName');
       }
     } catch (e) {

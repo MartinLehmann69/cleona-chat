@@ -401,6 +401,7 @@ class IosBackgroundFetch {
           if (h != null) serviceDeregister(h, service, report: debugPrint);
         }
         await (hostStopping ?? Future<void>.value());
+        if (profileDir != null) await CLogger.retireProfileSettled(profileDir);
         remoteDeletionRemoveEntry(
           nodeIdHex: nodeIdHex,
           mgr: IdentityManager(),

@@ -19,6 +19,7 @@
 import 'package:flutter/material.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/service/service_interface.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 class DistressPanel extends StatelessWidget {
   final ICleonaService service;
@@ -117,7 +118,7 @@ class DistressPanel extends StatelessWidget {
                       if (sent != null)
                         Text(
                             locale.tr('distress_sent_valid_until',
-                                {'date': material.formatMediumDate(sent)}),
+                                {'date': df.formatDateNumeric(sent, locale)}),
                             key: const Key('distress_sent'),
                             style: onBanner),
                       if (view.returning.isNotEmpty) ...[

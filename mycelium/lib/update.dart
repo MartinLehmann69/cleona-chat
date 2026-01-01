@@ -13,8 +13,9 @@
 ///
 /// 1. After `Host.start`: `service.updateCarrier = updateAttach(host,
 ///    channel: …, partialDir: …)`. Setting it is the moment „start".
-/// 2. At the moments network change, app opened, new neighbour: ask the
-///    manifest AND present the known target again (`UpdateOffer.againTry`).
+/// 2. At the moments network change, app opened: ask the manifest AND
+///    present the known target again (`UpdateOffer.againTry`); a new
+///    neighbour only presents the target again (§26.5.4, §26.6.1, D-202).
 /// 3. Nothing: the constructor attaches [Update.receive] to the
 ///    distributor of the node (`Knoten.aktualisierungEmpfang`, S387
 ///    merge). Until then the node discarded 0x70-0x7F as
@@ -96,7 +97,8 @@ class Update implements UpdateCarrier {
       compartment: manifestValue(channel),
       check: manifestCheck,
       collect: _compartmentCollect,
-      deposit: (content, identifier) => node.deposit(content, identifier),
+      deposit: (content, identifier) => node.deposit(content, identifier,
+          way: const BoxWay.own('update manifest')), // public (§26.5.4)
       // §26.5.4: what this node knows, every neighbour asking it is handed.
       holdOwn: (json) => node.postBoxDeposit.holdOwn(manifestValue(channel), json),
       report: report,
@@ -129,7 +131,9 @@ class Update implements UpdateCarrier {
             ? 'no neighbour heard — not asked'
             : '${asked.length} neighbour(s): '
                 '${asked.map((n) => '${n.$1.address}:${n.$2}').join(', ')}');
-    return node.compartmentCollect([compartmentQuestion(f)], withWhom: asked,
+    return node.compartmentCollect([compartmentQuestion(f)],
+        way: const BoxWay.own('update manifest'), // public (§26.5.4)
+        withWhom: asked,
         onPiece: (p) {
       onPiece(p);
       return true; // the compartment is read, never deleted (§26.5.4)
@@ -160,8 +164,9 @@ class Update implements UpdateCarrier {
   /// fixes no count here (OPEN L-3), and with three a collector whose three
   /// best neighbours do not hold the object never asked one that does — at
   /// every moment again the same three (S407-UPDATETARGET).
+  /// S466 T-76P3-2 (K1): callers of the own door stay — here this node asks.
   List<UpdateNeighbour> get fetchHolders =>
-      node.ownHolders(n: Neighbourhood.atMost);
+      node.ownHolders(n: Neighbourhood.atMost, callers: true);
 
   @override
   Future<String?> objectFetch(

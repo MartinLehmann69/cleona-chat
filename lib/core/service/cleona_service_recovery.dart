@@ -7,8 +7,9 @@
 // bundle — one question per index to each holder it reaches: index 0, and
 // every index up to one beyond the highest whose bundle, active or not, has
 // been found. A holder that holds nothing answers `0x34`; that answer is the
-// existence probe. The run reads only (a found bundle stays with its holder:
-// the identity created from it looks for it itself, §13.0, D-40).
+// existence probe. The run reads only: a found bundle stays with its holder
+// (D-40), and what was read is handed to the identity created from it as if
+// its own search had brought it (§13.0, [IdentityRunOps._identityRunHandOver]).
 //
 //   * WHEN: at the collection edges of §8.2 and at every card read, together
 //     with the search for the first bundle (§13.0) — never on a clock
@@ -157,14 +158,19 @@ extension IdentityRunOps on CleonaService {
           final pieces = await p.node.compartmentCollect(
               mycelium.bundleAsk((d) => recoveryBoxKey(rk, d),
                   recoveryBundleClock()),
+              way: const BoxWay.own('recovery bundle'), // §13
               withWhom: withWhom ?? p.node.collectNeighbours,
               keep: true);
+          // §14.4: wiped or stopped while the holders were asked — a device
+          // that was locked out creates no identity and asks for none.
+          if (_enrolEnded) return found;
+          final read = pieces ?? const <Uint8List>[];
           final best = identityRunNewest(
-              i, [for (final s in pieces ?? const <Uint8List>[]) openRecoveryBundle(s)]);
+              i, [for (final s in read) openRecoveryBundle(s)]);
           _log.info('Identity run (§13.7): index $i — '
               '${pieces == null ? "not asked" : best == null ? "nothing (${pieces.length} piece(s))" : best.active ? "found" : "found deleted"}');
           if (best == null) continue;
-          if (!await _identityRunTake(mgr, best)) return found;
+          if (!await _identityRunTake(mgr, best, read)) return found;
           found++;
           more = true;
         }
@@ -182,11 +188,12 @@ extension IdentityRunOps on CleonaService {
           if (i.hdIndex != null) i.hdIndex!
       };
 
-  /// A find: `active` → created from the words and started by the host;
-  /// otherwise noted as deleted. `false`: creating failed (named) — the pass
-  /// ends, the next edge tries again.
-  Future<bool> _identityRunTake(
-      IdentityManager mgr, RecoveryBundleContent c) async {
+  /// A find: `active` → created from the words, started by the host and
+  /// given [read], every piece read under its values
+  /// ([_identityRunHandOver]); otherwise noted as deleted. `false`: creating
+  /// failed (named) — the pass ends, the next edge tries again.
+  Future<bool> _identityRunTake(IdentityManager mgr, RecoveryBundleContent c,
+      List<Uint8List> read) async {
     final i = c.identityIndex;
     if (!c.active) {
       mgr.markHdIndexDeleted(i);
@@ -209,14 +216,51 @@ extension IdentityRunOps on CleonaService {
       _log.warn('Identity run (§13.7): no host listener — the identity at '
           'index $i starts with the next start');
     } else {
+      var runs = false;
       try {
         await start(created);
+        runs = true;
       } on Object catch (e) {
         _log.error('Identity run (§13.7): the identity at index $i did not '
             'start ($e) — it starts with the next start');
       }
+      if (runs) _identityRunHandOver(i, read);
     }
     return true;
+  }
+
+  /// What the run read for [index] goes to the identity created from it, as
+  /// if its own search had brought it (§13.0; S469 ID-1): the edge of its
+  /// registration fires before its box hangs on it (`serviceRegister`), and
+  /// every later edge "a new neighbour" asks that neighbour alone (§8.2) —
+  /// the holder the run has just read from is not asked again, and the
+  /// identity asked no living device to add it.
+  ///
+  /// EVERY piece goes, not only the copy the run counted: the choice among
+  /// them is made where every search makes it (`_recoveryBundleFound`,
+  /// §13.3.2 — the copy furthest along the rotation chain, forking copies
+  /// shown and none taken). Nothing is taken into use here: the identity
+  /// searches, so a bundle only brings the request of §14.6.1. It searches
+  /// on, and a copy that counts more still replaces this one
+  /// (`_enrolWaitingCopy`); the same copy found again changes nothing. A
+  /// service that does not search takes nothing. Does not throw.
+  void _identityRunHandOver(int index, List<Uint8List> read) {
+    final p = myceliumMailbox;
+    if (p == null || _enrolEnded) return; // locked out meanwhile (§14.4)
+    for (final s in servicesOnHost(p.host, this)) {
+      if (s.identity.hdIndex != index) continue;
+      _log.info('Identity run (§13.7): ${read.length} piece(s) of index '
+          '$index handed to the identity created from them');
+      try {
+        s._recoveryBundleFound(read);
+      } on Object catch (e) {
+        _log.warn('Identity run (§13.7): index $index did not take the '
+            'bundle ($e) — it searches itself');
+      }
+      return;
+    }
+    _log.info('Identity run (§13.7): index $index runs no service on this '
+        'host — it searches itself');
   }
 
   /// A card was read (§15.2): its addresses are asked at once by the asking
@@ -367,7 +411,8 @@ extension IdentityRunOps on CleonaService {
           SodiumFFI().randomBytes(kBundleNonceBytes), mini.encode());
       final pair = recoveryBoxKey(recoveryKey(seed, j), utcDay(at));
       final (done, holders) =
-          await p.node.depositNamed(sealed, dayValue(pair.pk), named);
+          await p.node.depositNamed(sealed, dayValue(pair.pk), named,
+              way: const BoxWay.own('recovery bundle'));
       // As `BundleBox.lastDeposit`: laid only when placed (§13.3.1, §8.2).
       if (done) lays.at[j] = at;
       _log.info('Identity run (§13.7): minimal bundle (active = false) for '

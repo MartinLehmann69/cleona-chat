@@ -8,8 +8,17 @@
 #   - rpmbuild (apt install rpm)
 #
 # Usage:
-#   ./scripts/build-linux-packages.sh [VERSION]
+#   ./scripts/build-linux-packages.sh [VERSION] [--daemon-from DIR]
 #   Example: ./scripts/build-linux-packages.sh 3.2.0
+#   ./scripts/build-linux-packages.sh 4.2.11 --daemon-from build/daemon
+#     puts DIR/bin/cleona-daemon, DIR/bin/cleona-ipc and the libraries they
+#     load relative to themselves (DIR/lib/<name> for every `../lib/<name>`
+#     the two binaries embed) into the bundle first — the same result as
+#     scripts/release-build.sh (its `dart build cli` step). DIR has the
+#     layout of scripts/build-daemon.sh (bin/ + lib/). Needed whenever the
+#     bundle comes from `flutter build linux` alone (scripts/vm/vm-deploy.sh
+#     distributes the daemon separately from build/daemon, so its bundle
+#     has no bin/).
 #   ./scripts/build-linux-packages.sh --print-lab-packages
 #     prints the packages a lab node gets (scripts/vm/vm-deploy.sh): the
 #     Depends and Recommends of the .deb that are not derived from the
@@ -21,8 +30,8 @@
 # ── RE-CHECKED FOR THE BUNDLE REWORK (S367) ──────────────────────────
 #
 # Since S367 the daemon lives in `bundle/bin/`, its store library in
-# `bundle/lib/`. This script needs to know NOTHING of that, and that
-# is measured, not assumed:
+# `bundle/lib/`. For packing, this script needs to know NOTHING of that,
+# and that is measured, not assumed:
 #
 #   * All three formats copy the bundle with `cp -r "$BUNDLE_DIR"/*`
 #     — `bin/` and `lib/` come along as subdirectories.
@@ -30,9 +39,17 @@
 #     and start the GUI (`<app>/cleona`). Both remain correct: the
 #     bundle root is unchanged the directory of the GUI, and
 #     `<app>/bin/../lib` is exactly the same `lib`.
-#   * There is no daemon call here (checked: `grep -n daemon`
-#     finds no line in this file). The GUI starts the daemon
-#     via `_findDaemonBinary()`, and that looks in `bin/` first.
+#   * No package starts the daemon. The GUI starts it via
+#     `_findDaemonBinary()`, and that looks in `bin/` first.
+#
+# It does check that `bin/` is there (S459 PK-1): `flutter build linux`
+# does not put the daemon into the bundle, only scripts/release-build.sh
+# does. A package built from a bundle without it installed a GUI that
+# cannot start its daemon (measured 08.12.2026: `dpkg-deb -c` showed only
+# `./opt/cleona-beta/{cleona,data/,include/,lib/}`, and door-lab.sh deploy
+# stopped with "/opt/cleona-beta/bin/cleona-ipc missing"). So no package is
+# built without bin/cleona-daemon, bin/cleona-ipc and the store library the
+# daemon resolves; `--daemon-from` completes such a bundle.
 #
 # Whoever adds an autostart here in the future uses
 # `<app>/bin/cleona-daemon` — not `<app>/cleona-daemon`.
@@ -157,6 +174,12 @@ LINUX_DEB_RECOMMENDS=(
   # `apt-cache policy wireless-tools` -> candidate (none), no reverse
   # provides); iw is there (6.17, measured 02.11.2026, S411).
   "iw | wireless-tools"
+  # S461 V-6: video in a call. libcleona_video.so links libva/libva-drm (the
+  # ELF part above derives them); the VA driver of the GPU is opened by libva
+  # at run time (vaInitialize -> <name>_drv_video.so) and is invisible to
+  # readelf. Without one there is no hardware codec: the call runs, own video
+  # is "not available on this device" (v4_2 §17.5).
+  "va-driver-all | intel-media-va-driver | mesa-va-drivers"
 )
 LINUX_DEB_SUGGESTS=(
   # ui/screens/identity_detail_screen.dart: fswebcam (profile photo from
@@ -194,6 +217,8 @@ LINUX_RPM_RECOMMENDS=(
   "/usr/bin/sftp"
   "/usr/bin/curl"
   "(/usr/sbin/iw or /usr/bin/iw)"
+  # S461 V-6: the VA driver libva opens at run time (see the .deb list).
+  "(/usr/lib64/dri/iHD_drv_video.so or /usr/lib64/dri/radeonsi_drv_video.so or /usr/lib64/dri/nouveau_drv_video.so)"
 )
 
 # "a", "b | c" -> "a, b | c" (one Depends line).
@@ -217,7 +242,38 @@ if [ "${1:-}" = "--print-lab-packages" ]; then
   exit 0
 fi
 
-VERSION="${1:-0.0.0}"
+# Arguments: the version is the first free argument (as release-build.sh
+# passes it), `--daemon-from DIR` (or `--daemon-from=DIR`) anywhere.
+VERSION=""
+DAEMON_FROM=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --daemon-from)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "ERROR: --daemon-from needs a directory (layout of scripts/build-daemon.sh: bin/ + lib/)"
+        exit 1
+      fi
+      DAEMON_FROM="$2"; shift 2 ;;
+    --daemon-from=*)
+      DAEMON_FROM="${1#--daemon-from=}"
+      if [ -z "$DAEMON_FROM" ]; then
+        echo "ERROR: --daemon-from needs a directory (layout of scripts/build-daemon.sh: bin/ + lib/)"
+        exit 1
+      fi
+      shift ;;
+    -*)
+      echo "ERROR: unknown option: $1"
+      echo "Usage: $0 [VERSION] [--daemon-from DIR] | --print-lab-packages"
+      exit 1 ;;
+    *)
+      if [ -n "$VERSION" ]; then
+        echo "ERROR: more than one version given: '$VERSION' and '$1'"
+        exit 1
+      fi
+      VERSION="$1"; shift ;;
+  esac
+done
+VERSION="${VERSION:-0.0.0}"
 APP_NAME="cleona-chat"
 DISPLAY_NAME="Cleona Chat"
 DESCRIPTION="Decentralized post-quantum encrypted P2P messenger"
@@ -225,6 +281,7 @@ MAINTAINER="Martin Lehmann"
 HOMEPAGE="https://github.com/MartinLehmann69/cleona-chat"
 
 SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$SRC_DIR/scripts"
 BUNDLE_DIR="$SRC_DIR/build/linux/x64/release/bundle"
 OUTPUT_DIR="$SRC_DIR/build/packages"
 ICON_PATH="$SRC_DIR/assets/app_icon.png"
@@ -241,6 +298,74 @@ fi
 # ever be started and an in-network update would seem to do nothing.
 if [ ! -s "$BUNDLE_DIR/data/channel" ]; then
   echo "ERROR: $BUNDLE_DIR/data/channel is missing"
+  exit 1
+fi
+
+# --daemon-from DIR: the daemon step of scripts/release-build.sh (its
+# `dart build cli` block), from a directory in the layout of
+# scripts/build-daemon.sh. Same files, same modes: bin/cleona-daemon and
+# bin/cleona-ipc (+x), the libraries `dart build cli` puts beside them into
+# lib/, no leftover daemon in the bundle root. Which libraries those are is
+# read from the two binaries (every `../lib/<name>` they embed — today
+# libsqlite3.so), not from DIR/lib as a whole: build-daemon.sh also places
+# libcleona_link/voice/oqs there (and in the lab the voice mock), which the
+# Flutter bundle carries from its own build — release-build does not copy
+# them either. The resolvability check below runs for both ways.
+install_daemon_from() {
+  local src="$1" b name names
+  for b in cleona-daemon cleona-ipc; do
+    if [ ! -f "$src/bin/$b" ]; then
+      echo "ERROR: --daemon-from: $src/bin/$b missing — build it: scripts/build-daemon.sh"
+      return 1
+    fi
+  done
+  names=$(grep -ahoE '\.\./lib/[A-Za-z0-9_.+-]+\.so' "$src/bin/cleona-daemon" "$src/bin/cleona-ipc" \
+            | sed 's#^\.\./lib/##' | sort -u) || names=""
+  if [ -z "$names" ]; then
+    echo "ERROR: --daemon-from: $src/bin/cleona-daemon and cleona-ipc embed no ../lib/ library —"
+    echo "       not built by 'dart build cli' (scripts/build-daemon.sh; never 'dart compile exe')"
+    return 1
+  fi
+  mkdir -p "$BUNDLE_DIR/bin" "$BUNDLE_DIR/lib"
+  for b in cleona-daemon cleona-ipc; do
+    cp "$src/bin/$b" "$BUNDLE_DIR/bin/$b"
+    chmod +x "$BUNDLE_DIR/bin/$b"
+  done
+  while IFS= read -r name; do
+    if [ ! -f "$src/lib/$name" ]; then
+      echo "ERROR: --daemon-from: $src/lib/$name missing (the binaries load ../lib/$name)"
+      return 1
+    fi
+    cp "$src/lib/$name" "$BUNDLE_DIR/lib/$name"
+    echo "  daemon library: lib/$name <- $src/lib/$name"
+  done <<< "$names"
+  # As in release-build.sh: a daemon in the root would be found by the GUI
+  # and could not open its store.
+  rm -f "$BUNDLE_DIR/cleona-daemon"
+  echo "  daemon: bin/cleona-daemon, bin/cleona-ipc <- $src/bin/"
+}
+if [ -n "$DAEMON_FROM" ]; then
+  install_daemon_from "$DAEMON_FROM" || exit 1
+fi
+
+# FAIL CLOSED (S459 PK-1): no package without the daemon. The GUI starts
+# bin/cleona-daemon; scripts use bin/cleona-ipc; the daemon ends with EXIT 0
+# when it cannot load its store library (scripts/check-daemon-lib-resolvable.sh
+# — the same check release-build.sh runs on the bundle).
+DAEMON_MISSING=""
+for b in cleona-daemon cleona-ipc; do
+  [ -f "$BUNDLE_DIR/bin/$b" ] && [ -x "$BUNDLE_DIR/bin/$b" ] || DAEMON_MISSING="$DAEMON_MISSING bin/$b"
+done
+if [ -n "$DAEMON_MISSING" ]; then
+  echo "ERROR: the bundle lacks:$DAEMON_MISSING — no package is built."
+  echo "       'flutter build linux' does not put the daemon into the bundle. Complete it:"
+  echo "         scripts/build-daemon.sh && $0 $VERSION --daemon-from build/daemon"
+  echo "       (scripts/release-build.sh builds the daemon into the bundle itself.)"
+  exit 1
+fi
+if ! "$SCRIPT_DIR/check-daemon-lib-resolvable.sh" "$BUNDLE_DIR/bin/cleona-daemon"; then
+  echo "ERROR: $BUNDLE_DIR/bin/cleona-daemon does not find its store library — no package is built."
+  echo "       Complete the bundle: scripts/build-daemon.sh && $0 $VERSION --daemon-from build/daemon"
   exit 1
 fi
 
@@ -376,6 +501,11 @@ StartupWMClass=$WINDOW_CLASS
 MimeType=x-scheme-handler/cleona;
 EOF
 }
+
+# The quiet door (S457) needs nothing from the package: it binds TCP 443
+# itself or is no door (owner S457 E-32/E-33 — no redirect over another
+# port, no change to the system; a Linux door exists only where the
+# administrator freed 443 for unprivileged processes).
 
 # ============================================================
 # 1. AppImage
@@ -748,5 +878,5 @@ ls -lh "$OUTPUT_DIR"/*.{AppImage,deb,rpm} 2>/dev/null || echo "(Some formats cou
 echo ""
 echo "Next steps:"
 echo "  1. Test packages (install on a clean VM)"
-echo "  2. Signieren: echo -n 'SHA256HASH' | openssl pkeyutl -sign -inkey /home/claude/CleonaPrivat/keys/cleona_maintainer_private.pem -rawin -out sig.bin"
+echo "  2. Signieren: echo -n 'SHA256HASH' | openssl pkeyutl -sign -inkey <maintainer-private-key.pem> -rawin -out sig.bin"
 echo "  3. GitHub Release: gh release create v$VERSION --title 'Cleona Chat v$VERSION' $OUTPUT_DIR/*"

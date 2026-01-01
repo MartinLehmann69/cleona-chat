@@ -113,6 +113,18 @@ jobs:
     name: iOS — Build IPA & TestFlight
     if: github.event.inputs.platform != 'macos'
     runs-on: macos-26
+    env:
+      # K23-2, v4_2 §23.5 (S461 E-12, S411 section 5 way (b)): the iOS build
+      # resolves plugins through CocoaPods, not Swift Package Manager.
+      # file_picker 8's Package.swift always pulls DKImagePickerController
+      # and DKCamera (DKCameraLocationManager -> CoreLocation); only its
+      # podspec can leave them out (`Pod::PICKER_MEDIA = false` in
+      # ios/Podfile). Flutter 3.44 enables SwiftPM by default; this
+      # environment override switches it off for this job only (pubspec.yaml
+      # carries no `config:` and the runner no global setting, which would
+      # both take precedence). macOS keeps SwiftPM: file_picker has no DK
+      # there.
+      FLUTTER_SWIFT_PACKAGE_MANAGER: 'false'
     steps:
       - uses: actions/checkout@v5
 
@@ -144,6 +156,20 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+
+      # S462 stage 3 (WebRTC door, D-176 (2)): libwebrtc m160.8195.0.1 for
+      # iOS and the Chromium clang it was built with, loaded by the one script
+      # that pins them and checks every byte (SHA-256 of the archives, content
+      # manifest of the libc++ headers; any mismatch ends red, nothing stays).
+      # Here in the foreground, so a failed load is named in its own step; the
+      # CMake configure of native/cleona_webrtc in the background build then
+      # finds the verified cache (CLEONA_WEBRTC_CACHE) and loads nothing. Not
+      # in actions/cache: a release must be built from what it verified itself.
+      - name: Load libwebrtc for the WebRTC door (pinned, SHA-256 checked)
+        timeout-minutes: 10
+        run: |
+          echo "CLEONA_WEBRTC_CACHE=$RUNNER_TEMP/cleona-webrtc" >> "$GITHUB_ENV"
+          CLEONA_WEBRTC_CACHE="$RUNNER_TEMP/cleona-webrtc" bash scripts/fetch-libwebrtc.sh ios-arm64
 
       - name: Build native libs + Flutter setup (parallel)
         timeout-minutes: 50
@@ -228,6 +254,18 @@ jobs:
           grep -r "EXPORTED_SYMBOLS_FILE\|exported_symbols\|DEAD_CODE" ios/Pods/Target\ Support\ Files/Pods-Runner/ 2>/dev/null | head -5
           echo "=== Runner pbxproj EXPORTED_SYMBOLS ==="
           grep -i "EXPORTED_SYMBOLS" ios/Runner.xcodeproj/project.pbxproj 2>/dev/null | head -5 || echo "(not in pbxproj)"
+          # S462 stage 3: the device archive carries the WebRTC door's stack —
+          # the eight cleona_webrtc_* as the only globals of its prelinked
+          # object, libwebrtc inside as local symbols. The skeleton here would
+          # ship an iPhone that never knocks (cleona_webrtc_stack() == 0).
+          A=ios/CleonaNative/libcleona_all_device.a
+          WR_EXPORTS=$(nm -gUm "$A" 2>/dev/null | grep -v 'private external' | grep -c ' external _cleona_webrtc_' || true)
+          WR_STACK=$(nm -m "$A" 2>/dev/null | grep -c 'non-external.*6webrtc19P2PTransportChannel' || true)
+          echo "=== WebRTC door: $WR_EXPORTS cleona_webrtc_* exports (want 8), $WR_STACK local webrtc::P2PTransportChannel symbols (want > 0) ==="
+          if [ "$WR_EXPORTS" -ne 8 ] || [ "$WR_STACK" -eq 0 ]; then
+            echo "::error::libcleona_all_device.a has no WebRTC stack (exports $WR_EXPORTS, stack symbols $WR_STACK) — see build_cleona_webrtc in the native build log"
+            exit 1
+          fi
 
       - name: Verify FFI symbols in iOS export list
         run: bash scripts/check_ios_exports.sh --ci
@@ -398,6 +436,26 @@ jobs:
       # worker of every E2E run. sync-to-git.sh tripwire [4k] now refuses a
       # workflow that names an unpublished path.
 
+      # S462 stage 3: the Runner link resolved the prelinked libwebrtc object
+      # (frameworks, libc++abi) and kept the eight entry points dart:ffi looks
+      # up through DynamicLibrary.process() (lib/core/link_io/webrtc_door_ffi.dart).
+      # Whether cleona_webrtc_stack() answers 1 on an iPhone shows the app log
+      # ("WebRTC door: …" only when it does NOT) — no simulator can say it,
+      # the simulator slice is the skeleton.
+      - name: Verify WebRTC door entry points in the Runner binary
+        run: |
+          RUNNER=$(find build/ios -path "*/Runner.app/Runner" -not -name "*.plist" -type f 2>/dev/null | head -1)
+          if [ -z "$RUNNER" ]; then
+            echo "::error::Runner binary not found"
+            exit 1
+          fi
+          N=$(nm -gU "$RUNNER" 2>/dev/null | grep -c ' _cleona_webrtc_' || true)
+          nm -gU "$RUNNER" 2>/dev/null | grep ' _cleona_webrtc_' || true
+          if [ "$N" -ne 8 ]; then
+            echo "::error::Runner exports $N cleona_webrtc_* entry points, want 8"
+            exit 1
+          fi
+
       - name: Diagnose Runner binary symbols
         if: always()
         run: |
@@ -405,7 +463,7 @@ jobs:
           if [ -n "$RUNNER" ]; then
             echo "Binary: $RUNNER ($(ls -lh "$RUNNER" | awk '{print $5}'))"
             echo "=== Exported symbols (nm -gU): FFI entry points ==="
-            nm -gU "$RUNNER" 2>/dev/null | grep -E 'sodium_init|OQS_init|ZSTD_compress|opus_encode|whisper_init|cleona_voice_open|cleona_video_open' | head -10
+            nm -gU "$RUNNER" 2>/dev/null | grep -E 'sodium_init|OQS_init|ZSTD_compress|opus_encode|whisper_init|cleona_voice_open|cleona_video_open|cleona_webrtc_stack' | head -10
             echo "=== Total exported symbol count ==="
             nm -gU "$RUNNER" 2>/dev/null | wc -l
             echo "=== STRIP_STYLE in build settings ==="
@@ -450,11 +508,31 @@ jobs:
             fi
           }
 
-          # K23-2, v4_2 §23.5: Cleona evaluates no location, but file_picker 8
-          # links CoreLocation under Swift Package Manager through
-          # DKImagePickerController and DKCamera (DKCameraLocationManager), so
-          # the key with its explaining text is required.
-          check_key CoreLocation   NSLocationWhenInUseUsageDescription
+          # K23-2, v4_2 §23.5 (S461 E-12): Cleona uses no location, and the
+          # plist carries no NSLocationWhenInUseUsageDescription. The source
+          # was file_picker 8 under Swift Package Manager, through
+          # DKImagePickerController and DKCamera (DKCameraLocationManager,
+          # S411). This job builds with CocoaPods and `Pod::PICKER_MEDIA =
+          # false` (ios/Podfile), which leaves the DK chain out. CoreLocation
+          # linked anywhere in the bundle (Runner or an embedded framework)
+          # means a dependency brought it back — an error to fix at that
+          # dependency, not a reason to re-add the key.
+          APP_DIR=$(dirname "$RUNNER")
+          CL_HITS=""
+          for bin in "$RUNNER" "$APP_DIR"/Frameworks/*.framework; do
+            [ -d "$bin" ] && bin="$bin/$(basename "$bin" .framework)"
+            [ -f "$bin" ] || continue
+            if otool -L "$bin" 2>/dev/null | grep -q "CoreLocation.framework"; then
+              CL_HITS="$CL_HITS ${bin#"$APP_DIR"/}"
+            fi
+          done
+          if [ -n "$CL_HITS" ]; then
+            echo "::error::CoreLocation.framework is linked by:$CL_HITS — Cleona uses no location (K23-2)"
+            FAIL=1
+          else
+            echo "OK: CoreLocation.framework is linked nowhere in Runner.app"
+          fi
+
           check_key AVFoundation   NSCameraUsageDescription
           check_key AVFoundation   NSMicrophoneUsageDescription
           check_key Photos         NSPhotoLibraryUsageDescription
@@ -581,6 +659,16 @@ jobs:
           CHANNEL="${INPUT_CHANNEL:-beta}"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
 
+      # S462 stage 3 — see the iOS job: the macOS arm64 archive of libwebrtc
+      # m160.8195.0.1 and the Chromium clang, SHA-256 checked, before the
+      # background build; scripts/build-macos-libs.sh then probes the dylib
+      # (dlopen, cleona_webrtc_stack() == 1) before it is installed.
+      - name: Load libwebrtc for the WebRTC door (pinned, SHA-256 checked)
+        timeout-minutes: 10
+        run: |
+          echo "CLEONA_WEBRTC_CACHE=$RUNNER_TEMP/cleona-webrtc" >> "$GITHUB_ENV"
+          CLEONA_WEBRTC_CACHE="$RUNNER_TEMP/cleona-webrtc" bash scripts/fetch-libwebrtc.sh macos-arm64
+
       - name: Build native libs + Flutter app (parallel)
         timeout-minutes: 35
         env:
@@ -665,8 +753,24 @@ jobs:
             echo "::error::libcleona_video.dylib missing from Contents/Frameworks — video calls would have no picture"
             exit 1
           fi
+          # S461: the daemon's menu bar icon (macos/cleona_mactray/, v4_2
+          # §22.6). Opened by lib/core/tray/mac_status_bar.dart under exactly
+          # this name from Contents/Frameworks; signed with the other
+          # libraries in "Sign app bundle" (it is a *.dylib there).
+          if [ ! -f "$FRAMEWORKS/libcleona_mactray.dylib" ]; then
+            echo "::error::libcleona_mactray.dylib missing from Contents/Frameworks — the daemon would have no menu bar icon"
+            exit 1
+          fi
+          # S462 stage 3: the WebRTC door (door and caller on macOS) — the
+          # daemon opens it under exactly this name from Contents/Frameworks
+          # (lib/core/link_io/webrtc_door_ffi.dart). build-macos-libs.sh
+          # already probed this file: cleona_webrtc_stack() == 1 on arm64.
+          if [ ! -f "$FRAMEWORKS/libcleona_webrtc.dylib" ]; then
+            echo "::error::libcleona_webrtc.dylib missing from Contents/Frameworks — the Mac would have no WebRTC door"
+            exit 1
+          fi
           # The dylib must actually export the ABI, not merely be present.
-          for _sym in cleona_voice_open cleona_video_open; do
+          for _sym in cleona_voice_open cleona_video_open cleona_mactray_start cleona_webrtc_stack cleona_webrtc_session_open; do
             if ! nm -gU "$FRAMEWORKS"/*.dylib 2>/dev/null | grep -q "_$_sym\$"; then
               echo "::error::$_sym not exported by any dylib in Contents/Frameworks"
               exit 1
@@ -690,6 +794,40 @@ jobs:
             echo "::error::cleona-daemon findet seine Ablage-Bibliothek nicht — der Daemon endete im Feld mit Exit 0"
             exit 1
           }
+
+      # S461 (M-E1): does the FFI way of v4_2 §22.6 ("tray via NSStatusBar
+      # FFI") carry? The probe calls the daemon's own binding from a plain
+      # Dart program (the same standalone embedder `dart build cli` builds the
+      # daemon from) and prints whether the main dispatch queue ran the
+      # AppKit block (test/support/probe_mac_status_bar.dart). The answer is
+      # the result, so the step does not fail on start=0; it fails only when
+      # the library cannot be loaded (a packaging error).
+      - name: Menu bar probe
+        timeout-minutes: 5
+        env:
+          BUILD_CHANNEL: ${{ steps.channel.outputs.channel }}
+        run: |
+          set -euo pipefail
+          BUILD_CONFIG="Debug"
+          if [ "$BUILD_CHANNEL" = "live" ]; then BUILD_CONFIG="Release"; fi
+          LIB="build/macos/Build/Products/$BUILD_CONFIG/Cleona.app/Contents/Frameworks/libcleona_mactray.dylib"
+          dart run test/support/probe_mac_status_bar.dart "$LIB" > "$RUNNER_TEMP/mactray-probe.log" 2>&1 || {
+            cat "$RUNNER_TEMP/mactray-probe.log"
+            echo "::error::menu bar probe could not run (see log above)"
+            exit 1
+          }
+          cat "$RUNNER_TEMP/mactray-probe.log"
+          START_LINE="$(grep '^MACTRAY_PROBE start=' "$RUNNER_TEMP/mactray-probe.log" || true)"
+          {
+            echo "## libcleona_mactray — menu bar probe"
+            echo '```'
+            cat "$RUNNER_TEMP/mactray-probe.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$START_LINE" in
+            "MACTRAY_PROBE start=1 "*) echo "::notice::menu bar probe: status item made on the main queue" ;;
+            *) echo "::warning::menu bar probe: ${START_LINE:-no start line} — the FFI way of §22.6 did not carry here" ;;
+          esac
 
       # ── RELEASE-only tail ────────────────────────────────────────────
       # A VERIFY run stops after "Assemble app bundle". Everything it needed to
@@ -818,6 +956,9 @@ jobs:
           fi
 
           # 1. Libraries (Contents/Frameworks/*.dylib, Contents/MacOS/lib/).
+          #    This includes libcleona_mactray.dylib (S461, the daemon's menu
+          #    bar icon): a library the hardened daemon loads, signed with the
+          #    same identity, so library validation admits it.
           # (`${LIBS[@]+…}`: an empty array under `set -u` is an error in bash 3.2.)
           for f in ${LIBS[@]+"${LIBS[@]}"}; do
             echo "sign library: ${f#"$APP_PATH"/}"

@@ -46,8 +46,9 @@ enum ModerationRegistrationState {
 class ModerationRegistrationInfo {
   final ModerationRegistrationState state;
 
-  /// Start of the age (UTC); `null` for [ModerationRegistrationState.none]
-  /// and [ModerationRegistrationState.unconfirmed].
+  /// Start of the age (UTC); `null` for [ModerationRegistrationState.none],
+  /// [ModerationRegistrationState.unconfirmed] and a lineage that lapsed
+  /// before its renewal was attested.
   final DateTime? since;
 
   /// [since] plus the minimum age; `null` where [since] is.
@@ -97,6 +98,11 @@ ModerationRegistrationInfo ownRegistrationInfo(
   if (store == null) return ModerationRegistrationInfo.none;
   final lineage = store.registrationLineageOf(pseudonym);
   if (lineage == null) return ModerationRegistrationInfo.none;
+  // A renewal attested only after validity and grace inherits no age
+  // (§16.5) — that is not "unconfirmed": no attestation changes it any more.
+  if (lineage.lapsed) {
+    return const ModerationRegistrationInfo(ModerationRegistrationState.lapsed);
+  }
   final a = ages ?? RegistrationAges.active;
   final sinceMinute = lineage.ageStartMinute;
   final status = RegistrationStatus.attested(

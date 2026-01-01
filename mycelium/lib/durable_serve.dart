@@ -36,8 +36,12 @@ import 'package:mycelium/post_box_proof_of_work.dart' show kProofOfWorkLength;
 import 'package:mycelium/send_batch.dart';
 
 /// Blocks beyond what the object needs: a quarter of its source blocks and
-/// two more — LT coding of a few blocks needs that overhead.
+/// two more — LT coding of a few blocks needs that overhead. An object of
+/// one source block is not coded: every block is the object (degree 1,
+/// `degree_distribution.dart`). It gets one block more, against the loss of
+/// a single packet — question and two blocks, the "≈ 3 packets" of §5.6.
 int durableBlocksFor(int sourceBlocks, int received) {
+  if (sourceBlocks == 1) return 2;
   final missing = sourceBlocks - received;
   return (missing < 0 ? 0 : missing) + (sourceBlocks + 3) ~/ 4 + 2;
 }
@@ -97,7 +101,7 @@ class DurableServe {
       report('Durable: deposit from ${nodeKey(from)} without a valid proof');
     } else if (stock.isHeldOrRejected(id)) {
       kept = stock.object(id) != null;
-      why = kept ? 'held before' : 'rejected before';
+      why = kept ? 'held before' : 'known and not held whole';
     } else {
       kept = stock.offer(d.channel, d.object, fromNode: nodeKey(from)) ==
           DurableVerdict.kept;
@@ -189,11 +193,14 @@ class DurableServe {
     final a = stockAskRead(p);
     if (a == null || !_holds(a.channel)) return;
     stockAnswers++;
-    final same = _equal(stateRootOf(stock, a.channel), a.root);
+    final own = stateRootOf(stock, a.channel);
+    final same = _equal(own, a.root);
     final ids = same
         ? null
         : stock.held(a.channel,
             sinceHours: a.sinceHours == kSinceBeginning ? null : a.sinceHours);
+    durableTraceStockServe(report, a.channel, from, own, a.root, // S462 VR-6
+        same: same, stock: stock);
     unawaited(send(stockAnswerPacket(a.channel, ids), from));
   }
 

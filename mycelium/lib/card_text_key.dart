@@ -44,6 +44,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:mycelium/card.dart';
+import 'package:mycelium/card_door.dart';
+import 'package:mycelium/card_stable.dart';
+import 'package:mycelium/card_webrtc_door.dart';
 
 /// Length of a record key (§11.9: the x-only secp256k1 key, BIP-340).
 const int kRecordKeyLength = 32;
@@ -91,9 +94,15 @@ String withNeighbourKey(String line, Card k, int Function(Uint8List) crc,
   final body = base64Url
       .encode([...key, c & 0xFF, (c >> 8) & 0xFF]).replaceAll('=', '');
   assert(body.length == _suffixChars);
-  if (read && !k.readsStamps) return '$line.$body';
+  // S457 stage 1: the stable nodes `.a` behind everything 4.2.8–4.2.10 read
+  // (`card_stable.dart`) — the issuer's own, or a read card's as it showed them;
+  // S457 A: the doors `.d` behind `.a` (`card_door.dart`), the same way;
+  // S461: the WebRTC doors `.w` behind `.d` (`card_webrtc_door.dart`).
+  final a =
+      stableSuffix(k, crc) + doorSuffix(k, crc) + webrtcDoorSuffix(k, crc);
+  if (read && !k.readsStamps) return '$line.$body$a';
   final p = cardReadsPrekeys(k) ? kReadsPrekeysMark : '';
-  return '$line.$body$kReadsStampsMark$p';
+  return '$line.$body$kReadsStampsMark$p$a';
 }
 
 /// [card] flagged [Card.readsKeys] and with the record key that stands right
@@ -117,17 +126,29 @@ Card neighbourKeyRead(
   if (crc(Uint8List.fromList([...card.pack(), ...key])) != got) return card;
   final none = key.every((b) => b == 0);
   final rest = purged.substring(end + m.end);
-  return cardShowingPrekeys(
-      cardWithNeighbour(card, none || n == null ? n : n.withRecordKey(key),
-          readsKeys: true, readsStamps: _stampsMark.hasMatch(rest)),
-      _prekeysMark.hasMatch(rest));
+  return webrtcDoorRead(
+      rest,
+      doorRead(
+          rest,
+          stableRead(
+              rest,
+              cardShowingPrekeys(
+                  cardWithNeighbour(
+                      card, none || n == null ? n : n.withRecordKey(key),
+                      readsKeys: true,
+                      readsStamps: _stampsMark.hasMatch(rest)),
+                  _prekeysMark.hasMatch(rest)),
+              crc),
+          crc),
+      crc);
 }
 
 /// [c] naming [neighbour] instead of its own — the same invitation, and the
-/// same `.p` ([cardReadsPrekeys]).
+/// same `.p` ([cardReadsPrekeys]), `.a` ([cardStableNodes]), `.d`
+/// ([cardDoors]) and `.w` ([cardWebrtcDoors]).
 Card cardWithNeighbour(Card c, CardAddress? neighbour,
         {bool? readsKeys, bool? readsStamps}) =>
-    cardShowingPrekeys(Card(
+    cardShowingWebrtcDoors(cardShowingDoors(cardShowingStable(cardShowingPrekeys(Card(
       channel: c.channel,
       letterKeyX25519: c.letterKeyX25519,
       fingerprint: c.fingerprint,
@@ -140,4 +161,5 @@ Card cardWithNeighbour(Card c, CardAddress? neighbour,
       expiryUnixSeconds: c.expiryUnixSeconds,
       readsKeys: readsKeys ?? c.readsKeys,
       readsStamps: readsStamps ?? c.readsStamps,
-    ), cardReadsPrekeys(c));
+    ), cardReadsPrekeys(c)), cardStableNodes(c)), cardDoors(c)),
+        cardWebrtcDoors(c));

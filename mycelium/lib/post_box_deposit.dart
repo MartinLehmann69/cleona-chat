@@ -11,11 +11,13 @@ import 'package:mycelium/post_box_place.dart';
 import 'package:mycelium/post_box_runs.dart';
 import 'package:mycelium/post_box_log.dart';
 import 'package:mycelium/post_box_disk.dart';
+import 'package:mycelium/post_box_way.dart';
 import 'package:mycelium/shell_counterpart.dart' show SameCounterpart, askedOf;
 import 'package:mycelium/silence.dart';
 import 'package:mycelium/split_flow.dart' show SendEnd;
 import 'package:mycelium/kinds.dart' as kinds;
 
+export 'package:mycelium/post_box_way.dart' show BoxWay, BoxWayKind;
 export 'package:mycelium/post_box_proof.dart'
     show Question, DayPair, ownAsk, compartmentQuestion, kAtMostValues;
 export 'package:mycelium/post_box_holder.dart'
@@ -113,10 +115,15 @@ class PostBoxDeposit {
     _closed = true;
     _placing.close();
     _collector.close();
+    ways?.close();
   }
 
   /// An edge of §8.2 begins — see [PostBoxCollector.edge].
-  void collectEdge() => _collector.edge();
+  /// The hops are asked anew ([PostBoxWay.edge]).
+  void collectEdge() {
+    _collector.edge();
+    ways?.edge();
+  }
 
   /// How many deposits this holder has accepted — pure
   /// diagnostics, so that the re-deposit loop from S384 is measurable.
@@ -206,6 +213,7 @@ class PostBoxDeposit {
     required Uint8List content,
     required Uint8List underValue,
     required List<Neighbour> withWhom,
+    required BoxWay way,
     List<Neighbour> reserve = const [],
     bool Function()? ended,
     Uint8List? sending,
@@ -218,6 +226,7 @@ class PostBoxDeposit {
         content: content,
         underValue: underValue,
         withWhom: withWhom,
+        way: way,
         reserve: reserve,
         ended: ended,
         sending: sending);
@@ -230,21 +239,51 @@ class PostBoxDeposit {
   /// asked (prerequisite for deleting). A conversation per holder — see
   /// `post_box_collect.dart`; the future completes once every holder is
   /// done. [keep]: read only, no delete receipt (D-40). [onPiece]: where
-  /// every piece goes when it arrives.
+  /// every piece goes when it arrives. [onEnd]: see [HolderEnd].
   Future<List<Uint8List>> collect({
     required List<Question> ask,
     required List<Neighbour> withWhom,
+    required BoxWay way,
     bool keep = false,
     PieceTaken? onPiece,
+    HolderEnd? onEnd,
   }) =>
       _collector.collect(
-          ask: ask, withWhom: withWhom, keep: keep, onPiece: onPiece);
+          ask: ask, withWhom: withWhom, way: way, keep: keep, onPiece: onPiece, onEnd: onEnd);
+
+  /// Which way the packets of the asking roles take (§8.2) — set by the node
+  /// (`node_split.dart`); without it only [BoxWay.own] is possible.
+  PostBoxWay? get ways => _placing.ways;
+  set ways(PostBoxWay? w) {
+    _placing.ways = _collector.ways = w;
+    w?.onAnswer = _relayed;
+    w?.onNoAnswer = _collector.notReached;
+  }
+
+  /// The answer of [holder] that came through [hop], as `0x27`.
+  void _relayed(Uint8List packet, Neighbour holder, Neighbour hop) {
+    switch (packet[0]) {
+      case kinds.kDeposited:
+        _placing.acknowledged(packet, holder, hop: hop);
+      case kinds.kRefused:
+        if (!_placing.refused(packet, holder)) {
+          _collector.onNothingThere(packet, holder, refused: true);
+        }
+      case kinds.kCollectTask:
+        _collector.onTask(packet, holder);
+      case kinds.kHereItIs:
+        _collector.onHereItIs(packet, holder);
+      case kinds.kNothingThere:
+        _collector.onNothingThere(packet, holder);
+    }
+  }
 
   /// See [PostBoxCollector.beforeRequest] (§11.6 variant A).
   set beforeRequest(void Function(Neighbour holder)? f) =>
       _collector.beforeRequest = f;
 
   /// See [PostBoxCollector.arriving] (§8.2: no timer while answers arrive).
+  bool Function(Neighbour holder)? get arriving => _collector.arriving;
   set arriving(bool Function(Neighbour holder)? f) => _collector.arriving = f;
 
   /// Whether a question still stands at [holder], and of [ask] what it was

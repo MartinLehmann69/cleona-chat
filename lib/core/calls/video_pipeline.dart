@@ -77,6 +77,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'package:cleona/core/calls/video_lab_picture.dart';
 import 'package:cleona/core/platform/app_paths.dart';
 
 // ── ABI constants — keep in lockstep with cleona_video.h ─────────────
@@ -719,6 +720,19 @@ class VideoNativeLibrary {
 
   /// Loads the library, once per process unless [libraryPath] differs.
   static VideoNativeLibrary load({String? libraryPath}) {
+    // The lab picture (S461 V-7, `video_lab_picture.dart`): a lab window's
+    // camera and codec replaced by the mock. A switch that is there but
+    // unusable fails the session — never silently the real camera.
+    if (libraryPath == null) {
+      final String? lab;
+      try {
+        lab = VideoLabPicture.library();
+      } on VideoLabPictureInvalid catch (e) {
+        throw VideoLibraryNotAvailable('$e');
+      }
+      if (lab != null) return _loadLab(lab);
+      if (_cached?._lab == true) _cached = null;
+    }
     final cached = _cached;
     if (cached != null && (libraryPath == null || cached.path == libraryPath)) {
       return cached;
@@ -750,6 +764,29 @@ class VideoNativeLibrary {
 
   /// Drops the cached handle. Tests use this to switch backends.
   static void resetCache() => _cached = null;
+
+  /// Whether this handle is the lab picture's mock (S461 V-7).
+  bool _lab = false;
+
+  static VideoNativeLibrary _loadLab(String path) {
+    final cached = _cached;
+    if (cached != null && cached._lab && cached.path == path) return cached;
+    final DynamicLibrary dl;
+    try {
+      dl = DynamicLibrary.open(path);
+    } catch (e) {
+      throw VideoLibraryNotAvailable('lab picture: cannot load $path: $e');
+    }
+    // Only the mock exports its configuration surface: a real backend
+    // under the mock's name is refused, not used as a camera.
+    if (!dl.providesSymbol('cleona_video_mock_set_texture_available')) {
+      throw VideoLibraryNotAvailable(
+          'lab picture: $path is not the video mock');
+    }
+    final lib = VideoNativeLibrary._(dl, path).._lab = true;
+    _cached = lib;
+    return lib;
+  }
 
   static List<String> _searchPaths(String? explicit) {
     if (explicit != null) return <String>[explicit];
@@ -812,10 +849,10 @@ class PlatformVideoTexture {
 }
 
 /// Registers and releases the Flutter texture of a session whose backend
-/// cannot reach Flutter's texture registry itself — Apple, where the registry
-/// lives in the Runner (Android installs it into its backend at app start,
-/// `MainActivity.kt`). Implemented by the app over a MethodChannel
-/// (`lib/core/platform/apple_video_texture.dart`) and installed in
+/// cannot reach Flutter's texture registry itself — Apple, Linux and Windows,
+/// where the registry lives in the Runner (Android installs it into its
+/// backend at app start, `MainActivity.kt`). Implemented by the app over a
+/// MethodChannel (`lib/core/platform/platform_video_texture.dart`) and installed in
 /// [VideoPipeline.textureRegistrar]; null in the daemon and in tests, which
 /// have no Flutter engine and therefore no texture.
 abstract interface class PlatformVideoTextureRegistrar {
@@ -873,12 +910,14 @@ class VideoPipeline {
   /// Where the backend was loaded from (`'<process>'` on iOS). For log lines.
   String get libraryPath => _lib.path;
 
-  /// The app's texture registrar on Apple (S442 V-3), installed by the app
-  /// at start (`main.dart`). Null in the daemon and in tests.
+  /// The app's texture registrar on Apple (S442 V-3), Linux and Windows
+  /// (S461 V-3/V-4), installed by the app at start (`main.dart`). Null in
+  /// the daemon and in tests.
   static PlatformVideoTextureRegistrar? textureRegistrar;
 
-  /// The Flutter texture attached to the current run (Apple), released at
-  /// [stop] / [close].
+  /// The Flutter texture attached to the current run (Apple, Linux, Windows),
+  /// released at [stop] / [close]; what [textureId] returns while a
+  /// [textureRegistrar] is installed.
   int? _platformTextureId;
 
   /// Counts [start]s, so a registration that completes after a stop and a
@@ -1124,10 +1163,20 @@ class VideoPipeline {
     _releasePlatformTexture();
   }
 
-  /// Apple (S442 V-3): has the app register a Flutter texture for this run
-  /// and hands it to the backend, so [textureId] returns its id until [stop].
-  /// Elsewhere a no-op: Android's backend creates its texture itself, and
-  /// Linux/Windows/the daemon have none.
+  /// The backend's attach symbol: the same signature on every platform whose
+  /// Runner registers the texture (session, texture id, the Runner's C frame
+  /// callback, its context). Android needs none.
+  static const List<String> _kAttachSymbols = [
+    'cleona_video_apple_attach_texture', // iOS, macOS (S442 V-3)
+    'cleona_video_linux_attach_texture', // Linux (S461 V-3)
+    'cleona_video_windows_attach_texture', // Windows (S461 V-4)
+  ];
+
+  /// Apple, Linux, Windows (S442 V-3, S461 V-3/V-4): has the app register a
+  /// Flutter texture for this run and hands it to the backend, so
+  /// [textureId] returns its id until [stop]. Elsewhere a no-op: Android's
+  /// backend creates its texture itself, and the daemon and tests have no
+  /// registrar.
   ///
   /// Returns null when there is nothing to report — attached, already
   /// attached, or no registrar/backend support on this platform — and the
@@ -1140,9 +1189,14 @@ class VideoPipeline {
     final registrar = textureRegistrar;
     if (registrar == null || _closed || !_running) return null;
     if (_platformTextureId != null) return null;
-    if (!_lib._lib.providesSymbol('cleona_video_apple_attach_texture')) {
-      return null;
+    String? attachSymbol;
+    for (final symbol in _kAttachSymbols) {
+      if (_lib._lib.providesSymbol(symbol)) {
+        attachSymbol = symbol;
+        break;
+      }
     }
+    if (attachSymbol == null) return null;
     final generation = _runGeneration;
 
     final PlatformVideoTexture? texture;
@@ -1159,8 +1213,8 @@ class VideoPipeline {
       return null;
     }
 
-    final attach = _lib._lib.lookupFunction<_AttachTextureNative,
-        _AttachTextureDart>('cleona_video_apple_attach_texture');
+    final attach = _lib._lib
+        .lookupFunction<_AttachTextureNative, _AttachTextureDart>(attachSymbol);
     final rc = attach(_session, texture.textureId,
         Pointer<Void>.fromAddress(texture.frameCallback),
         Pointer<Void>.fromAddress(texture.context));
@@ -1280,10 +1334,20 @@ class VideoPipeline {
   /// The renderer texture id for a Flutter `Texture` widget, or null when this
   /// backend has no texture path.
   ///
+  /// Where the app installed a [textureRegistrar] (Apple, Linux, Windows) only
+  /// the Runner can register a Flutter texture, so the only drawable id is
+  /// the one [attachPlatformTexture] attached for this run: null before the
+  /// attach and when registering or attaching failed — never an id the
+  /// backend made up, which the engine does not know and would draw as a
+  /// blank rectangle instead of the placeholder, without the
+  /// `video_texture none` line (S442 V-3 a). Without a registrar (Android,
+  /// whose backend registers its own texture) the backend's id is the answer.
+  ///
   /// Deliberately an `int?` and not a `dart:ui` type — see the library doc.
   /// Valid between [start] and [stop]; re-query after every [start].
   int? get textureId {
     _ensureOpen();
+    if (textureRegistrar != null) return _platformTextureId;
     final f = _lib._lib
         .lookupFunction<_TextureNative, _TextureDart>('cleona_video_get_texture_id');
     final rc = f(_session, _outTexture);

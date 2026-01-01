@@ -89,8 +89,10 @@ extension MailboxOwnLine on Mailbox {
       // it answered here — its node identifier of the current run.
       final itsNode = ownNodeOf(identity)[_hex(device)];
       final (done, _) = withWhom != null
-          ? await node.deposit(packet, value, withWhom: withWhom)
+          ? await node.deposit(packet, value,
+              way: const BoxWay.own('own line'), withWhom: withWhom)
           : await node.depositNamed(packet, value, where?.neighbours ?? const [],
+              way: const BoxWay.own('own line'), // §8.2 "Directly", §14.7
               at: where?.segment ?? const [],
               notNamed: [if (itsNode != null) itsNode]);
       if (done) placed++;

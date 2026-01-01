@@ -2,8 +2,8 @@
 ///
 /// The fixed seat is the neighbour the own cards name (§15.2) — only via it
 /// is a node behind NAT reachable for the reader of its card. Measured
-/// 24.09.2026: Charly's fixed neighbour was Node1 under a PRIVATE IPv4,
-/// although Node2 had the bootstrap under a public IPv4 in its list — the
+/// 24.09.2026: the fixed neighbour was a node under a PRIVATE IPv4,
+/// although the list also held one under a public IPv4 — the
 /// seat simply went to the first confirmed one. The rule (V6): the seat
 /// goes to a neighbour reachable from the open network — confirmed under a
 /// PUBLIC address ([openNetwork]) — as soon as the node has one. A neighbour

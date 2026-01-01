@@ -97,6 +97,21 @@ int countsFromMinute(ChannelReport r, int minute,
         : _minuteAfter(minute, (rules ?? ReportRules.active).escalation,
             ages ?? RegistrationAges.active);
 
+/// Whether [reg] qualifies a CSAM reporter at [minute] (§16.6: over-18
+/// declaration and "≥ 30 days"): its age runs from the minute the
+/// declaration counts from (§16.5).
+bool _csamQualified(CandidateRegistration reg, int minute, RegistrationAges a) {
+  final since = reg.over18SinceAt(minute);
+  if (since == null) return false;
+  final renewed = reg.renewedAtMinute < since ? since : reg.renewedAtMinute;
+  return RegistrationStatus.attested(
+          registeredSinceMinute: since,
+          renewedAtMinute: renewed,
+          now: attestedStart(minute, inMinutes: a.ageInMinutes),
+          ages: a)!
+      .qualifiesForCsamReport;
+}
+
 /// Whether [reg] qualifies the signer of [r] at the report's age [minute]
 /// (§16.4 "Report qualification", §16.6 "CSAM reporter qualification").
 bool reporterQualified(ChannelReport r, CandidateRegistration reg, int minute,
@@ -105,16 +120,31 @@ bool reporterQualified(ChannelReport r, CandidateRegistration reg, int minute,
   if (bytesToHex(reg.registration.pseudonym) != bytesToHex(r.pseudonym)) {
     return false;
   }
-  final s = RegistrationStatus.attested(
-      registeredSinceMinute: reg.ageStartMinute,
-      renewedAtMinute: reg.renewedAtMinute,
-      now: attestedStart(minute, inMinutes: a.ageInMinutes),
-      ages: a)!;
   if (r.category == ReportCategory.illegalCSAM) {
-    return reg.registration.over18 && s.qualifiesForCsamReport;
+    return _csamQualified(reg, minute, a);
   }
-  return s.effective;
+  return RegistrationStatus.attested(
+          registeredSinceMinute: reg.ageStartMinute,
+          renewedAtMinute: reg.renewedAtMinute,
+          now: attestedStart(minute, inMinutes: a.ageInMinutes),
+          ages: a)!
+      .effective;
 }
+
+/// What this device can say about the reporter of a report at its age.
+enum ReporterStanding { qualified, unknown, notQualified }
+
+/// [reg] `null`: the registration, or its age, is not held here — unknown,
+/// never a refusal. [ReporterStanding.notQualified] is none either: an
+/// earlier attestation that arrives later can still change it.
+ReporterStanding reporterStanding(
+        ChannelReport r, CandidateRegistration? reg, int minute,
+        {RegistrationAges? ages}) =>
+    reg == null
+        ? ReporterStanding.unknown
+        : reporterQualified(r, reg, minute, ages: ages)
+            ? ReporterStanding.qualified
+            : ReporterStanding.notQualified;
 
 /// The reading of a case (B5) WITHOUT the holdings of the rate and the
 /// bond: format, signature and the minute — what a drawn juror can check
@@ -382,7 +412,7 @@ ReportRefusal? ownReportRefusal({
       ages: a)!;
   if (!s.effective) return ReportRefusal.tooYoung;
   if (category == ReportCategory.illegalCSAM &&
-      (!registration.registration.over18 || !s.qualifiesForCsamReport)) {
+      !_csamQualified(registration, nowMinute, a)) {
     return ReportRefusal.notQualifiedForCsam;
   }
   final rate = ru.ratePeriods;

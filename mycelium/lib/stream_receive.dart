@@ -146,6 +146,7 @@ class StreamReceiver {
         silence = silence ?? Silence();
 
   int get openReceptions => _open.length;
+  bool receives(Uint8List tag) => _open.containsKey(tagHex(tag));
 
   /// Joins [volunteer] with [cookie] (from the offer) for the object the
   /// announcement describes. For a transfer already open it moves the

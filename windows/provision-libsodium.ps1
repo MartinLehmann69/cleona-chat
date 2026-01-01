@@ -21,10 +21,9 @@
     and fail-closed (a SHA-256 mismatch aborts and deletes the download).
 
     It only downloads and extracts. It does not copy anything into the source
-    tree -- native/cleona_pow/CMakeLists.txt reads libsodium.lib and
-    libsodium.dll out of the extracted package and windows/runner/CMakeLists.txt
-    copies that same DLL into the app bundle, so both provably originate from
-    one archive.
+    tree -- windows/runner/CMakeLists.txt reads libsodium.lib and
+    libsodium.dll out of the extracted package and copies that same DLL into
+    the app bundle, so both provably originate from one archive.
 
 .PARAMETER Version
     libsodium version to provision. Must have a pinned hash below.

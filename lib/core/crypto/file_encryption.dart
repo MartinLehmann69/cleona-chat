@@ -272,13 +272,31 @@ class FileEncryption {
     encFile.parent.createSync(recursive: true);
 
     try {
-      tmpFile.writeAsBytesSync(output, flush: true);
+      _timedWrite(path, () => tmpFile.writeAsBytesSync(output, flush: true));
       atomicReplace(tmpFile, encFile);
     } catch (e) {
       if (tmpFile.existsSync()) {
         try { tmpFile.deleteSync(); } catch (_) {}
       }
       rethrow;
+    }
+  }
+
+  /// S468 ST-1, a MEASUREMENT: the write with `flush: true` waits for the
+  /// disk on the calling isolate, like a commit of the stores did before
+  /// S468 (`store_syncer.dart`). Whether it stalls the main loop in the lab
+  /// is not measured yet; a write slower than 500 ms says so, with the file
+  /// name only. Nothing else changes.
+  static void _timedWrite(String path, void Function() write) {
+    final watch = Stopwatch()..start();
+    try {
+      write();
+    } finally {
+      final ms = watch.elapsedMilliseconds;
+      if (ms > 500) {
+        RedactedConsole.err('[FileEncryption] WARNING: slow write: '
+            '${path.split(RegExp(r'[/\\]')).last}.enc took $ms ms (pid $pid)');
+      }
     }
   }
 
@@ -332,7 +350,7 @@ class FileEncryption {
     encFile.parent.createSync(recursive: true);
 
     try {
-      tmpFile.writeAsBytesSync(output, flush: true);
+      _timedWrite(path, () => tmpFile.writeAsBytesSync(output, flush: true));
       atomicReplace(tmpFile, encFile);
     } catch (e) {
       if (tmpFile.existsSync()) {

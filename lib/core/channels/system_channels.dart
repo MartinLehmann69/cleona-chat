@@ -71,6 +71,11 @@ class CrashReport {
   final int uptimeSeconds;
   final int memoryBytes;
 
+  /// v4_2 §25.10: the network metrics from the ONE serialization point
+  /// (`NetworkStats.reportMetrics`); `null` in a report of a version
+  /// before it — an older reader ignores the field.
+  final Map<String, dynamic>? metrics;
+
   const CrashReport({
     required this.fingerprint,
     required this.appVersion,
@@ -84,6 +89,7 @@ class CrashReport {
     required this.peerCount,
     required this.uptimeSeconds,
     required this.memoryBytes,
+    this.metrics,
   });
 
   Map<String, dynamic> toJson() => {
@@ -100,6 +106,7 @@ class CrashReport {
         'peerCount': peerCount,
         'uptimeSeconds': uptimeSeconds,
         'memoryBytes': memoryBytes,
+        'metrics': ?metrics,
       };
 
   static CrashReport? fromJson(Map<String, dynamic> json) {
@@ -118,6 +125,7 @@ class CrashReport {
         peerCount: json['peerCount'] as int,
         uptimeSeconds: json['uptimeSeconds'] as int,
         memoryBytes: json['memoryBytes'] as int,
+        metrics: reportMetricsFrom(json),
       );
     } catch (_) {
       return null;
@@ -140,9 +148,25 @@ class CrashReport {
     if (stackLines.length > 5) {
       buf.writeln('  ... (${stackLines.length - 5} more)');
     }
+    writeReportMetrics(buf, metrics);
     buf.writeln('Logs: [last ${logTail.split('\n').length} lines]');
     return buf.toString();
   }
+}
+
+/// The `metrics` field of a report (§25.10), or `null`.
+Map<String, dynamic>? reportMetricsFrom(Map<String, dynamic> json) =>
+    json['metrics'] is Map
+        ? Map<String, dynamic>.from(json['metrics'] as Map)
+        : null;
+
+/// The metrics in the preview, one line — the user sees what is sent
+/// (§25.10, §16.7).
+void writeReportMetrics(StringBuffer buf, Map<String, dynamic>? metrics) {
+  if (metrics == null || metrics.isEmpty) return;
+  buf.writeln('Metrics: ${[
+    for (final e in metrics.entries) '${e.key}=${e.value}'
+  ].join(', ')}');
 }
 
 /// Lightweight "+1" reply for known crashes.
@@ -202,6 +226,9 @@ class ContactIssueReport {
   final String logTail;
   final int uptimeSeconds;
 
+  /// §25.10 — see [CrashReport.metrics].
+  final Map<String, dynamic>? metrics;
+
   const ContactIssueReport({
     required this.fingerprint,
     required this.appVersion,
@@ -217,6 +244,7 @@ class ContactIssueReport {
     required this.peerSeenInDht,
     required this.logTail,
     required this.uptimeSeconds,
+    this.metrics,
   });
 
   Map<String, dynamic> toJson() => {
@@ -235,6 +263,7 @@ class ContactIssueReport {
         'peerSeenInDht': peerSeenInDht,
         'logTail': logTail,
         'uptimeSeconds': uptimeSeconds,
+        'metrics': ?metrics,
       };
 
   static ContactIssueReport? fromJson(Map<String, dynamic> json) {
@@ -263,6 +292,7 @@ class ContactIssueReport {
         peerSeenInDht: json['peerSeenInDht'] as bool,
         logTail: json['logTail'] as String,
         uptimeSeconds: json['uptimeSeconds'] as int,
+        metrics: reportMetricsFrom(json),
       );
     } catch (_) {
       return null;
@@ -281,8 +311,9 @@ class ContactIssueReport {
       ..writeln('Neighbours: $peerCount')
       ..writeln('Port-Mapping: ${hasPortMapping ? "ja" : "nein"}')
       ..writeln('Peer im DHT: ${peerSeenInDht ? "ja" : "nein"}')
-      ..writeln('Uptime: ${formatDuration(uptimeSeconds)}')
-      ..writeln('Logs: [last ${logTail.split('\n').length} lines]');
+      ..writeln('Uptime: ${formatDuration(uptimeSeconds)}');
+    writeReportMetrics(buf, metrics);
+    buf.writeln('Logs: [last ${logTail.split('\n').length} lines]');
     return buf.toString();
   }
 
@@ -330,6 +361,9 @@ class LogReport {
   final String? contactSummary;
   final String? eventTail;
 
+  /// §25.10 — see [CrashReport.metrics].
+  final Map<String, dynamic>? metrics;
+
   const LogReport({
     required this.appVersion,
     required this.platform,
@@ -343,6 +377,7 @@ class LogReport {
     required this.routeCount,
     this.contactSummary,
     this.eventTail,
+    this.metrics,
   });
 
   Map<String, dynamic> toJson() => {
@@ -360,6 +395,7 @@ class LogReport {
         if (contactSummary != null && contactSummary!.isNotEmpty)
           'contactSummary': contactSummary,
         if (eventTail != null) 'eventTail': eventTail,
+        'metrics': ?metrics,
       };
 
   static LogReport? fromJson(Map<String, dynamic> json) {
@@ -378,6 +414,7 @@ class LogReport {
         routeCount: json['routeCount'] as int? ?? 0,
         contactSummary: json['contactSummary'] as String?,
         eventTail: json['eventTail'] as String?,
+        metrics: reportMetricsFrom(json),
       );
     } catch (_) {
       return null;
@@ -395,6 +432,7 @@ class LogReport {
       ..writeln('Neighbours: $peerCount')
       ..writeln('NAT: $natType, UPnP: ${hasPortMapping ? "ja" : "nein"}')
       ..writeln('RAM: ${(memoryBytes / 1024 / 1024).toStringAsFixed(1)} MB');
+    writeReportMetrics(buf, metrics);
     if (contactSummary != null && contactSummary!.isNotEmpty) {
       buf.writeln('Kontakte: $contactSummary');
     }

@@ -44,9 +44,16 @@ List<Question> bundleAsk(BoxKeyFor keyFor, DateTime now) {
 /// 06.11.2026: under the day of the own deposit lies the own bundle, which
 /// would be handed out at every renewal), newest first — at most the
 /// retention. Empty when no such day has begun.
-List<Question> renewAsk(BoxKeyFor keyFor, DateTime last, DateTime now) {
+///
+/// [ownDay]: the day of [last] too — the reading at the start and at a
+/// network change (§13.6, owner S449 E-14: a device locked out on the day of
+/// its own last deposit learns it as soon as it is online, not days later at
+/// its renewal). Its own bundle lies there as well; the application tells it
+/// apart by its keys (`KeyPathOrder.same` continues nothing).
+List<Question> renewAsk(BoxKeyFor keyFor, DateTime last, DateTime now,
+    {bool ownDay = false}) {
   final today = utcDay(now);
-  final from = utcDay(last) + 1;
+  final from = utcDay(last) + (ownDay ? 0 : 1);
   return [
     for (var d = today; d >= from && today - d < kAtMostValues; d--)
       if (keyFor(d) case final p) (value: dayValue(p.pk), pair: p),

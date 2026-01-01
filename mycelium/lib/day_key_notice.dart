@@ -33,6 +33,12 @@
 /// notice under way ([dayKeyNoticesForget]): it carries keys of the replaced
 /// signing key, and a late receipt of it must not count for the one that
 /// follows.
+///
+/// S459 DK-1 (D-161, §4.4.3): a notice that went under the tag alone — the
+/// peer had not shown the bit for signed key changes yet — is passed over by
+/// a peer that knows OUR bit, and still receipted or found placed (§9.2,
+/// §9.3). Such peers are noted in memory; when one shows the bit, the day
+/// keys go to it once more, under a key signature ([dayKeysSignedAgain]).
 library;
 
 import 'dart:typed_data';
@@ -40,9 +46,13 @@ import 'dart:typed_data';
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/kinds.dart' as kinds;
+import 'package:mycelium/ladder.dart' show Shipment;
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_envelope_tag.dart' show MailboxEnvelopeTag;
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
-import 'package:mycelium/mailbox_pair.dart' show kDayKeyInterval;
+import 'package:mycelium/mailbox_inbound.dart' show MailboxInbound;
+import 'package:mycelium/mailbox_pair.dart' show kDayKeyInterval, MailboxPair;
+import 'package:mycelium/memory_contact.dart' show contactWithChainState;
 import 'package:mycelium/message.dart' show Outbound;
 
 extension DayKeyNotice on Mailbox {
@@ -75,6 +85,10 @@ extension DayKeyNotice on Mailbox {
             destination: destination,
             edgePassed: true
           );
+          // Measurement (S456 GJC-1, M-1): this return was silent.
+          report?.call('day keys to ${_kind(id)} ${id.substring(0, 8)}: '
+              'edge noted, its notice ${prior.key.substring(0, 6)} is still '
+              'being placed');
           return;
         }
         (body, built, under) = (prior.value.content, prior.value.built,
@@ -86,6 +100,9 @@ extension DayKeyNotice on Mailbox {
     }
     final out = node.send(body, to, destination,
         forField: identity, kind: kinds.kDayKey, under: under);
+    // D-161 (§4.4.3): without the peer's bit the notice bears no key signature;
+    // a peer that knows OUR bit passes it over and still receipts it (§9.2).
+    if (!keyChangesSigned(id) && readsTag(to)) _unsigned(this).add(id);
     final hex = _hex(out.identifier);
     open[hex] = (
       peer: id,
@@ -105,6 +122,22 @@ extension DayKeyNotice on Mailbox {
     report?.call('day keys to ${_kind(id)} ${id.substring(0, 8)} '
         '${under == null ? 'sent' : 'sent again'} (${hex.substring(0, 6)}) '
         '— counted with its receipt or placing');
+  }
+
+  /// S462 GJC-1 (§8.1, `code_send_held_now.dart`): the recipient's codes
+  /// arrived here, and the notice whose running sending is [s] had left no
+  /// packet — it goes again under its identifier, sealed anew from its
+  /// content ([dayKeyNoticeSend]), never as the packet sealed before. Returns
+  /// whether [s] was a notice of this mailbox.
+  bool dayKeyNoticeHeldNow(Shipment s) {
+    final n = _open(this)
+        .entries
+        .where((e) => identical(node.shipmentOf(e.key), s))
+        .firstOrNull
+        ?.value;
+    if (n == null) return false;
+    dayKeyNoticeSend(n.to, n.content, n.destination);
+    return true;
   }
 
   /// A receipt of this identity (`MailboxInbound.receiptArrived`): if it is
@@ -142,6 +175,30 @@ extension DayKeyNotice on Mailbox {
     _open(this).clear();
   }
 
+  /// [id] showed the bit for signed key changes (§16.2.5;
+  /// [MailboxInbound.keyChangesSignedShown]). A day-key notice that went to
+  /// it before under the tag alone it passes over (§4.4.3, D-161) and still
+  /// receipts or finds placed (§9.2, §9.3) — counted here, it never gave the
+  /// peer our keys. §8.2 asks for them "with a key signature": the pair is due
+  /// again and they go now, under a key signature. Once per peer and run, only
+  /// where such a notice went; an event, no clock (§5.4).
+  void dayKeysSignedAgain(String id) {
+    if (!_unsigned(this).remove(id)) return;
+    _end(id); // a notice still under way bears the tag alone
+    final k = contactOrNull(id), p = k == null ? groupPairOrNull(id) : null;
+    if (k != null) {
+      contactPut(contactWithChainState(k, acked: k.chainAcked, dayKeysDue: true));
+    } else if (p != null) {
+      p.dayKeySent = null;
+      groupPairsSave();
+    } else {
+      return;
+    }
+    report?.call('day keys to ${_kind(id)} ${id.substring(0, 8)}: it shows '
+        'the bit — sent again under a key signature (D-161, §8.2)');
+    dayKeyDistribute(only: k?.address ?? p!.address);
+  }
+
   String _kind(String id) =>
       contactOrNull(id) != null ? 'contact' : 'group pair';
 }
@@ -163,6 +220,11 @@ typedef _Notice = ({
 /// most one per peer.
 final Expando<Map<String, _Notice>> _notices = Expando('dayKeyNoticeOpen');
 Map<String, _Notice> _open(Mailbox m) => _notices[m] ??= {};
+
+/// Per mailbox: peers (identifier, hex) a day-key notice went to under the tag
+/// alone, before they showed the bit (`dayKeysSignedAgain`). In memory only.
+final Expando<Set<String>> _unsignedTo = Expando('dayKeyNoticeUnsigned');
+Set<String> _unsigned(Mailbox m) => _unsignedTo[m] ??= {};
 
 String _hex(Uint8List b) =>
     b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();

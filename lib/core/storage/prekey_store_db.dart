@@ -16,10 +16,15 @@
 /// data       {"o": ["<own batch with secrets, base64>", …],
 ///             "h": ["<batch held of the pair, base64>", …],
 ///             "x": "<opened envelopes, base64 — 48 B each:
-///                   SHA-256 ‖ identifier 8 B ‖ ms 8 B>"}
-///            (a field stands only when it is not empty)
+///                   SHA-256 ‖ identifier 8 B ‖ ms 8 B>",
+///             "d": "<the display mark of each acknowledgement, one
+///                   character per opened envelope>"}
+///            (a field stands only when it is not empty; 4.2.10 passes "d"
+///            over and writes the row without it)
 /// entry_key  round                     the identity's own round
 /// data       {"r": <round>}
+/// entry_key  after                     no batch of a peer issued up to it
+/// data       {"d": <UTC day>}          is taken (`prekey_take_after.dart`)
 /// ```
 ///
 /// Opening an envelope deletes one `sk_i` and adds one mark: both are in
@@ -39,6 +44,9 @@ const String kPrekeyArea = 'prekeys';
 
 /// The row of the identity's own round.
 const String kPrekeyRoundKey = 'round';
+
+/// The row of the day up to which no batch of a peer is taken (§4.6, §14.3).
+const String kPrekeyTakeAfterKey = 'after';
 
 /// [PrekeyStore] over the message store of ONE identity.
 class PrekeyStoreDb implements PrekeyStore {
@@ -88,6 +96,7 @@ class PrekeyStoreDb implements PrekeyStore {
       if (record.held.isNotEmpty)
         'h': [for (final b in record.held) base64Encode(b)],
       if (record.opened.isNotEmpty) 'x': base64Encode(record.openedBytes()),
+      'd': ?record.openedSaid(),
     });
   }
 
@@ -112,6 +121,18 @@ class PrekeyStoreDb implements PrekeyStore {
     _store().putEntry(kPrekeyArea, kPrekeyRoundKey, {'r': round});
   }
 
+  @override
+  int takeAfter() {
+    final d = _store().entry(kPrekeyArea, kPrekeyTakeAfterKey)?['d'];
+    return d is int && d >= 0 ? d : 0;
+  }
+
+  @override
+  void takeAfterKeep(int day) {
+    if (day < 0) throw ArgumentError.value(day, 'day', 'must be ≥ 0');
+    _store().putEntry(kPrekeyArea, kPrekeyTakeAfterKey, {'d': day});
+  }
+
   /// The record behind a row, or `null` if the row is not one this file
   /// wrote.
   static PrekeyRecord? _read(Map<String, dynamic> data) {
@@ -124,7 +145,8 @@ class PrekeyStoreDb implements PrekeyStore {
       if (x != null && x is! String) return null;
       final opened = x == null
           ? const <PrekeyOpened>[]
-          : PrekeyRecord.openedFrom(base64Decode(x as String));
+          : PrekeyRecord.openedFrom(base64Decode(x as String),
+              data['d'] is String ? data['d'] as String : null);
       if (opened == null) return null;
       return PrekeyRecord(
         own: [for (final b in (o as List?) ?? const []) base64Decode(b as String)],

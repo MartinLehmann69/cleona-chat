@@ -91,8 +91,11 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
 
   void _initBridgeFor(ICleonaService? svc) {
     _bridge?.dispose();
+    // The app process's local CalDAV server (Android, read-only) comes from
+    // the app state; `read` without listening is allowed in `initState`.
     _bridge = (svc is CleonaService)
-        ? InProcessCalendarSyncBridge(svc)
+        ? InProcessCalendarSyncBridge(svc,
+            caldavHosting: context.read<CleonaAppState?>()?.localCalDav)
         : null;
   }
 
@@ -104,16 +107,21 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
     return widget.service is IpcClient ? widget.service as IpcClient : null;
   }
 
-  /// True when local-CalDAV-server + Google-OAuth sections should be hidden
-  /// (Android has no long-running HTTP listener + no loopback browser redirect).
-  bool get _isOnAndroid => _bridge?.isOnAndroid == true;
+  /// The Google section (loopback OAuth) is hidden in the app process
+  /// (Android, iOS): K-5 waits for a measurement (S461).
+  bool get _hideGoogle => _bridge != null && !_bridge!.offersLoopbackOAuth;
+
+  /// The local CalDAV server section: the daemon on the desktop, the app
+  /// process on Android (read-only, §18.2, D-125 (5)); none on iOS.
+  bool get _showCalDAVServer =>
+      _bridge == null || _bridge!.offersLocalCalDavServer;
 
   Future<void> _refreshStatus() async {
     final ipc = _ipc;
     if (ipc == null) {
       setState(() {
         _loading = false;
-        _lastError = 'Sync UI requires the IPC client (desktop GUI).';
+        _lastError = AppLocale.read(context).get('calendar_sync_unavailable');
       });
       return;
     }
@@ -261,7 +269,9 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
                           if (count > 0)
                             Padding(
                               padding: const EdgeInsets.only(top: 4),
-                              child: Text('$count event(s) synced',
+                              child: Text(
+                                  locale.tr('calendar_sync_events_synced',
+                                      {'count': '$count'}),
                                   style:
                                       Theme.of(context).textTheme.bodySmall),
                             ),
@@ -282,7 +292,7 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
 
                   const SizedBox(height: 16),
                   _buildCalDavSection(locale, caldavConfigured),
-                  if (!_isOnAndroid) ...[
+                  if (!_hideGoogle) ...[
                     const SizedBox(height: 16),
                     _buildGoogleSection(locale, googleConfigured),
                   ],
@@ -294,7 +304,7 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
                   _buildExchangeSection(locale, exchangeConfigured),
                   const SizedBox(height: 16),
                   _buildLocalIcsSection(locale),
-                  if (!_isOnAndroid) ...[
+                  if (_showCalDAVServer) ...[
                     const SizedBox(height: 16),
                     _buildCalDAVServerSection(locale),
                   ],
@@ -450,6 +460,8 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
     }
     final enabled = st['enabled'] == true;
     final running = st['running'] == true;
+    // Android: the app process serves read-only (§18.2, D-125 (5)).
+    final readOnly = st['readOnly'] == true;
     final port = (st['port'] as num?)?.toInt() ?? 0;
     final baseUrl = st['baseUrl'] as String? ?? '';
     final token = st['token'] as String? ?? '';
@@ -462,7 +474,9 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
       await Clipboard.setData(ClipboardData(text: text));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$label kopiert')),
+        SnackBar(
+            content:
+                Text('$label: ${locale.get('copied_to_clipboard')}')),
       );
     }
 
@@ -503,9 +517,27 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              locale.get('caldav_server_subtitle'),
+              locale.get(readOnly
+                  ? 'caldav_server_subtitle_phone'
+                  : 'caldav_server_subtitle'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (readOnly) ...[
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.visibility_outlined, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      locale.get('caldav_server_read_only'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             if (enabled) ...[
               const SizedBox(height: 12),
               Text(
@@ -1228,7 +1260,8 @@ class _CaldavDialogState extends State<_CaldavDialog> {
                       DropdownMenuItem(
                         value: cal['url'] as String?,
                         child: Text(
-                          cal['displayName'] as String? ?? 'Unnamed',
+                          cal['displayName'] as String? ??
+                              locale.get('calendar_sync_unnamed_calendar'),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
@@ -1306,7 +1339,13 @@ class _GoogleDialogState extends State<_GoogleDialog> {
       final authUrl =
           await ipc.startGoogleOauth(clientId: _clientId.text.trim());
       if (!await canLaunchUrl(Uri.parse(authUrl))) {
-        throw Exception('Cannot open system browser');
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _error = AppLocale.read(context)
+              .get('calendar_sync_browser_unavailable');
+        });
+        return;
       }
       await launchUrl(Uri.parse(authUrl),
           mode: LaunchMode.externalApplication);
@@ -2169,7 +2208,8 @@ class _AndroidCalendarBridgeCardState
       final display = widget.service.displayName;
       final calendar = widget.service.calendarManager;
       if (activeNodeId.isEmpty) {
-        setState(() => _status = 'No active identity');
+        setState(() =>
+            _status = widget.locale.get('android_calendar_no_identity'));
         return;
       }
       final result = await _bridge.syncAll(
@@ -2306,7 +2346,7 @@ class _KeyValueRow extends StatelessWidget {
           if (onCopy != null)
             IconButton(
               icon: const Icon(Icons.copy, size: 18),
-              tooltip: 'Copy',
+              tooltip: AppLocale.of(context).get('copy'),
               onPressed: onCopy,
             ),
         ],

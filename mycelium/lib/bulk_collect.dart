@@ -2,16 +2,18 @@
 /// the announcement names, opens what comes back and assembles the object.
 ///
 /// `0x54` goes to each named holder when [BulkCollector.collect] is called
-/// and at the edges of §8.2 (start, network change, a new neighbour, the
-/// application opened; `node_collect_edge.dart`), repeated to a silent
-/// holder by the transport (§11.3a, `bulk_collect_ask.dart`).
-/// ROUNDS (S398-W1, §11.3 pattern): a holder ends every pass with a `0x55`
-/// ("end of pass", `bulk_piece.dart`). When EVERY named holder has ended the
-/// round (end of pass or "nothing here") and the object is still open, the
-/// collector asks again at once for the open stripes (`bulk_want.dart`, S407
+/// and at the edges of §8.2 (start, network change, the application opened; a
+/// new neighbour only where it is a named holder; `node_collect_edge.dart`),
+/// repeated to a silent holder by the transport (§11.3a, `bulk_collect_ask.dart`).
+/// ROUNDS (S398-W1, §11.3 pattern): a holder ends every pass with a `0x55` ("end of pass", `bulk_piece.dart`).
+/// When EVERY named holder has ended the round (end of pass or "nothing here") and the object is still open,
+/// the collector asks again at once for the open stripes (`bulk_want.dart`, S407
 /// M-3). After [kCollectRoundsAtMost] rounds without a new stripe it fails
-/// "incomplete (x of y stripes)". A holder that stays silent leaves the
-/// round open — the next edge asks again. Packets, never a clock of its own.
+/// "incomplete (x of y stripes)". A holder that answered without an end of pass leaves the round open — the next
+/// edge asks again. One whose address FAILED (§11.3a) holds up nobody: the rounds go on with the others, and where
+/// they bring no new stripe the layer above learns it once (`onStalled`, §9.3: it asks the sender) while the
+/// collection stays open; the next edge asks every holder ([BulkCollection.roundNext]).
+/// Packets, never a clock of its own. RATE (S457 F-6 stage 2): marks to a holder that sent a head (`bulk_rate.dart`).
 /// A piece opens under `HKDF(K_T, "bulk/seal")` or is discarded; seven per
 /// stripe assemble the object, checked against the announced SHA-256.
 /// ONE COLLECTOR PER IDENTITY (S401; §4.5.3, §21.4.1): callbacks and opened
@@ -41,6 +43,7 @@ import 'package:mycelium/bulk_collect_ask.dart';
 import 'package:mycelium/bulk_collection.dart';
 import 'package:mycelium/bulk_disk.dart';
 import 'package:mycelium/bulk_piece.dart';
+import 'package:mycelium/bulk_rate.dart' show bulkPieceHeard, bulkRateHeard;
 import 'package:mycelium/bulk_want.dart' show WantedSpeakers, collectWantedPacket;
 import 'package:mycelium/card.dart' show CardAddress;
 import 'package:mycelium/silence.dart' show Silence;
@@ -118,7 +121,7 @@ class BulkCollector {
   /// [seed]: blocks a fallen-back lane 2 attempt opened (§17.6), taken with
   /// what [stash] kept on disk; complete — assembled after this returned.
   /// [started]: when the announcement came — `TTL_media` runs from there,
-  /// also across a restart (default: now).
+  /// also across a restart (default: now). [onStalled]: see ROUNDS.
   Uint8List collect({
     required Uint8List transferKey,
     required int length,
@@ -127,6 +130,7 @@ class BulkCollector {
     OnBulkObject? onObject,
     OnBulkFailure? onFailure,
     OnBulkProgress? progress,
+    OnBulkFailure? onStalled,
     Map<int, Map<int, Uint8List>>? seed,
     DateTime? started,
   }) {
@@ -149,7 +153,9 @@ class BulkCollector {
     c
       ..onObject = onObject ?? c.onObject
       ..onFailure = onFailure ?? c.onFailure
-      ..progress = progress ?? c.progress;
+      ..onStalled = onStalled ?? c.onStalled
+      ..progress = progress ?? c.progress
+      ..holdersNow(holders.take(kHoldersAtMost).toList());
     if (fresh) {
       if (_open.length >= kCollectionsAtMost) {
         _fail(_open.values.first, 'displaced — more than $kCollectionsAtMost '
@@ -157,13 +163,13 @@ class BulkCollector {
       }
       _open[k] = c;
       final kept = _disk?.openedLoad(tag);
-      if (kept != null) _take(c, kept, save: false);
+      if (kept != null) c.take(kept, save: false);
       if (c.complete > 0) {
         report?.call('Bulk: collection ${c.short} resumed from disk with '
             '${c.complete} of ${c.stripes} stripes');
       }
     }
-    if (seed != null) _take(c, seed, save: true);
+    if (seed != null) c.take(seed, save: true);
     _persist(c, force: true);
     if (c.complete == c.stripes) {
       scheduleMicrotask(() => _open[k] == c ? _finish(c) : null);
@@ -187,34 +193,11 @@ class BulkCollector {
       _onDisk += disk.openedAppend(tag, pieces);
       return true;
     }
-    if (_take(c, pieces, save: true)) {
+    if (c.take(pieces, save: true)) {
       scheduleMicrotask(() => _open[tagHex(tag)] == c ? _finish(c) : null);
     }
     _persist(c, force: true);
     return true;
-  }
-
-  /// Takes [seed] into [c]; `true` if every stripe is then complete.
-  bool _take(BulkCollection c, Map<int, Map<int, Uint8List>> seed,
-      {required bool save}) {
-    for (final e in seed.entries) {
-      if (e.key < 0 || e.key >= c.stripes) continue;
-      final there = c.per[e.key] ??= {};
-      if (there.length >= kStripeWidth) continue;
-      for (final b in e.value.entries) {
-        if (there.length >= kStripeWidth) break;
-        if (b.key < 0 || b.key >= kPiecesPerStripe || b.value.length != kBlock) {
-          continue;
-        }
-        there[b.key] ??= Uint8List.fromList(b.value);
-      }
-      if (there.length == kStripeWidth) {
-        c.complete++;
-        if (save) c.unsaved.add(e.key);
-      }
-    }
-    if (c.recount()) c.progress?.call(c.tag, c.usable ~/ kStripeWidth, c.stripes);
-    return c.complete == c.stripes;
   }
 
   /// Complete stripes, all stripes, pieces opened, pieces over the wire in
@@ -250,21 +233,24 @@ class BulkCollector {
           if (e.value.length >= kStripeWidth) e.key,
       };
 
-  /// The edge (§8.2): every open collection asks its holders once.
-  void ask() {
+  /// The edge (§8.2): every open collection asks its holders once. [fresh]: the edge "a new neighbour" — only
+  /// the collections one of these is a holder of; the rounds of every other one go on undisturbed (§9.4).
+  void ask([List<CardAddress>? fresh]) {
     final limit = DateTime.now().subtract(kTtlMedia);
     for (final c in _open.values.toList()) {
       if (c.started.isBefore(limit)) {
         _fail(c, 'expired — older than TTL_media');
-      } else {
+      } else if (fresh == null || c.names(fresh)) {
         c.rounds = 0; // an edge is a fresh start of the rounds
         _ask(c);
       }
     }
   }
 
-  /// A round: every named holder, from the first open stripe on.
-  void _ask(BulkCollection c) {
+  /// A round, from the first open stripe on: every named holder, or, [again]
+  /// within an edge, every one whose address has not failed since it.
+  void _ask(BulkCollection c, {bool again = false}) {
+    if (!again) c.silent.clear();
     c
       ..nothing.clear()
       ..ended.clear()
@@ -273,23 +259,27 @@ class BulkCollector {
       for (var s = 0; s < c.stripes; s++) if ((c.per[s]?.length ?? 0) < kStripeWidth) s
     ];
     final from = open.isEmpty ? c.stripes : open.first;
-    report?.call('Bulk: collection ${c.short} asks ${c.holders.length} '
+    report?.call('Bulk: collection ${c.short} asks ${c.asking.length} '
         'holder(s) from stripe $from (${c.complete} of ${c.stripes} complete, '
         '${open.length} open, round ${c.rounds + 1})');
-    // §11.3a repeats; an older 4.2 holder: from-stripe form (`bulk_want.dart`).
-    bulkAskRound(silence, c, collectWantedPacket(c.tag, open, c.stripes),
-        collectPacket(c.tag, from), _speakers, _send, report);
+    // §11.3a repeats; an older 4.2 holder: from-stripe form (`bulk_want.dart`); the sign: marks (`bulk_rate.dart`).
+    bulkAskRound(silence, c, collectWantedPacket(c.tag, open, c.stripes, marks: true),
+        collectPacket(c.tag, from), _speakers, _send, report, (h) {
+      if (_open[tagHex(c.tag)] != c) return; // closed meanwhile ([close])
+      c.silent.add('$h');
+      _roundEnd(c);
+    });
   }
 
   void receive(Uint8List p, CardAddress from) {
-    if (p.isEmpty) return;
+    if (p.isEmpty || bulkRateHeard(p, from, (t) => _open[tagHex(t)], _send)) return;
     final n = readNothingHere(p);
     if (n != null) return _nothingOrEnd(n, from);
     final x = readPiece(p);
     final c = x == null ? null : _open[tagHex(x.tag)];
     if (x == null || c == null) return;
     if (x.stripe >= c.stripes || x.no >= kPiecesPerStripe) return;
-    bulkHeard(c, from);
+    bulkPieceHeard(c, from); // the round's answer; a mark every 64 after a head
     c.received++;
     piecesReceived++;
     final there = c.per[x.stripe] ??= {};
@@ -333,14 +323,22 @@ class BulkCollector {
           '${n.sent} piece(s); ${c.complete} of ${c.stripes} stripes');
       _persist(c, force: true);
     }
-    if (!c.holders.every((h) => c.ended.contains('$h'))) return;
-    // Every named holder has ended this round, and stripes are still open.
-    c.rounds = c.complete > c.roundStart ? 0 : c.rounds + 1;
-    if (c.rounds >= kCollectRoundsAtMost) {
-      return _fail(c, 'incomplete (${c.complete} of ${c.stripes} stripes) — '
-          '${c.rounds} rounds without a new stripe');
-    }
-    _ask(c);
+    _roundEnd(c);
+  }
+
+  /// Goes on where the round of [c] is over and stripes are still open.
+  void _roundEnd(BulkCollection c) {
+    final next = c.roundNext(kCollectRoundsAtMost);
+    if (next == RoundNext.wait) return;
+    if (next == RoundNext.again) return _ask(c, again: true);
+    final why = 'incomplete (${c.complete} of ${c.stripes} stripes) — '
+        '${c.rounds} rounds without a new stripe';
+    if (next == RoundNext.incomplete) return _fail(c, why);
+    c.stalled = true;
+    _persist(c, force: true); // the layer above asks for what is not on disk
+    report?.call('Bulk: collection ${c.short} stands still — $why, no answer '
+        'from ${c.silent.join(', ')}; it stays open');
+    c.onStalled?.call(c.tag, '$why, ${c.silent.length} holder(s) do not answer');
   }
 
   /// Complete stripes to disk: in chunks, or everything with [force].

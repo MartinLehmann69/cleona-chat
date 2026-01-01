@@ -368,7 +368,7 @@ Dacă grupul crește peste 16 membri, el folosește o cheie comună. Ea se schim
 
 ### Imagini în grupuri și canale
 
-În setările unui grup sau ale unui canal stabilești cu „Încarcă mereu imaginile" dacă imaginile se încarcă imediat sau abia când atingi una.
+În setările fiecărei conversații, ale fiecărui grup și canal găsești la „Limite descărcare automată" aceleași rânduri ca în „Setări descărcări". Fiecare rând urmează mai întâi dispozitivul; dacă îl schimbi, alegerea ta e valabilă doar în acea conversație. Dacă pui acolo „Imagini" pe „Nu", imaginile se încarcă abia când atingi una.
 
 ### Invitarea membrilor
 
@@ -421,6 +421,8 @@ Canalele pot fi filtrate după limbă. Unele canale sunt marcate ca „Nesigure 
 6. Atinge „Creează".
 
 La canalele publice poți stabili dacă conținutul este clasificat ca „Nesigur pentru minori".
+
+**Timp de așteptare înainte de primul canal public:** Ca să creezi un canal public, să raportezi conținut sau să participi la deciziile unui juriu, Cleona are nevoie de o înregistrare anonimă. Aceasta se creează imediat ce activezi „Am peste 18 ani" în setări și intră în vigoare abia după ce alte dispozitive din rețea au confirmat-o. De obicei durează câteva minute, uneori până la o jumătate de oră. De aceea e bine să activezi setarea din timp. Cât timp înregistrarea nu este încă în vigoare, setările afișează la „Înregistrare pentru raportări și juriu" mesajul „Înregistrat, vârsta nu este încă confirmată".
 
 ### Raportarea conținutului
 
@@ -709,7 +711,7 @@ Ce model (tiny, base, small) se descarcă stabilești o singură dată pentru di
 
 ### Descărcare automată
 
-Poți seta de la ce mărime mediile să fie descărcate automat. Așa poți, de exemplu, lăsa imaginile să se încarce automat, dar să decizi manual la videoclipuri mari.
+În „Setări descărcări" stabilești pentru fiecare tip -- imagini, videoclipuri, fișiere, mesaje vocale -- până la ce mărime încarcă Cleona singur. Mediile mai mari se încarcă abia când le atingi. „Imagini fără limită de mărime" ridică limita doar pentru imagini. În rețeaua mobilă se încarcă singure doar imaginile mici, sub 256 KB, dacă nu activezi „Date mobile". Dacă „Imagini" este pe „Nu", nicio imagine nu se încarcă singură. În fiecare conversație poți alege altfel.
 
 ### Dispozitive
 

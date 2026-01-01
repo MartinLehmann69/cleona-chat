@@ -190,7 +190,17 @@ enum ControlRecordType {
   treeJoin(0x10),
 
   /// The answer to [treeOffer] and [treeJoin] (`group_call_crystal.dart`).
-  treeAccept(0x11);
+  treeAccept(0x11),
+
+  /// The filtered state the control root sends every leaf above 25
+  /// participants (§17.1.1: "the four loudest speakers, the presenting
+  /// participant, the layout version, a readiness bitmap and the tree
+  /// version"; S457, `group_call_star.dart`). Additive: v4.2.8 to v4.2.10
+  /// skip the code ([readControlRecords]) and keep reading speech levels
+  /// from the media they hear; an older root never sends it, and a leaf
+  /// whose root stays silent falls back to the same reading
+  /// (`GroupCallStar.stateStaleTicks`).
+  starState(0x12);
 
   const ControlRecordType(this.code);
 

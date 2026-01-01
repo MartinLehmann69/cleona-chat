@@ -96,7 +96,12 @@ void ackNoted(DepositRun h, String key) {
 /// `0x30` and its repeats (`silent`, §11.3a).
 /// The result is read from [DepositRun.placed],
 /// never recomputed (S398, OP-22: two computations contradicted each other).
+/// A receipt that came through a hop (§8.2) names it: ` via address:port`.
 String depositOutcome(DepositRun h, String valueShort) {
+  String via(Neighbour n) => switch (h.via[neighbourKey(n)]) {
+        null || kDirectWay => '',
+        final hop => ' via $hop',
+      };
   final parts = [
     for (final n in h.asked)
       switch (h.ackMs[neighbourKey(n)]) {
@@ -104,8 +109,8 @@ String depositOutcome(DepositRun h, String valueShort) {
           '${neighbourKey(n)} refused (0x37)',
         null => '${neighbourKey(n)} silent',
         final ms when h.afterPlaced.contains(neighbourKey(n)) =>
-          '${neighbourKey(n)} acked in $ms ms (after placed)',
-        final ms => '${neighbourKey(n)} acked in $ms ms',
+          '${neighbourKey(n)} acked in $ms ms (after placed)${via(n)}',
+        final ms => '${neighbourKey(n)} acked in $ms ms${via(n)}',
       },
   ];
   final p = h.placed;
@@ -162,10 +167,11 @@ String collectOutcome(CollectionRun a) {
     for (final t in a.talks.values)
       '${neighbourKey(t.holder)} ${switch (t.end) {
         TalkEnd.unreachable => 'unreachable',
+        TalkEnd.notReached => '${t.pieces} piece(s), not reached by its hop',
         TalkEnd.dropped => 'not put',
         TalkEnd.quiet => '${t.pieces} piece(s), then silent',
         _ => '${t.pieces} piece(s)',
-      }}',
+      }}${t.hop == null ? '' : ' via ${neighbourKey(t.hop!)}'}',
   ];
   // S452 L2G-2: the values close the line, so that a holder's result can be
   // held against the value it was asked under (the `asks … under` lines of

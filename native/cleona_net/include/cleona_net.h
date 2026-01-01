@@ -65,7 +65,7 @@ CLEONA_NET_EXPORT int cleona_udp_set_buffers(
 
 /*
  * Send one UDP datagram synchronously.
- *   dest_ip   — IPv4 dotted-quad string ("192.168.10.74"), null-terminated
+ *   dest_ip   — IPv4 dotted-quad string ("192.0.2.1"), null-terminated
  *   dest_port — destination port
  *   data      — payload bytes
  *   len       — payload length (must fit one UDP datagram, ≤ 1472 bytes for safe MTU)

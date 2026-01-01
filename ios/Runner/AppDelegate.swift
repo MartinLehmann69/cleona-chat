@@ -5,6 +5,8 @@ import UserNotifications
 import Network
 import AudioToolbox
 import CoreVideo
+import AVFoundation
+import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -154,6 +156,12 @@ import CoreVideo
       VideoTextureHandler.register(
         messenger: videoTextureRegistrar.messenger(),
         textures: videoTextureRegistrar.textures())
+    }
+
+    // S462 E-3: a video picked from the library goes out as MP4 with H.264
+    // and AAC, the form every platform plays (MediaExportHandler below).
+    if let mediaExportRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaExportHandler") {
+      MediaExportHandler.register(messenger: mediaExportRegistrar.messenger())
     }
 
     // §23.10: the test run's switch lifts the capture cover
@@ -478,5 +486,135 @@ final class VideoTextureHandler {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+}
+
+// MARK: - Library video in the form every platform plays (S462 E-3)
+
+/// `chat.cleona/media_export`: `compatibleMedia` with `{"path": …}` answers
+/// the path of a file every receiver plays (`lib/ui/components/pick_media.dart`).
+///
+/// `image_picker` hands a library video over as recorded — HEVC on current
+/// iPhones (`FLTPHPickerSaveImageToPathOperation.m` `processVideo`, mode
+/// `Current`); a Windows receiver without the HEVC extension cannot play it.
+/// So a video leaves here as MP4 with H.264 video and AAC audio:
+///  * already MP4 with H.264 and AAC (or no audio) — the path unchanged;
+///  * H.264 and AAC in another container (MOV) — `AVAssetExportPresetPassthrough`
+///    into MP4, the samples are copied, not re-encoded;
+///  * anything else (HEVC, other audio) — `AVAssetExportPresetHighestQuality`
+///    into MP4. Apple: "This preset compresses video in H.264 format and audio
+///    in AAC format." (https://developer.apple.com/documentation/avfoundation/avassetexportpresethighestquality);
+///    the HEVC presets are separate (`AVAssetExportPresetHEVC…`).
+/// The written file is checked again (every video track H.264, every audio
+/// track AAC); anything else is an error, never sent.
+/// A file that is not a movie (a picture) is answered unchanged: pictures
+/// are not re-encoded (`image_picker` already turns HEIC into JPEG).
+/// The exported file lies in the app's temp directory, which the Dart side
+/// clears after the send (`TransientFiles.discardSurface`).
+/// It lives in this file because a new source file would need the Xcode
+/// project file edited by hand (see `CleonaVideoTexture`).
+final class MediaExportHandler {
+  static let channelName = "chat.cleona/media_export"
+  private static var channel: FlutterMethodChannel?
+
+  struct ExportFailure: Error {
+    let code: String
+    let message: String
+  }
+
+  static func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: channelName, binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { (call, result) in
+      guard call.method == "compatibleMedia" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let args = call.arguments as? [String: Any],
+            let path = args["path"] as? String, !path.isEmpty else {
+        result(FlutterError(code: "BAD_ARGS", message: "path missing", details: nil))
+        return
+      }
+      Task {
+        var answer: Any
+        do {
+          answer = try await compatible(path: path)
+        } catch let failure as ExportFailure {
+          answer = FlutterError(code: failure.code, message: failure.message, details: nil)
+        } catch {
+          answer = FlutterError(code: "EXPORT_FAILED", message: error.localizedDescription, details: nil)
+        }
+        if let failure = answer as? FlutterError {
+          // No path in the log line: the file name is the user's.
+          NSLog("[MediaExport] failed: \(failure.code)")
+        }
+        let reply = answer
+        DispatchQueue.main.async { result(reply) }
+      }
+    }
+  }
+
+  static func compatible(path: String) async throws -> String {
+    let source = URL(fileURLWithPath: path)
+    guard let type = UTType(filenameExtension: source.pathExtension.lowercased()),
+          type.conforms(to: .movie) else {
+      return path
+    }
+    let asset = AVURLAsset(url: source)
+    let video = try await asset.loadTracks(withMediaType: .video)
+    let audio = try await asset.loadTracks(withMediaType: .audio)
+    guard !video.isEmpty else {
+      throw ExportFailure(code: "NO_VIDEO_TRACK", message: "the movie has no video track")
+    }
+    let videoIsH264 = try await allTracks(video, use: kCMVideoCodecType_H264)
+    let audioIsAAC = try await allTracks(audio, use: kAudioFormatMPEG4AAC)
+    if videoIsH264 && audioIsAAC && type.conforms(to: .mpeg4Movie) {
+      return path
+    }
+    let preset = (videoIsH264 && audioIsAAC)
+      ? AVAssetExportPresetPassthrough
+      : AVAssetExportPresetHighestQuality
+    guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
+      throw ExportFailure(code: "NO_SESSION", message: "no export session for \(preset)")
+    }
+    guard session.supportedFileTypes.contains(.mp4) else {
+      throw ExportFailure(code: "NO_MP4", message: "\(preset) cannot write MP4 for this movie")
+    }
+    let target = FileManager.default.temporaryDirectory
+      .appendingPathComponent("cleona_export_\(UUID().uuidString).mp4")
+    session.outputURL = target
+    session.outputFileType = .mp4
+    session.shouldOptimizeForNetworkUse = true
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      session.exportAsynchronously { done.resume() }
+    }
+    guard session.status == .completed else {
+      try? FileManager.default.removeItem(at: target)
+      throw ExportFailure(
+        code: "EXPORT_FAILED",
+        message: session.error?.localizedDescription ?? "export status \(session.status.rawValue)")
+    }
+    let written = AVURLAsset(url: target)
+    let writtenVideo = try await written.loadTracks(withMediaType: .video)
+    let writtenAudio = try await written.loadTracks(withMediaType: .audio)
+    let writtenVideoIsH264 = try await allTracks(writtenVideo, use: kCMVideoCodecType_H264)
+    let writtenAudioIsAAC = try await allTracks(writtenAudio, use: kAudioFormatMPEG4AAC)
+    guard !writtenVideo.isEmpty, writtenVideoIsH264, writtenAudioIsAAC else {
+      try? FileManager.default.removeItem(at: target)
+      throw ExportFailure(code: "NOT_H264_AAC", message: "the written MP4 is not H.264/AAC")
+    }
+    return target.path
+  }
+
+  /// Whether every format of every track in [tracks] is [codec] (true for
+  /// no tracks: a movie without sound needs no AAC).
+  private static func allTracks(_ tracks: [AVAssetTrack], use codec: FourCharCode) async throws -> Bool {
+    for track in tracks {
+      let formats = try await track.load(.formatDescriptions)
+      for format in formats where CMFormatDescriptionGetMediaSubType(format) != codec {
+        return false
+      }
+    }
+    return true
   }
 }

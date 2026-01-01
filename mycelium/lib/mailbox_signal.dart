@@ -29,6 +29,7 @@ import 'package:mycelium/address_class.dart' show routesToContact;
 import 'package:mycelium/card_address.dart' show routesEmpty;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
+import 'package:mycelium/mailbox_forget.dart' show MailboxForget;
 import 'package:mycelium/mailbox_outbound.dart' show MailboxOutbound;
 import 'package:mycelium/message.dart' show Outbound;
 import 'package:mycelium/node_helpers.dart' show hexFrom;

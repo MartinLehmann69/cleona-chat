@@ -601,8 +601,11 @@ kurang, grup kembali ke pengiriman satu per satu.
 
 ### Gambar di grup dan saluran
 
-Di pengaturan sebuah grup atau saluran, kamu menetapkan dengan "Selalu muat
-gambar" apakah gambar dimuat segera atau baru saat kamu mengetuknya.
+Di pengaturan setiap obrolan, grup, dan saluran, di bawah "Batas unduh
+otomatis" kamu menemukan baris yang sama seperti di "Pengaturan unduhan".
+Setiap baris awalnya mengikuti perangkat; jika kamu mengubahnya, pilihanmu
+hanya berlaku di obrolan itu. Jika di sana kamu mengatur "Gambar" ke
+"Nonaktif", gambar baru dimuat saat kamu mengetuknya.
 
 ### Mengundang anggota
 
@@ -664,6 +667,16 @@ mengonfirmasi bahwa kamu berusia di atas 18 tahun.
 
 Pada saluran publik, kamu bisa menetapkan apakah konten diklasifikasikan
 sebagai "Tidak untuk di bawah umur".
+
+**Waktu tunggu sebelum saluran publik pertama:** Untuk membuat saluran publik,
+melaporkan konten, atau ikut memutuskan dalam juri, Cleona memerlukan
+pendaftaran anonim. Pendaftaran ini dibuat begitu kamu mengaktifkan "Saya di
+atas 18" di pengaturan, dan baru berlaku setelah perangkat lain di jaringan
+mengonfirmasinya. Biasanya ini memakan waktu beberapa menit, kadang sampai
+setengah jam. Karena itu, sebaiknya aktifkan pengaturan ini sejak awal. Selama
+pendaftaran belum berlaku, pengaturan menampilkan keterangan "Terdaftar,
+usianya belum dikonfirmasi" di bawah "Pendaftaran untuk melaporkan dan menjadi
+juri".
 
 ### Melaporkan konten
 
@@ -1122,9 +1135,13 @@ perangkat itu; bahasanya (otomatis atau tetap) per identitas.
 
 ### Unduh otomatis
 
-Kamu bisa mengatur mulai dari ukuran berapa media akan otomatis diunduh.
-Misalnya, kamu bisa membiarkan gambar diunduh otomatis, tetapi memutuskan
-secara manual untuk video besar.
+Di "Pengaturan unduhan" kamu menetapkan per jenis -- gambar, video, file,
+pesan suara -- sampai ukuran berapa Cleona memuat sendiri. Media yang lebih
+besar baru dimuat saat kamu mengetuknya. "Gambar tanpa batas ukuran"
+meniadakan batas hanya untuk gambar. Di jaringan seluler hanya gambar kecil di
+bawah 256 KB yang dimuat sendiri, kecuali kamu mengaktifkan "Data seluler".
+Jika "Gambar" diatur ke "Nonaktif", tidak ada gambar yang dimuat sendiri. Di
+setiap obrolan kamu bisa memilih lain.
 
 ### Perangkat
 

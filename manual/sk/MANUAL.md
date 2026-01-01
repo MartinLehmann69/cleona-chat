@@ -575,9 +575,11 @@ správa je uložená v sieti. Klesne skupina na 12 alebo menej
 
 ### Obrázky v skupinách a kanáloch
 
-V nastaveniach skupiny alebo kanála určíš pomocou „Vždy načítať
-obrázky", či sa obrázky načítajú hneď, alebo až keď na jeden z nich
-ťukneš.
+V nastaveniach každého chatu, skupiny a kanála nájdeš pod „Limity
+automatického sťahovania" rovnaké riadky ako v „Nastavenia sťahovania". Každý
+riadok sa najprv riadi zariadením; ak ho zmeníš, tvoja voľba platí len v tomto
+chate. Ak tam nastavíš „Obrázky" na „Vypnuté", obrázky sa načítajú, až keď na
+jeden ťukneš.
 
 ### Pozvať členov
 
@@ -639,6 +641,15 @@ profile potvrdil, že si starší ako 18 rokov.
 
 Pri verejných kanáloch môžeš určiť, či sa obsah klasifikuje ako
 „Nie pre mladšie ako 18".
+
+**Čakanie pred prvým verejným kanálom:** Aby si mohol vytvoriť verejný kanál,
+nahlásiť obsah alebo spolurozhodovať v porote, potrebuje Cleona anonymnú
+registráciu. Tá vznikne, hneď ako v nastaveniach zapneš „Mám viac ako 18", a
+platnou sa stane až vtedy, keď ju potvrdia iné zariadenia v sieti. Zvyčajne to
+trvá niekoľko minút, niekedy až pol hodiny. Nastavenie preto radšej zapni
+včas. Kým registrácia ešte neplatí, nastavenia zobrazujú v časti „Registrácia
+na nahlasovanie a porotu" upozornenie „Zaregistrované, vek zatiaľ nie je
+potvrdený".
 
 ### Nahlásiť obsah
 
@@ -1088,9 +1099,12 @@ pre zariadenie; jazyk (automaticky alebo stanovený) pre každú identitu.
 
 ### Automatické sťahovanie
 
-Môžeš nastaviť, od akej veľkosti sa majú médiá automaticky sťahovať.
-Tak môžeš napríklad obrázky automaticky načítať, ale pri veľkých videách
-sa rozhodnúť manuálne.
+V „Nastavenia sťahovania" určíš pre každý druh -- obrázky, videá, súbory,
+hlasové správy --, do akej veľkosti Cleona načítava sama. Väčšie médiá sa
+načítajú, až keď na ne ťukneš. „Obrázky bez obmedzenia veľkosti" ruší limit
+len pre obrázky. V mobilnej sieti sa samy načítajú len malé obrázky pod 256
+KB, ak nezapneš „Mobilné dáta". Ak je „Obrázky" na „Vypnuté", nenačíta sa sám
+žiadny obrázok. V každom chate sa od toho môžeš odchýliť.
 
 ### Zariadenia
 

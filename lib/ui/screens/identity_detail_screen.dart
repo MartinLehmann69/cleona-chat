@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cleona/main.dart';
 import 'package:cleona/ui/components/invitation_card_view.dart';
@@ -13,6 +12,7 @@ import 'package:cleona/core/media/link_preview_fetcher.dart'
     show BrowserOpenMode, LinkPreviewSettings;
 import 'package:cleona/core/media/transient_files.dart';
 import 'package:cleona/core/service/service_interface.dart';
+import 'package:cleona/ui/components/pick_media.dart';
 import 'package:cleona/ui/components/picture_shrink.dart';
 import 'package:cleona/ui/components/profile_avatar.dart';
 import 'package:cleona/ui/theme/skins.dart';
@@ -477,13 +477,7 @@ class _IdentityDetailScreenState extends State<IdentityDetailScreen> {
   Future<void> _pickProfilePicture(BuildContext context) async {
     final locale = AppLocale.read(context);
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.image,
-        allowMultiple: false,
-      );
-      if (result == null || result.files.isEmpty) return;
-
-      final path = result.files.first.path;
+      final path = await pickMediaPath(PickMediaKind.image);
       if (path == null) return;
 
       var bytes = await File(path).readAsBytes();

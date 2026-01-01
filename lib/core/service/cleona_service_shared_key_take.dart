@@ -2,9 +2,12 @@
 // nudge or by collection, and the collection itself.
 //
 // Collection runs at start, on a network change and when the user opens the
-// group or channel — never on a clock (§5.4): the member asks the first
-// keeper on its newest list that answers for the channel values of the days
-// it still lacks (today's and those of the last 7 days not yet closed).
+// group or channel — never on a clock (§5.4): a member that is itself a
+// keeper on its newest list first takes from its own keeper store; then it
+// asks the first keeper on its newest list that answers for the channel
+// values of the days it still lacks (today's and those of the last 7 days
+// not yet closed), and after a "same" the next one once (F-10 a,
+// `mycelium/lib/channel_collect_order.dart`).
 //
 // Check (step 5): decrypt, check the signature against the author's key and
 // the author's right to post (§16.2.2), take the post once by its
@@ -30,10 +33,35 @@ extension CleonaServiceSharedKeyTake on CleonaService {
     if (sharedKeyOff) return;
     _skLoadAll();
     await _skOutResume();
-    await Future.wait([
+    // S457 measurement M-4/M-5/M-8 (beta only): the packets of the whole
+    // edge at this device, over every group and channel it collects.
+    final mb = myceliumMailbox;
+    final count = mb == null ? null : HostChannel.of(mb.host.node).count;
+    final mark = 'edge $reason ${identity.userIdHex}';
+    count?.mark(mark);
+    final runs = [
       for (final s in _sharedKeys.values.toList())
         if (s.generations.isNotEmpty) _skCollect(s.gid, reason: reason)
-    ]);
+    ];
+    await Future.wait(runs);
+    final line = count?.since(mark);
+    if (line != null && runs.isNotEmpty) {
+      _log.info('shared key edge ($reason): ${runs.length} group(s)/channel(s) '
+          'collected — $line (S457 M-8; computed 4 per group and edge when '
+          'the state roots agree — two keepers say "same", §5.6)');
+    }
+  }
+
+  /// An edge of §8.2 that collects nothing on the shared key (application
+  /// opened, new neighbour; §16.2.5 step 4 collects only at start, network
+  /// change and when the group is opened): what is not placed goes out
+  /// again (§16.2.5 "Delivery state", §9.3). Without a resting post the
+  /// edge sends nothing; a post whose deposit still runs is not deposited
+  /// a second time (`_skDepositing`).
+  Future<void> sharedKeyResendEdge() async {
+    if (sharedKeyOff) return;
+    _skLoadAll();
+    await _skOutResume();
   }
 
   void _skNudge(String fromHex, Uint8List entry) {
@@ -117,6 +145,11 @@ extension CleonaServiceSharedKeyTake on CleonaService {
         final heldOrRefused = <String>{
           for (final v in values) ...?s.held[chain.hexOf(v.value)]
         };
+        // S457 measurement M-4/M-5 (beta only): the packets of this pass at
+        // this device; passes of other groups at the same edge run in
+        // parallel and count here too.
+        final mark = 'collect $gid ${g.number} $reason';
+        HostChannel.of(p.host.node).count.mark(mark);
         final end = await c.collect((
           generationPk: g.generationPk,
           values: values,
@@ -126,7 +159,9 @@ extension CleonaServiceSharedKeyTake on CleonaService {
               _skObjectWanted(s, hash),
         ), keepers, (value, entry) => unawaited(_skTake(s, g, entry)));
         noRelay = (noRelay ?? false) || end.noRelay;
-        // A day is closed once a question after its end was answered "same".
+        // A day is closed once a collection after its end ended "same" — the
+        // second keeper's "same", or the first's when no other answered; a
+        // list after a first "same" leaves it open (F-10 a).
         if (end.same) {
           for (final v in values) {
             final d = s.valueDay[chain.hexOf(v.value)] ?? today;
@@ -139,6 +174,13 @@ extension CleonaServiceSharedKeyTake on CleonaService {
             '${end.noRelay ? 'no fixed neighbour relays' : end.keeper == null ? 'no keeper answered' : end.same ? 'same' : '${end.got} entr(ies)'}'
             '${end.keeper == null ? '' : ' at ${end.keeper}'}'
             '${objects.isEmpty ? '' : ', ${objects.length} object(s) asked'}');
+        final counted = HostChannel.of(p.host.node).count.since(mark);
+        if (counted != null) {
+          _log.info('shared key ${_skShort(gid)}: collection ($reason, gen '
+              '${g.number}, ${values.length} value(s)) — $counted (S457 M-4/M-5; '
+              'computed: same roots 4 directly, 8 in the network through the '
+              'fixed neighbour; after being off 4 directly, 8 through it, §5.6)');
+        }
       }
       // A reader of a public channel (§16.3) sees in its chat when its last
       // collection found no fixed neighbour relay (§8.1).
@@ -254,8 +296,10 @@ extension CleonaServiceSharedKeyTake on CleonaService {
       s.named[author] = bytesToHex(Uint8List.fromList(post.nextAuthorPk));
     }
     // §16.4 "Reports" (S446 K8c): the evidence-post reference of a post of
-    // a public channel — what a report of it names.
-    if (public) {
+    // a public channel — what a report of it names. Only the post itself:
+    // an edit or a deletion carries the identifier of the post it concerns
+    // and must not take its place (S472 NEU-11).
+    if (public && kEvidencePostKinds.contains(frame.messageType)) {
       s.postRefs[bytesToHex(Uint8List.fromList(frame.messageId))] =
           bytesToHex(SodiumFFI().sha256(entry));
     }
@@ -329,13 +373,14 @@ extension CleonaServiceSharedKeyTake on CleonaService {
         ),
       ),
       wasDirect: false,
+      sharedKeyPost: true,
     );
   }
 
-  // ── Inline objects (§9.4 "Loading images in a group or channel") ──────
+  // ── Inline objects (§9.4 "Automatic loading") ─────────────────────────
 
   /// A post naming an inline object. An image shows as not loaded until it
-  /// is collected — at once while "always load images" is on, by a tap
+  /// is collected — at once unless the limit for images is 0, by a tap
   /// otherwise; any other object is collected at once and the post waits.
   Future<void> _skPostWithObject(
       SharedKeyState s, proto.ApplicationFrame frame, String objectHash) async {

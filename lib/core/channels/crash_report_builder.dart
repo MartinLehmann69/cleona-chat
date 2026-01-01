@@ -23,6 +23,7 @@ CrashReport buildCrashReport(
   StackTrace stackTrace, {
   required DateTime startedAt,
   required int peerCount,
+  Map<String, dynamic>? metrics,
 }) {
   final exType = error.runtimeType.toString();
   final exMsg = error.toString();
@@ -54,6 +55,7 @@ CrashReport buildCrashReport(
     peerCount: peerCount,
     uptimeSeconds: DateTime.now().difference(startedAt).inSeconds,
     memoryBytes: memBytes,
+    metrics: metrics,
   );
 }
 

@@ -24,14 +24,35 @@
 //    on `398a6e40`: it discards the unknown kind 99 after the receipt,
 //    `lib/core/service/cleona_service_receive.dart:118`) — gets the
 //    `GroupInvite` update it reads, exactly as before.
-//  * Every leg of one change leaves at once ([_groupUpdateLegsSend]); the
-//    changes of one group stay in order (S406-CATCHUP).
+//  * The legs of one change do not wait on each other; they are handed over
+//    one per turn of the event loop ([_legsHandOver], §11.1). The changes of
+//    one group stay in order (S406-CATCHUP).
 //  * A resync request is answered to the one who asked, not to every member.
 
 part of 'cleona_service.dart';
 
 /// One leg of a group membership change: recipient, kind, payload.
 typedef _GroupLeg = (String, proto.MessageType, Uint8List);
+
+/// Hands over [legs] one per turn of the event loop (§11.1 "a sending loop
+/// yields to the event loop after each batch, without waiting") and answers
+/// with their results in order. No leg waits for the delivery of another
+/// (§16.2 "Fan-out does not serialize"). `sendToUser` runs through without a
+/// real yield, so a fan-out in one turn held the loop for all of its legs
+/// (S472 GBL-1: 31 legs, 1.3–1.9 s — no receipt, no IPC, no timer).
+///
+/// Between two legs anything can happen now: a caller builds its legs before
+/// the first `await`, or has each leg check the state it reads.
+Future<List<bool>> _legsHandOver(List<Future<bool> Function()> legs) async {
+  final taken = <Future<bool>>[];
+  for (final leg in legs) {
+    if (taken.isNotEmpty) await Future<void>.delayed(Duration.zero);
+    // `ignore`: an error before `Future.wait` listens is not "unhandled";
+    // `Future.wait` still receives it.
+    taken.add(leg()..ignore());
+  }
+  return Future.wait(taken);
+}
 
 extension CleonaServiceGroupList on CleonaService {
   /// Whether [hex] reads a membership change (§16.2.2) — it showed the
@@ -220,7 +241,10 @@ extension CleonaServiceGroupList on CleonaService {
         if (w.address.isEmpty || held == null || held.hasSignedEntry) continue;
         if (_groupEntryTake(gidBytes, w, held)) taken++;
       }
-      if (taken > 0) {
+      // S457 LC-9: its s_AB for the members it names count as well.
+      final seeded =
+          _lateSeedsTake(ch.groupId, ch.pairSeeds, g.members.keys.toSet());
+      if (taken > 0 || seeded > 0) {
         _saveGroups();
         final before = _groupPairCount(gid);
         _groupPairsSync(g);
@@ -228,7 +252,7 @@ extension CleonaServiceGroupList on CleonaService {
         onStateChanged?.call();
       }
       _log.info('GROUP_MEMBERS_CHANGE at epoch $epoch for "${g.name}" — not '
-          'newer than ${g.membershipEpoch}, $taken entries taken');
+          'newer than ${g.membershipEpoch}, $taken entries, $seeded seed(s) taken');
       return;
     }
     final unconfirmed = <String>{};
@@ -279,6 +303,9 @@ extension CleonaServiceGroupList on CleonaService {
     }
     g.membershipEpoch = epoch;
     _saveGroups();
+    if (ch.removed.isNotEmpty) {
+      _polls.membersLeft(gid, mirrored: mirrored); // §18.4.2 V-2 b
+    }
     final p = myceliumMailbox;
     if (p != null) {
       for (final s in ch.pairSeeds) {

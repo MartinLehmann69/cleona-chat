@@ -613,9 +613,11 @@ a 12 miembros o menos, vuelve al envío individual.
 
 ### Imágenes en grupos y canales
 
-En los ajustes de un grupo o de un canal decides con
-"Cargar siempre las imágenes" si las imágenes se cargan al instante o
-solo cuando tocas una.
+En los ajustes de cada chat, grupo y canal encuentras, en "Límites de descarga
+automática", las mismas filas que en "Configuración de descargas". Cada fila
+sigue primero al dispositivo; si la cambias, tu elección vale solo en ese
+chat. Si allí pones "Imágenes" en "No", las imágenes se cargan solo cuando
+tocas una.
 
 ### Invitar miembros
 
@@ -678,6 +680,15 @@ en tu perfil que eres mayor de 18.
 
 En los canales públicos puedes determinar si el contenido se clasifica
 como "No apto para menores".
+
+**Tiempo de espera antes del primer canal público:** Para crear un canal
+público, denunciar contenidos o participar en las decisiones de un jurado,
+Cleona necesita un registro anónimo. Se crea en cuanto activas "Soy mayor de
+18" en los ajustes, y solo entra en vigor cuando otros dispositivos de la red
+lo han confirmado. Esto suele tardar unos minutos, a veces hasta media hora.
+Por eso es mejor que actives el ajuste pronto. Mientras el registro todavía no
+esté en vigor, los ajustes muestran en "Registro para reportar y participar en
+el jurado" el aviso "Registrado, la edad aún no está confirmada".
 
 ### Denunciar contenidos
 
@@ -1159,9 +1170,13 @@ dispositivo; el idioma (automático o fijo), por identidad.
 
 ### Descarga automática
 
-Puedes configurar a partir de qué tamaño los medios deben descargarse
-automáticamente. Así puedes, por ejemplo, dejar que las imágenes se
-carguen automáticamente, pero decidir manualmente con los vídeos grandes.
+En "Configuración de descargas" defines por tipo -- imágenes, vídeos,
+archivos, mensajes de voz -- hasta qué tamaño carga Cleona por sí solo. Los
+medios más grandes se cargan solo cuando los tocas. "Imágenes sin límite de
+tamaño" quita el límite solo para las imágenes. En la red móvil solo se cargan
+solas las imágenes pequeñas de menos de 256 KB, salvo que actives "Datos
+móviles". Si "Imágenes" está en "No", ninguna imagen se carga sola. En cada
+chat puedes elegir algo distinto.
 
 ### Dispositivos
 

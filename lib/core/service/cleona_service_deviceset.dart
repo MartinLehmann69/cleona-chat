@@ -178,7 +178,9 @@ extension DeviceSetAnnouncementOps on CleonaService {
   /// co-signing round began, and the remaining devices countersigned the
   /// change hash over exactly that number (§14.5, §14.8) — the announcement
   /// carries those countersignatures, one per device.
-  void _announceDeviceSetToContacts(
+  ///
+  /// Returns the sendings, one per contact; their errors are logged here.
+  List<Future<bool>> _announceDeviceSetToContacts(
       {required String occasion,
       int? seq,
       List<RotationApprovalToken>? approvals}) {
@@ -189,7 +191,7 @@ extension DeviceSetAnnouncementOps on CleonaService {
           '(it holds only its own '
           'signature keys). The contacts keep their last state; '
           'an incomplete set would LOWER their quorum denominator.');
-      return;
+      return const [];
     }
 
     final number = seq ?? _nextDeviceSetSeq();
@@ -227,22 +229,22 @@ extension DeviceSetAnnouncementOps on CleonaService {
             identity.ed25519SecretKey);
 
     final payload = Uint8List.fromList(ann.writeToBuffer());
-    var sent = 0;
+    final sendings = <Future<bool>>[];
     for (final contact in _contacts.values) {
       if (contact.status != 'accepted') continue;
       if (contact.x25519Pk == null || contact.mlKemPk == null) continue;
-      sent++;
-      _detachedSend(
-          'MT_DEVICE_SET_ANNOUNCE',
-          sendToUser(
-            recipientUserId: contact.nodeId,
-            messageType: proto.MessageType.MT_DEVICE_SET_ANNOUNCE,
-            payload: payload,
-          ));
+      final sending = sendToUser(
+        recipientUserId: contact.nodeId,
+        messageType: proto.MessageType.MT_DEVICE_SET_ANNOUNCE,
+        payload: payload,
+      );
+      _detachedSend('MT_DEVICE_SET_ANNOUNCE', sending);
+      sendings.add(sending);
     }
     _log.info('§14.5 path 2: device set announcement ($occasion) seq=$number, '
         '${record.length} device(s), ${ann.approvals.length} co-signature(s), '
-        '${payload.length} B, pairwise to $sent contact(s).');
+        '${payload.length} B, pairwise to ${sendings.length} contact(s).');
+    return sendings;
   }
 
   // ── EMPFANGSSEITE ─────────────────────────────────────────────────────

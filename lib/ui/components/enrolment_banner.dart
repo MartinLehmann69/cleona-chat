@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/service/service_types.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 class EnrolmentBanner extends StatefulWidget {
   final ICleonaService service;
@@ -133,7 +134,7 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
                     child: Text(
                         locale.tr('identity_retired', {
                           'name': retired[i].name,
-                          'date': material.formatMediumDate(retired[i].at),
+                          'date': df.formatDateNumeric(retired[i].at, locale),
                         }),
                         key: Key('identity_retired_$i'),
                         style: onBanner),

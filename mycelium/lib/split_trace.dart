@@ -12,6 +12,7 @@
 /// | recipient, re-request | `split.dart` `_onRest` | `TRACE split in from … transmission … round …` |
 /// | sender, request it no longer knows | `split.dart` `_onMissingRequest` | `TRACE split out: … does not run (any more)` |
 /// | sender, end of a transmission | `split_flow.dart` `_finish` | `TRACE split out transmission … (packet …) to …: <end> after …` |
+/// | sender, one withdrawn before it began (S473 TS-1) | `split_flow.dart` `_finish` | `TRACE split out transmission … (packet …) to …: withdrawn …` |
 /// | sender, release of one kept after its end (D-90) | `split_flow.dart` `_release` | `TRACE split out transmission … kept after its end, released at …` |
 /// | forwarder, hand-on | `node_codes.dart` (forwarder's send) | `TRACE step3 hand-on … as transmission …: <end> after …` |
 ///
@@ -39,6 +40,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/kinds.dart' as kinds;
+import 'package:mycelium/post_box_holder_answers.dart' show kHereItIsHeader;
 import 'package:mycelium/split.dart' show kHeader;
 import 'package:mycelium/split_flow.dart' show SendEnd, Transmission;
 import 'package:mycelium/trace.dart' show hexShort, packetDescribe, packetId, traceOn;
@@ -84,7 +86,7 @@ void traceSplitUnknownRequest(void Function(String) say, Uint8List identifier,
 }
 
 /// TEMPORARY measurement (S427, owner 18.11.2026 F2 "A", case AVM 4.07: a
-/// transmission Node1 → bootstrap left no line on either side). While `true`
+/// transmission a test node → bootstrap left no line on either side). While `true`
 /// every end at the sender writes, a clean one too, and every whole packet of
 /// two or more parts at the recipient ([traceSplitWhole]) — the packet id joins
 /// the two logs. It sets aside owner decision 07.10.2026 "A" (nothing per
@@ -100,16 +102,31 @@ void traceSplitEnd(void Function(String) say, Transmission t, SendEnd how) {
   if (!traceOn) return;
   if (!kTraceEveryEnd && how == SendEnd.delivered && t.requests == 0 && t.notTaken == 0) return;
   final now = DateTime.now();
-  final whole = BytesBuilder(copy: false);
-  for (final p in t.parts) {
-    whole.add(Uint8List.sublistView(p, kHeader));
-  }
   say('TRACE split out transmission ${hexShort(t.parts.first)} (packet '
-      '${packetId(whole.takeBytes())}) to ${t.hop}: ${how.name} after '
+      '${_packetOf(t)}) to ${t.hop}: ${how.name} after '
       '${now.difference(t.started).inMilliseconds} ms, last part out '
       '${now.difference(t.lastOut).inMilliseconds} ms before, ${t.parts.length} '
       'part(s), ${t.requests} request(s) answered with ${t.again} part(s) again, '
       '${t.notTaken} not taken by the socket${t.cut ? ", cut at the drop deadline" : ""}');
+}
+
+/// Station 4, before it began (S473 TS-1): the sending of [t] ended while
+/// [t] waited for its hop — no part of it left. Written always: only these
+/// lines tell how often that happens.
+void traceSplitWithdrawn(void Function(String) say, Transmission t) {
+  if (!traceOn) return;
+  say('TRACE split out transmission ${hexShort(t.parts.first)} (packet '
+      '${_packetOf(t)}) to ${t.hop}: ${SendEnd.withdrawn.name} — its sending '
+      'ended while it waited, ${t.parts.length} part(s), ${t.bytes} B not sent (§7.1)');
+}
+
+/// The packet id of what [t] carries, put together from its parts.
+String _packetOf(Transmission t) {
+  final whole = BytesBuilder(copy: false);
+  for (final p in t.parts) {
+    whole.add(Uint8List.sublistView(p, kHeader));
+  }
+  return packetId(whole.takeBytes());
 }
 
 /// TEMPORARY ([kTraceEveryEnd]): the recipient holds [whole], [count] parts of
@@ -120,8 +137,16 @@ void traceSplitWhole(void Function(String) say, Uint8List identifier, int count,
     Uint8List whole, InternetAddress from, int port) {
   if (!traceOn || !kTraceEveryEnd || count < 2) return;
   say('TRACE split in from ${from.address}:$port transmission ${hexShort(identifier)} '
-      'whole ($count parts): ${packetDescribe(whole)} — handed up to ${_takerOf(whole)}');
+      'whole ($count parts): ${packetDescribe(whole)}${_hereItIsInner(whole)} — handed up to ${_takerOf(whole)}');
 }
+
+/// S469 M-SM3-2 (`S469-RCA-SMOKE.md` SM-3, S456 LR-3): a `0x33 here-it-is`
+/// carries a deposited packet behind its header — named by its own packet
+/// id, the one the sender's `TRACE ladder` line wrote. Empty otherwise.
+String _hereItIsInner(Uint8List p) =>
+    p.isEmpty || p[0] != kinds.kHereItIs || p.length <= kHereItIsHeader
+        ? ''
+        : ' inner ${packetDescribe(Uint8List.sublistView(p, kHereItIsHeader))}';
 
 String _takerOf(Uint8List p) {
   final s = p.isEmpty ? -1 : p[0];
@@ -137,6 +162,7 @@ String _takerOf(Uint8List p) {
   if (kinds.isUpdate(s)) return 'update';
   if (kinds.isEnrolment(s)) return 'enrolment';
   if (kinds.isDurable(s)) return 'durable';
+  if (kinds.isStableRecord(s)) return 'stable records';
   return 'nobody (unknown kind)';
 }
 

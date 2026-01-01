@@ -42,7 +42,10 @@
 /// ── WHEN IT IS ASKED ─────────────────────────────────────────────────────
 /// Once per edge, after sources 1–3 and before the external entries
 /// (§11.8a), to neighbours that are confirmed under their address. No clock:
-/// the edge is set by the caller ([toTheEdge], `host_outside.dart`).
+/// the edge is set by the caller ([toTheEdge], `host_outside.dart`). An
+/// answer without an entry does not end the edge: the next one is asked
+/// (S469 R-1A02), and the one that gave it counts as unable to point further
+/// ([Board.answeredEmpty], `responding_with_way.dart`).
 ///
 /// An entry is a hint (§6.1): it goes as a candidate to
 /// [Board.onBoardAnswer] and is tried there, not believed.
@@ -83,8 +86,9 @@ const Duration kBoardAnswerDeadline = Duration(seconds: 2);
 const int kAnsweringAtMost = 64;
 
 /// How many neighbours are asked at most per edge, one after the
-/// other, until one answers. §5.6 reckons with ONE exchange per edge
-/// (≤ 0.7 KB); the limit caps the questions to neighbours without a board.
+/// other, until one answers with an entry. §5.6 reckons with ONE exchange
+/// per edge (≤ 0.7 KB); the limit caps the questions to neighbours without a
+/// board — silent ones and, since D-21, those that answer without an entry.
 const int kAnswerAskPerEdge = 3;
 
 /// §11.8: "An entry not confirmed for a day is stale" — stale entries never stand
@@ -118,6 +122,11 @@ class Board {
   /// Peers (`address:port`) that answered a `0x43` — they have the answer
   /// side of S407. At most [kAnsweringAtMost]; the oldest goes (§20.2).
   final Set<String> _answering = {};
+
+  /// Neighbours whose last answer had no entry: the id and every address the
+  /// neighbour had then — a merge may change the id, the cap or a failure may
+  /// take the asked address. At most [kAnsweringAtMost]; the oldest goes.
+  final List<({int id, Set<String> at})> _empty = [];
   final void Function(String)? _report;
 
   /// Learned addresses — own ones of [from] and candidates for the
@@ -166,10 +175,36 @@ class Board {
   /// A new edge: every neighbour may be asked once again.
   void edgeStarts() => _asked.clear();
 
-  /// Network change: the passive proof applied to the old address.
+  /// Network change: the passive proof applied to the old address, and what
+  /// the boards answered applied to the old network.
   void networkChanged() {
     _passive?.forget();
+    _empty.clear();
     edgeStarts();
+  }
+
+  /// Whether the last board answer of [n] since the last network change had
+  /// no entry: it keeps no board and cannot point further (§11.8a, D-186).
+  /// `false` if it never answered.
+  bool answeredEmpty(Neighbour n) => _empty.any((m) => _isOf(m, n));
+
+  static bool _isOf(({int id, Set<String> at}) m, Neighbour n) =>
+      m.id == n.id || n.addresses.any((a) => m.at.contains(_who(a.address, a.port)));
+
+  /// Keeps what the answer of [to] said — on the neighbour as the list holds
+  /// it now: the answer's own addresses may just have joined it with others.
+  void _answerNoted(Neighbour to, {required bool empty}) {
+    final n = _confirmed(DateTime.now())
+            .where((x) => x.has(to.address, to.port))
+            .firstOrNull ??
+        to;
+    _empty.removeWhere((m) => _isOf(m, n));
+    if (!empty) return;
+    _empty.add((
+      id: n.id,
+      at: {for (final a in n.addresses) _who(a.address, a.port)},
+    ));
+    if (_empty.length > kAnsweringAtMost) _empty.removeAt(0);
   }
 
   /// Asks [to] — at most once per edge. `true` if a valid answer came (with
@@ -222,6 +257,7 @@ class Board {
       // The own addresses are bound against the answer's real origin, not
       // the asked address (C-15); the stamp above went to the asked one.
       onBoardAnswer?.call(entries, open.from, open.fromPort);
+      _answerNoted(to, empty: entries.neighbours.isEmpty);
       return true;
     } on TimeoutException {
       return false;
@@ -231,7 +267,9 @@ class Board {
   }
 
   /// The edge (§11.8a): asks the confirmed neighbours one after another until
-  /// one answers — at most [kAnswerAskPerEdge]. Those reachable from outside
+  /// one answers with an entry — at most [kAnswerAskPerEdge]. An answer
+  /// without one comes from a node that keeps no board (D-21) and ends
+  /// nothing. Those reachable from outside
   /// first: only they can keep a board. Returns the
   /// number of questions sent. Does not throw.
   Future<int> toTheEdge() async {
@@ -247,7 +285,7 @@ class Board {
       if (asked >= kAnswerAskPerEdge) break;
       asked++;
       try {
-        if (await ask(n)) break;
+        if (await ask(n) && !answeredEmpty(n)) break;
       } on Object catch (e) {
         _report?.call('Board: question aborted: $e');
       }

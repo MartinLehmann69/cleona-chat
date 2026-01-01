@@ -25,15 +25,22 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart' show CardAddress;
+import 'package:mycelium/card_stable.dart' show cardStableNodes;
+import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/identity.dart';
+import 'package:mycelium/invitation.dart' as inv
+    show kBufferTotal, kGracePeriodSeconds;
 import 'package:mycelium/invitation_box_values.dart' show distressLiving;
 import 'package:mycelium/neighbourhood.dart' show Neighbourhood;
 import 'package:mycelium/node.dart';
+import 'package:mycelium/node_helpers.dart' show hexFrom;
 import 'package:mycelium/node_post_box.dart';
 import 'package:mycelium/pair.dart' show dayValue;
 import 'package:mycelium/post_box_deposit.dart'
     show Neighbour, Question, kAtMostValues;
 import 'package:mycelium/post_box_holders.dart';
+
+export 'package:mycelium/post_box_way.dart' show BoxWay;
 
 extension NodeFirstContactBox on Node {
   /// Whether the packets being fed right now came out of a post box.
@@ -87,8 +94,14 @@ extension NodeFirstContactBox on Node {
   /// [notNamed]: node identifiers (hex) of the recipient's node in its
   /// current run (§14.7, D-169) — no address that named one of them in an
   /// answer holds, under whatever address this node knows it.
+  ///
+  /// [meeting]: for the answer to a request, the stable nodes this node's
+  /// invitation lines name ([meetingPoints]) — behind [named], and one of the
+  /// first three places stays with an own holder (§8.2).
   List<Neighbour> holdersNamedFirst(List<CardAddress> named,
-      {List<CardAddress> at = const [], List<String> notNamed = const []}) {
+      {List<CardAddress> at = const [],
+      List<String> notNamed = const [],
+      List<CardAddress> meeting = const []}) {
     final not = [
       for (final c in at)
         (InternetAddress.fromRawAddress(Uint8List.fromList(c.address)), c.port),
@@ -97,7 +110,7 @@ extension NodeFirstContactBox on Node {
     // A named holder that is one of the own neighbours takes the address of
     // that node that answered in this run (§6.2, §11.8; field 09.10.2026).
     final live = [
-      for (final c in named)
+      for (final c in [...named, ...meeting])
         switch (readiness.answeringFor(
             InternetAddress.fromRawAddress(Uint8List.fromList(c.address)),
             c.port)) {
@@ -115,22 +128,27 @@ extension NodeFirstContactBox on Node {
               Neighbourhood.possible(a.$1, a.$2) &&
               !away.contains(readiness.nodeOf(a.$1, a.$2)),
           node: (a) => readiness.nodeOf(a.$1, a.$2),
-          atMost: null))
+          atMost: null,
+          ownPlace: meeting.isNotEmpty))
         if (!namedAway(a)) a,
     ];
   }
 
   /// Leaves [content] under [value] with [named] holders first, none at
   /// [at]; a holder that fails gives way to the next candidate (§8.2). Does
-  /// not throw (see [NodeDeposit.deposit]).
+  /// not throw (see [NodeDeposit.deposit]). [meeting]: see [holdersNamedFirst].
   Future<(bool done, int acknowledged)> depositNamed(
       Uint8List content, Uint8List value, List<CardAddress> named,
-      {List<CardAddress> at = const [],
+      {required BoxWay way,
+      List<CardAddress> at = const [],
       List<String> notNamed = const [],
+      List<CardAddress> meeting = const [],
       bool Function()? ended,
       Uint8List? sending}) {
-    final c = holdersNamedFirst(named, at: at, notNamed: notNamed);
+    final c = holdersNamedFirst(named,
+        at: at, notNamed: notNamed, meeting: meeting);
     return deposit(content, value,
+        way: way,
         withWhom: c.take(kDepositHolders).toList(),
         reserve: c.skip(kDepositHolders).toList(),
         ended: ended,
@@ -157,20 +175,86 @@ extension NodeFirstContactBox on Node {
     ];
   }
 
+  /// The way of one of [invitationQuestions] (§8.2 "Directly, both ways"): the
+  /// values of a distress call are asked directly (§13), an invitation's box
+  /// like all other post.
+  BoxWay invitationWay(Identity i, List<Question> q) =>
+      distressLiving(i).any((d) => d.$2.boxes.any((b) => identical(b, q.first.pair)))
+          ? const BoxWay.own('distress call')
+          : const BoxWay.collecting();
+
   /// Whom those questions ask: [neighbours] (the collection's), plus the
   /// neighbour each accepting invitation's card named — the holder a
-  /// requester leaves post with first — and the holders a living distress
-  /// call names (§13.4.3).
-  List<Neighbour> invitationHolders(Identity i, List<Neighbour> neighbours) =>
-      holdersJoin(neighbours, [
-        for (final n in [
-          for (final e in i.invitations.accepting())
-            if (e.cardNeighbour case final n?) n,
-          for (final (_, r) in distressLiving(i)) ...r.holders,
-        ])
-          (InternetAddress.fromRawAddress(Uint8List.fromList(n.address)), n.port),
-      ]);
+  /// requester leaves post with first —, while an invitation stands the
+  /// stable nodes its lines name, where a requester leaves post next (§8.2,
+  /// S467 F-19 a: the meeting points when the invitation neighbour has gone),
+  /// and the holders a living distress call names (§13.4.3).
+  List<Neighbour> invitationHolders(Identity i, List<Neighbour> neighbours) {
+    final standing = i.invitations.accepting();
+    return holdersJoin(neighbours, [
+      for (final n in [
+        for (final e in standing)
+          if (e.cardNeighbour case final n?) n,
+        if (standing.isNotEmpty) ...meetingPoints,
+        for (final (_, r) in distressLiving(i)) ...r.holders,
+      ])
+        (InternetAddress.fromRawAddress(Uint8List.fromList(n.address)), n.port),
+    ]);
+  }
+
+  /// The stable nodes this node's invitation lines name NOW (set by the host,
+  /// `host_stable.dart`; `stableForLine`).
+  set meetingStable(List<CardAddress> Function() f) => _meeting[this] = f;
+  List<CardAddress> get meetingPoints => _meeting[this]?.call() ?? const [];
+
+  /// Whom [i]'s OWN values ask at an edge: [neighbours], plus — while a join
+  /// of [i] is open and its invitation, grace period included (§15.3), has not
+  /// expired — the stable nodes THAT line names (§8.2): the answer lies there
+  /// when the neighbour the request named has gone.
+  List<Neighbour> acceptanceHolders(Identity i, List<Neighbour> neighbours) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return holdersJoin(neighbours, [
+      for (final b in i.joins)
+        if (!b.done &&
+            !b.declined &&
+            now <= b.card.expiryUnixSeconds + inv.kGracePeriodSeconds)
+          for (final s in cardStableNodes(b.card))
+            (
+              InternetAddress.fromRawAddress(
+                  Uint8List.fromList(s.address.address)),
+              s.address.port
+            ),
+    ]);
+  }
+
+  /// The acceptance (3) to [who] goes out: until its receipt (4) or the first
+  /// acknowledged message ([answerSettled]) deposits to [who] take the
+  /// [meetingPoints] too. In memory only: a restart sends no acceptance again
+  /// by itself, and a request that comes again marks it again. Bounded like
+  /// the request buffer (§15.4), the oldest gives way.
+  void answerOut(Address who) {
+    final open = _answersOut[this] ??= {};
+    open
+      ..remove(hexFrom(who.identifier))
+      ..add(hexFrom(who.identifier));
+    while (open.length > inv.kBufferTotal) {
+      open.remove(open.first);
+    }
+  }
+
+  void answerSettled(Address who) =>
+      _answersOut[this]?.remove(hexFrom(who.identifier));
+
+  /// The meeting points for a deposit to [who]; none unless [answerOut].
+  List<CardAddress> meetingFor(Address who) =>
+      _answersOut[this]?.contains(hexFrom(who.identifier)) == true
+          ? meetingPoints
+          : const [];
 }
 
+final Expando<Set<String>> _answersOut = Expando<Set<String>>('answersOut');
+
+final Expando<List<CardAddress> Function()> _meeting =
+    Expando<List<CardAddress> Function()>('meetingStable');
 final Expando<bool> _collected = Expando<bool>('feedingCollected');
 final Expando<bool> _notTaken = Expando<bool>('collectedNotTaken');

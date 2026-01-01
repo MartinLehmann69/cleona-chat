@@ -88,9 +88,9 @@ class WindowsAudioDecoder {
 
   /// The stderr text of `cleona-play` as one line: trimmed, line breaks as
   /// ` | `, cut at [stderrMaxChars]. Empty if there was none.
-  static String stderrDetail(Object? stderr) {
-    if (stderr is! String) return '';
-    final text = stderr.trim().replaceAll(RegExp(r'\s*[\r\n]+\s*'), ' | ');
+  static String stderrDetail(Object? raw) {
+    if (raw is! String) return '';
+    final text = raw.trim().replaceAll(RegExp(r'\s*[\r\n]+\s*'), ' | ');
     if (text.length <= stderrMaxChars) return text;
     return '${text.substring(0, stderrMaxChars)}…';
   }

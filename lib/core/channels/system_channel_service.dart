@@ -28,11 +28,18 @@ class _Prepared {
 class SystemChannelService implements SystemChannelApi {
   final SystemChannelHub hub;
   final SystemObjectAuthor author;
+
+  /// §22.7.2: posting to the system channels is possible from `ready` on,
+  /// and UI and service layer query the SAME getter. This is that getter
+  /// (`ReadinessGate.isReady` of the owning service), handed in — not a
+  /// second derivation of readiness.
+  final bool Function() ready;
   final CLogger _log;
   final Map<String, _Prepared> _prepared = {};
   final Random _random = Random.secure();
 
-  SystemChannelService(this.hub, this.author, {String? profileDir})
+  SystemChannelService(this.hub, this.author,
+      {required this.ready, String? profileDir})
       : _log = CLogger.get('syschan', profileDir: profileDir);
 
   Uint8List get _me => author.pseudonym.publicKey;
@@ -150,6 +157,18 @@ class SystemChannelService implements SystemChannelApi {
 
   @override
   Future<SystemDepositPreview> prepare(SystemDraft draft) async {
+    if (!ready()) {
+      // §22.7.2: no posting before `ready` — nothing is built, no token is
+      // kept, no holder is asked.
+      _log.info('syschan: preview for channel ${draft.channel} refused — '
+          'not ready (§22.7.2)');
+      return SystemDepositPreview(
+        token: '',
+        channel: draft.channel,
+        publication: draft.text,
+        refusal: SystemRefusal.notReady,
+      );
+    }
     final fpHex = draft.fingerprintHex;
     final fp = fpHex != null && fpHex.length == 64 ? hexToBytes(fpHex) : null;
     final bytes = author.report(draft.channel, draft.text, fingerprint: fp);
@@ -204,6 +223,12 @@ class SystemChannelService implements SystemChannelApi {
   Future<SystemSendResult> send(String token, SystemSendChoice choice) async {
     final p = _prepared.remove(token);
     if (p == null) return const SystemSendResult.refused(SystemRefusal.tooLarge);
+    if (!ready()) {
+      // The state fell below `ready` while the preview was open (§22.7.2).
+      _log.info('syschan: send on channel ${p.channel} refused — not ready '
+          '(§22.7.2)');
+      return const SystemSendResult.refused(SystemRefusal.notReady);
+    }
     if (choice == SystemSendChoice.plusOne) {
       final fp = p.fingerprint;
       if (fp == null) {

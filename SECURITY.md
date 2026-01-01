@@ -33,13 +33,13 @@ If you discover a security vulnerability in Cleona Chat, please report it respon
 The following areas are in scope for security research:
 
 - Cryptographic implementation (per-message KEM, key derivation, signatures)
-- Network protocol (DHT, routing, relay, RUDP)
-- Message delivery and storage (erasure coding, store-and-forward)
+- Network protocol (link encryption, neighbours, forwarding, address records)
+- Message delivery (delivery ways, post box, acknowledgements)
 - Identity management (HD wallet, seed phrase, recovery)
 - DoS protection mechanisms
 - Database encryption
 - IPC security (daemon-GUI communication)
-- Closed network model (HMAC, network secret)
+- Update path (manifest and binary signatures)
 
 ### Out of Scope
 

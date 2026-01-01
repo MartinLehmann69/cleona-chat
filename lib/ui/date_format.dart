@@ -64,6 +64,12 @@ String formatDateNumeric(DateTime dt, AppLocale locale) =>
 /// Clock time "14:30" (24 h, as everywhere else in the app).
 String formatHourMinute(DateTime dt) => _hhmm(dt);
 
+/// Full date and clock time in the locale's order (`date_time_pattern`):
+/// de "23.12.2026 15:07", en "12/23/2026 15:07".
+String formatDateTimeNumeric(DateTime dt, AppLocale locale) =>
+    locale.tr('date_time_pattern',
+        {'date': formatDateNumeric(dt, locale), 'time': _hhmm(dt)});
+
 /// Time under a chat bubble (S436 B-5, owner S437 E-6 "4 b"): a message of
 /// today shows only "07:47"; any other day — yesterday included — shows the
 /// date before the time ("20.11. 07:47", en "11/20 07:47"), with the year

@@ -23,9 +23,11 @@ add_library(cleona_voice_windows SHARED cleona_voice_windows.c)
 target_link_libraries(cleona_voice_windows PUBLIC cleona_voice_abi)
 
 # Ole32: CoInitializeEx/CoCreateInstance/CoTaskMemFree/PropVariantClear.
+# Avrt: AvSetMmThreadCharacteristicsW for the capture thread (MMCSS). avrt.dll
+# is part of Windows (System32), nothing to bundle.
 # No other import lib needed -- IMMDeviceEnumerator, IAudioClient2 and friends
 # are obtained purely through COM activation, not linked entry points.
-target_link_libraries(cleona_voice_windows PRIVATE ole32)
+target_link_libraries(cleona_voice_windows PRIVATE ole32 avrt)
 
 set_target_properties(cleona_voice_windows PROPERTIES
                        PREFIX ""

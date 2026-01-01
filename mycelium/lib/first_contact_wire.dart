@@ -88,8 +88,15 @@ Future<RequestProof> requestProofOfWork(Card card) async {
     if (e is ProofOfWorkAborted) rethrow;
     r = ProofOfWork.generate(card.code, card.difficulty, timeWindow: w);
   }
+  if (_proofSlower > Duration.zero) await Future<void>.delayed(_proofSlower);
   return (window: w, randomValue: r.$1, counter: r.$2);
 }
+
+/// Tests only (S459 INVR-1, `smoke_join_slow_proof.dart`): every proof of a
+/// request (2) takes [d] longer — a slow machine (13.2 s on the Windows lab
+/// machine) made deterministic, beyond the answer budget of the plea (0).
+void requestProofSlowerForTests(Duration d) => _proofSlower = d;
+Duration _proofSlower = Duration.zero;
 
 /// Starts [b] with its proof computed off the event loop
 /// ([requestProofOfWork]), then [then]. A `cleona:2:` line sends the request
@@ -97,8 +104,19 @@ Future<RequestProof> requestProofOfWork(Card card) async {
 /// sends the plea (0) now — it carries no proof — and only the request (2)
 /// waits for it (S427 V-3: the plea had waited 8–16 s for a proof it does
 /// not need). Should the computation fail, (2) computes as before.
+///
+/// Its attempts and duration are reported (S459 INVR-M2): attempts per
+/// millisecond is the hash rate, which tells a long random search from a
+/// machine short of computing time.
 void joinStartProven(Join b, void Function() then) {
-  final proof = requestProofOfWork(b.card);
+  final watch = Stopwatch()..start();
+  final proof = requestProofOfWork(b.card)
+    ..then((p) => b.report?.call('proof of work of the request (2) ready: '
+            '${p.counter + 1} attempts at difficulty ${b.card.difficulty} '
+            'in ${watch.elapsedMilliseconds} ms'),
+        onError: (Object e) => b.report?.call('proof of work of the request '
+            '(2) failed after ${watch.elapsedMilliseconds} ms: $e'))
+      .ignore();
   if (b.lineBundle == null) {
     b.start(null, proof);
     then();

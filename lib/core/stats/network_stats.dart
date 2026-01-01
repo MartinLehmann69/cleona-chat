@@ -1,116 +1,8 @@
 import 'dart:io';
 
-/// A set of snapshots of the V4.1 node (§25.4/§25.5).
-///
-/// ── WHY ONE SET AND NOT TWENTY PARAMETERS ───────────────────────────
-///
-/// These twenty numbers all arise at the same place (the node), at the
-/// same time (when someone looks) and with the same reading
-/// (state, not increment). Read as a set they cannot
-/// diverge; passed through individually each of them would be an
-/// opportunity to forget one — and a forgotten number then stands
-/// at 0 and looks like a measurement.
-///
-/// ── WHY IT IS A RECORD AND NOT A CLASS ──────────────────────────────
-///
-/// Records in Dart are STRUCTURAL. `attachV41` (`lib/core/tagline/`)
-/// can build this set without importing this file — and exactly
-/// that is the constraint: the delivery layer gets no import edge
-/// onto the display layer. The same reasoning as for the bare
-/// callbacks on `V41Node.start` (guarded until S438 by
-/// `smoke_link_io_milestone` section 5, deleted with the V4.1 link layer).
-typedef NodeGauges = ({
-  // ── Connection ────────────────────────────────────────────────────
-  /// Known entry records (`EntryCache.size`).
-  int entryRecords,
+import 'package:cleona/core/stats/stats_reports.dart';
 
-  // ── Delivery ──────────────────────────────────────────────────────
-  /// Cover ticks that were sent (`SlotDriver.slotsEmitted`).
-  int slotsEmitted,
-
-  /// Ticks that elapsed without anything being sent.
-  int slotsSkipped,
-
-  /// Ticks that failed on an error. > 0 is a finding.
-  int slotsFailed,
-
-  /// Harvest runs since node start (`V41Node.harvestRuns`).
-  int harvestRuns,
-
-  /// Responsibility lookups since node start (`V41Node.lookupRuns`).
-  int lookupRuns,
-
-  /// Fully assembled payloads.
-  int payloadsAssembled,
-
-  /// Of which those that a sink could open.
-  int payloadsOpened,
-
-  /// Transfers that still lack pieces.
-  int openTransfers,
-
-  /// Pieces the assemblers have thrown away.
-  int piecesDiscarded,
-
-  // ── Disturbances ──────────────────────────────────────────────────
-  /// Waiting control frames in the cover stream.
-  int controlQueueDepth,
-
-  /// The highest level ever reached by the same queue.
-  int controlQueueMax,
-
-  /// Control frames that the cap discarded.
-  int droppedControl,
-
-  /// Ephemeral frames (typing indicators) that were discarded.
-  int droppedEphemeral,
-
-  /// Control frames that the delivery layer could not process.
-  int controlFailures,
-
-  // ── Contribution for others ───────────────────────────────────────
-  /// Foreign cells this node currently keeps.
-  int storedCells,
-
-  /// Kept cells that were displaced under quota pressure (§21.3.3).
-  int storedEvicted,
-
-  /// Blind placements this node holds for a closer neighbour.
-  int blindHeld,
-
-  /// Blind deposits that were displaced under total pressure (§21.3.3).
-  int blindEvicted,
-
-  /// Blind placements rejected at a partial quota.
-  int blindRefused,
-});
-
-/// The zero set — as long as no node is attached.
-///
-/// NO DUMMY. Without a node there is no cover tick, no harvest and
-/// no placement; `0` is the truth here and not a substitute value.
-const NodeGauges kNoNodeGauges = (
-  entryRecords: 0,
-  slotsEmitted: 0,
-  slotsSkipped: 0,
-  slotsFailed: 0,
-  harvestRuns: 0,
-  lookupRuns: 0,
-  payloadsAssembled: 0,
-  payloadsOpened: 0,
-  openTransfers: 0,
-  piecesDiscarded: 0,
-  controlQueueDepth: 0,
-  controlQueueMax: 0,
-  droppedControl: 0,
-  droppedEphemeral: 0,
-  controlFailures: 0,
-  storedCells: 0,
-  storedEvicted: 0,
-  blindHeld: 0,
-  blindEvicted: 0,
-  blindRefused: 0,
-);
+export 'package:cleona/core/stats/stats_reports.dart';
 
 /// The IPC keys that once existed and that must NOT BE REUSED.
 ///
@@ -128,6 +20,13 @@ const NodeGauges kNoNodeGauges = (
 /// measurement that measures something other than its label says. That
 /// cannot be noticed by reading, because both sides are consistent
 /// on their own.
+///
+/// S461 (v4_2 §25.4–§25.9 built): the tiles of the replaced V4.1 layer
+/// (entry records, slots, assembler, control queue, blind placements) fell
+/// with their names, so did `dbSizeBytes` (it measured the wrong files,
+/// B-2; now `profileDataBytes`), `messagesRelayed`/`relayDataVolume` (never
+/// fed under mycelium, B-1; now `forwarded`) and `deliveryCounters` (an old
+/// GUI would have shown its V4.1 tiles at 0 under it; now `layerCounters`).
 ///
 /// `smoke_network_stats` checks that none of these names reappears in `toJson`.
 const List<String> kRetiredStatsJsonKeys = <String>[
@@ -156,272 +55,343 @@ const List<String> kRetiredStatsJsonKeys = <String>[
   'upnpStatus',
   'pcpStatus',
   'upnpRouterInfo',
+  // S461:
+  'entryRecords',
+  'slotsEmitted',
+  'slotsSkipped',
+  'slotsFailed',
+  'harvestRuns',
+  'lookupRuns',
+  'payloadsAssembled',
+  'payloadsOpened',
+  'openTransfers',
+  'piecesDiscarded',
+  'controlQueueDepth',
+  'controlQueueMax',
+  'droppedControl',
+  'droppedEphemeral',
+  'controlFailures',
+  'messagesRelayed',
+  'relayDataVolume',
+  'storedCells',
+  'storedEvicted',
+  'blindHeld',
+  'blindEvicted',
+  'blindRefused',
+  'dbSizeBytes',
+  'nodeGauges',
+  'deliveryCounters',
 ];
 
-/// The network statistics as the UI shows them.
+/// Every packet on the data port is 1200 B (v4_2 §4.2, §11.1, §5.6).
+const int kWirePacketBytes = 1200;
+
+/// §25.4 "answering neighbours against the optimum of 32".
+const int kNeighbourOptimum = 32;
+
+/// §25.4 "History": one time series of 720 entries.
+const int kHistoryEntries = 720;
+
+/// The own sends whose latency the median is taken over.
+const int kLatencySamples = 100;
+
+/// The network statistics as the UI shows them — v4_2 §25.4–§25.9, one
+/// field group per section.
 ///
-/// ── WHAT DISAPPEARED ON 01.09.2026 (S360) AND WHY ───────────────────
-///
-/// Until here this was a V3 DATA STRUCTURE with a V4.1 node
-/// behind it: of 36 fields six had a productive writer,
-/// four more came with S357/S360, and the remaining 26 stood
-/// permanently at their default value. They stood there not because something
-/// was broken, but because their SOURCES were deleted with the CUT of 31.08.
-/// — Kademlia ring, distance-vector table, NAT traversal,
-/// Reed-Solomon fragment store, 2D DHT auth manifest.
-///
-/// The owner on 01.09.: "Remove everything that delivers numbers about V 3 and
-/// replace it with correspondingly meaningful information about v4."
-///
-/// A ZERO THAT LOOKS LIKE A MEASUREMENT IS WORSE THAN A
-/// MISSING NUMBER. Therefore the fields were not left at 0,
-/// but removed; and what takes their place has a named
-/// writer in the delivery layer (see [NodeGauges]).
-///
-/// The structure now follows the three questions of a user — "am I
-/// connected", "does my mail arrive", "what is the cause if not" — and
-/// no longer the order in which four V3 components delivered their numbers.
-/// Design: `docs/v4-redesign/S360-netzstatistik-v41.md`.
+/// EVERY FIELD HAS A NAMED WRITER in [NetworkStatsCollector]; a group that
+/// has no source on this device is `null` and the view does not show it
+/// (§25.2 rule 4: "show nothing that is not substantiated"). A ZERO THAT
+/// LOOKS LIKE A MEASUREMENT IS WORSE THAN A MISSING NUMBER (owner,
+/// 01.09.2026, S360).
 class NetworkStats {
-  // ── Section 1: Connection ──────────────────────────────────────────
+  // ── §25.4 Readiness and delivery layer ─────────────────────────────
   final Duration uptime;
   final bool isRunning;
 
-  /// Known entry records (§11). If it is at 0, the
-  /// entry cascade has nothing to start with.
-  final int entryRecords;
+  /// Time in the current readiness state; `null` before the first state.
+  final Duration? timeInState;
 
-  // ── Section 2: Delivery ────────────────────────────────────────────
-  final int slotsEmitted;
-  final int slotsSkipped;
-  final int slotsFailed;
-  final int harvestRuns;
-  final int lookupRuns;
-  final int payloadsAssembled;
-  final int payloadsOpened;
-  final int openTransfers;
-  final int piecesDiscarded;
+  /// Installation → first `ready`; `null` while not reached or not
+  /// measurable (the identity is older than this counter).
+  final Duration? settlingTime;
 
-  // ── Section 3: Faults ──────────────────────────────────────────────
-  final int controlQueueDepth;
-  final int controlQueueMax;
-  final int droppedControl;
-  final int droppedEphemeral;
-  final int controlFailures;
+  /// Whether the settling time can still be measured — `false` for an
+  /// identity installed before the counter existed (no claim, §25.2 rule 4).
+  final bool settlingMeasurable;
 
-  // ── Section 4: Data usage ──────────────────────────────────────────
+  /// Median of the own `in transit` → `delivered` latencies, and over how
+  /// many sends; `null`/0 before the first acknowledged send.
+  final Duration? latencyMedian;
+  final int latencyCount;
+
+  final AddressFamilies? families;
+
+  /// One of `kConnectionTypes` (`uplink_state.dart`); `null`: unknown.
+  final String? connectionType;
+
+  /// Oldest first, at most [kHistoryEntries].
+  final List<HistoryPoint> history;
+
+  // ── §25.5 Own traffic ──────────────────────────────────────────────
   final int bytesSentTotal;
   final int bytesReceivedTotal;
   final int bytesSentToday;
   final int bytesReceivedToday;
+  final int packetsSent;
+  final int packetsReceived;
+  final int transmissionsSent;
+  final int transmissionsReceived;
   final int messagesSent;
   final int messagesReceived;
+  final CoverReport? cover;
 
-  // ── Section 5: contribution for others ─────────────────────────────
-  final int messagesRelayed;
-  final int relayDataVolume;
+  /// Standing traffic today (cover stream + keep-alive) and its upper bound
+  /// for the current situation (§5.6; S461 E-21 G-1 a). Bound `null`: no
+  /// delivery layer — the line is not shown.
+  final int standingToday;
+  final int? standingBound;
 
-  /// Foreign cells this node currently keeps for others.
-  /// The V4.1 counterpart of `fragmentsStored` (Reed-Solomon, dropped).
-  final int storedCells;
-  final int storedEvicted;
-  final int blindHeld;
-  final int blindEvicted;
-  final int blindRefused;
+  /// The two counts the cover tier is measured from today (S461 E-20 G-2 b:
+  /// "high" above a measured one half). IPC only, for the measurement of
+  /// the tier against its share (S462): the view shows the tier, never the
+  /// share, and [reportMetrics] carries neither count (§25.5 — an exact
+  /// figure would travel into bug reports).
+  final int coverPacketsToday;
+  final int packetsSentToday;
 
-  /// Lane 3 pieces the bulk cache pushed out when full (§21.3.3 items 3+4,
-  /// S398-W4). The delivery-layer half is [storedEvicted].
+  // ── §25.6 Contribution ─────────────────────────────────────────────
+  final int? postBoxHeld;
+  final int postBoxBound;
+  final int? bulkUsed;
+  final int bulkBudget;
+  final int forwarded;
+  final int refused;
+
+  /// Three numbers (§25.6, S461 E-20 G-3 b): the bulk cache evicted oldest
+  /// first and the post box at its bound per day value are capacity
+  /// signals; the post box expired after 7 days is normal operation.
   final int bulkEvicted;
+  final int postBoxEvicted;
+  final int postBoxExpired;
 
-  /// Collected cells that no held KEM generation opened, parked for the
-  /// generation of another own device, and lost unopened — expired after
-  /// 7 days or pushed out by the cap of 100 (§4.5.4, D-40). Persisted by the
-  /// delivery layer (`mycelium/lib/parked.dart`); 0 with one device.
+  /// D-40: parked cells lost unopened (`mycelium/lib/parked.dart`).
   final int parkedLost;
 
-  final int dbSizeBytes;
+  /// §25.3: `messages.db` with its journals and the delivery layer's files.
+  final int profileDataBytes;
 
-  /// Whether a V4.1 node supplied the [NodeGauges] set. Under mycelium it
-  /// never does: the gauges without a counterpart there are then not shown
-  /// (§25.2 rule 4, "show nothing that is not substantiated"; S407-N2).
-  final bool nodeGauges;
+  /// Whether the 4.2 delivery layer (`mycelium/`) supplied its counters.
+  final bool layerCounters;
 
-  /// Whether the 4.2 delivery layer (`mycelium/`) supplied its counters for
-  /// [slotsEmitted], [slotsSkipped] and [storedCells] (S407-N2).
-  final bool deliveryCounters;
-
-  /// §25.7: the answering neighbours, one row each — the same quantity as the
-  /// host's count, so the number and the list cannot disagree.
+  // ── §25.7 Neighbours ───────────────────────────────────────────────
   final List<NeighbourRow> neighbours;
-
-  /// `null` without a host: the section's aggregates are not shown (§25.2
-  /// rule 4).
   final NeighbourAggregates? neighbourAggregates;
 
-  /// §25.9: what the own router answered (S447). `null` without a host — the
-  /// line is not shown (§25.2 rule 4).
+  // ── §25.8 Durable-object class ─────────────────────────────────────
+  final DurableReport? durable;
+
+  // ── §25.9 Plane D ──────────────────────────────────────────────────
   final RouterReport? router;
+  final PlaneDReport? planeD;
 
   const NetworkStats({
     this.uptime = Duration.zero,
     this.isRunning = false,
-    this.entryRecords = 0,
-    this.slotsEmitted = 0,
-    this.slotsSkipped = 0,
-    this.slotsFailed = 0,
-    this.harvestRuns = 0,
-    this.lookupRuns = 0,
-    this.payloadsAssembled = 0,
-    this.payloadsOpened = 0,
-    this.openTransfers = 0,
-    this.piecesDiscarded = 0,
-    this.controlQueueDepth = 0,
-    this.controlQueueMax = 0,
-    this.droppedControl = 0,
-    this.droppedEphemeral = 0,
-    this.controlFailures = 0,
+    this.timeInState,
+    this.settlingTime,
+    this.settlingMeasurable = false,
+    this.latencyMedian,
+    this.latencyCount = 0,
+    this.families,
+    this.connectionType,
+    this.history = const [],
     this.bytesSentTotal = 0,
     this.bytesReceivedTotal = 0,
     this.bytesSentToday = 0,
     this.bytesReceivedToday = 0,
+    this.packetsSent = 0,
+    this.packetsReceived = 0,
+    this.transmissionsSent = 0,
+    this.transmissionsReceived = 0,
     this.messagesSent = 0,
     this.messagesReceived = 0,
-    this.messagesRelayed = 0,
-    this.relayDataVolume = 0,
-    this.storedCells = 0,
-    this.storedEvicted = 0,
-    this.blindHeld = 0,
-    this.blindEvicted = 0,
-    this.blindRefused = 0,
+    this.cover,
+    this.standingToday = 0,
+    this.standingBound,
+    this.coverPacketsToday = 0,
+    this.packetsSentToday = 0,
+    this.postBoxHeld,
+    this.postBoxBound = 0,
+    this.bulkUsed,
+    this.bulkBudget = 0,
+    this.forwarded = 0,
+    this.refused = 0,
     this.bulkEvicted = 0,
+    this.postBoxEvicted = 0,
+    this.postBoxExpired = 0,
     this.parkedLost = 0,
-    this.dbSizeBytes = 0,
-    this.nodeGauges = false,
-    this.deliveryCounters = false,
+    this.profileDataBytes = 0,
+    this.layerCounters = false,
     this.neighbours = const [],
     this.neighbourAggregates,
+    this.durable,
     this.router,
+    this.planeD,
   });
 
   Map<String, dynamic> toJson() => {
-        'neighbours': [for (final n in neighbours) n.toJson()],
-        if (neighbourAggregates != null)
-          'neighbourAggregates': neighbourAggregates!.toJson(),
-        if (router != null) 'router': router!.toJson(),
         'uptimeSeconds': uptime.inSeconds,
         'isRunning': isRunning,
-        'entryRecords': entryRecords,
-        'slotsEmitted': slotsEmitted,
-        'slotsSkipped': slotsSkipped,
-        'slotsFailed': slotsFailed,
-        'harvestRuns': harvestRuns,
-        'lookupRuns': lookupRuns,
-        'payloadsAssembled': payloadsAssembled,
-        'payloadsOpened': payloadsOpened,
-        'openTransfers': openTransfers,
-        'piecesDiscarded': piecesDiscarded,
-        'controlQueueDepth': controlQueueDepth,
-        'controlQueueMax': controlQueueMax,
-        'droppedControl': droppedControl,
-        'droppedEphemeral': droppedEphemeral,
-        'controlFailures': controlFailures,
+        if (timeInState != null) 'stateSeconds': timeInState!.inSeconds,
+        if (settlingTime != null) 'settlingSeconds': settlingTime!.inSeconds,
+        'settlingMeasurable': settlingMeasurable,
+        if (latencyMedian != null) 'latencyMedianMs': latencyMedian!.inMilliseconds,
+        'latencyCount': latencyCount,
+        if (families != null) 'families': families!.toJson(),
+        if (connectionType != null) 'connectionType': connectionType,
+        'history': [for (final h in history) h.toJson()],
         'bytesSentTotal': bytesSentTotal,
         'bytesReceivedTotal': bytesReceivedTotal,
         'bytesSentToday': bytesSentToday,
         'bytesReceivedToday': bytesReceivedToday,
+        'packetsSent': packetsSent,
+        'packetsReceived': packetsReceived,
+        'transmissionsSent': transmissionsSent,
+        'transmissionsReceived': transmissionsReceived,
         'messagesSent': messagesSent,
         'messagesReceived': messagesReceived,
-        'messagesRelayed': messagesRelayed,
-        'relayDataVolume': relayDataVolume,
-        'storedCells': storedCells,
-        'storedEvicted': storedEvicted,
-        'blindHeld': blindHeld,
-        'blindEvicted': blindEvicted,
-        'blindRefused': blindRefused,
+        if (cover != null) 'cover': cover!.toJson(),
+        'standingToday': standingToday,
+        if (standingBound != null) 'standingBound': standingBound,
+        'coverPacketsToday': coverPacketsToday,
+        'packetsSentToday': packetsSentToday,
+        if (postBoxHeld != null) 'postBoxHeld': postBoxHeld,
+        'postBoxBound': postBoxBound,
+        if (bulkUsed != null) 'bulkUsed': bulkUsed,
+        'bulkBudget': bulkBudget,
+        'forwarded': forwarded,
+        'refused': refused,
         'bulkEvicted': bulkEvicted,
+        'postBoxEvicted': postBoxEvicted,
+        'postBoxExpired': postBoxExpired,
         'parkedLost': parkedLost,
-        'dbSizeBytes': dbSizeBytes,
-        'nodeGauges': nodeGauges,
-        'deliveryCounters': deliveryCounters,
+        'profileDataBytes': profileDataBytes,
+        'layerCounters': layerCounters,
+        'neighbours': [for (final n in neighbours) n.toJson()],
+        if (neighbourAggregates != null)
+          'neighbourAggregates': neighbourAggregates!.toJson(),
+        if (durable != null) 'durable': durable!.toJson(),
+        if (router != null) 'router': router!.toJson(),
+        if (planeD != null) 'planeD': planeD!.toJson(),
       };
 
   /// ── WHY EVERY FIELD HAS A DEFAULT VALUE AND THERE IS NO VERSION
   ///    FIELD ───────────────────────────────────────────────────────────
   ///
-  /// GUI and daemon are separately shipped artefacts. Both
-  /// mixed cases are covered here, and without anyone having to
-  /// compare a version:
-  ///
-  /// * **Old GUI, new daemon** — the dropped keys are missing; the
-  ///   old `fromJson` reads them with `?? 0` and shows 0. That is exactly
-  ///   what it showed since the CUT anyway.
-  /// * **New GUI, old daemon** — the new keys are missing; this
-  ///   `fromJson` reads them with `?? 0`. A 0 for "sent ticks" is
-  ///   the state that a stalled node would also have; a version field
-  ///   would not make the number better, but only allow an
-  ///   error message, for which the mandatory update path (§8.2/T11)
-  ///   already provides a carrier of its own.
-  ///
-  /// Both halves moreover come from the SAME release
-  /// (`release-build.sh` builds them from one tree). The mixed case is a
-  /// half-applied update, not a permanent state.
-  ///
-  /// What follows from this is at [kRetiredStatsJsonKeys]: the dropped
-  /// NAMES are burnt.
+  /// GUI and daemon are separately shipped artefacts. **Old GUI, new
+  /// daemon:** the dropped keys are missing and read as 0, their tiles
+  /// hidden behind flags that are missing too. **New GUI, old daemon:** the
+  /// new groups are missing and not shown. Both halves come from the SAME
+  /// release (`release-build.sh` builds them from one tree); the mixed case
+  /// is a half-applied update, not a permanent state. What follows from
+  /// this is at [kRetiredStatsJsonKeys]: the dropped NAMES are burnt.
   static NetworkStats fromJson(Map<String, dynamic> json) {
     int i(String k) => (json[k] as num?)?.toInt() ?? 0;
+    int? n(String k) => (json[k] as num?)?.toInt();
+    Map<String, dynamic>? m(String k) =>
+        json[k] is Map ? Map<String, dynamic>.from(json[k] as Map) : null;
+    Duration? secs(String k) => n(k) == null ? null : Duration(seconds: n(k)!);
     return NetworkStats(
       uptime: Duration(seconds: i('uptimeSeconds')),
       isRunning: json['isRunning'] as bool? ?? false,
-      entryRecords: i('entryRecords'),
-      slotsEmitted: i('slotsEmitted'),
-      slotsSkipped: i('slotsSkipped'),
-      slotsFailed: i('slotsFailed'),
-      harvestRuns: i('harvestRuns'),
-      lookupRuns: i('lookupRuns'),
-      payloadsAssembled: i('payloadsAssembled'),
-      payloadsOpened: i('payloadsOpened'),
-      openTransfers: i('openTransfers'),
-      piecesDiscarded: i('piecesDiscarded'),
-      controlQueueDepth: i('controlQueueDepth'),
-      controlQueueMax: i('controlQueueMax'),
-      droppedControl: i('droppedControl'),
-      droppedEphemeral: i('droppedEphemeral'),
-      controlFailures: i('controlFailures'),
+      timeInState: secs('stateSeconds'),
+      settlingTime: secs('settlingSeconds'),
+      settlingMeasurable: json['settlingMeasurable'] as bool? ?? false,
+      latencyMedian: n('latencyMedianMs') == null
+          ? null
+          : Duration(milliseconds: n('latencyMedianMs')!),
+      latencyCount: i('latencyCount'),
+      families: m('families') == null
+          ? null
+          : AddressFamilies.fromJson(m('families')!),
+      connectionType: json['connectionType'] as String?,
+      history: [
+        for (final h in json['history'] as List<dynamic>? ?? const [])
+          ?HistoryPoint.fromJson(h),
+      ],
       bytesSentTotal: i('bytesSentTotal'),
       bytesReceivedTotal: i('bytesReceivedTotal'),
       bytesSentToday: i('bytesSentToday'),
       bytesReceivedToday: i('bytesReceivedToday'),
+      packetsSent: i('packetsSent'),
+      packetsReceived: i('packetsReceived'),
+      transmissionsSent: i('transmissionsSent'),
+      transmissionsReceived: i('transmissionsReceived'),
       messagesSent: i('messagesSent'),
       messagesReceived: i('messagesReceived'),
-      messagesRelayed: i('messagesRelayed'),
-      relayDataVolume: i('relayDataVolume'),
-      storedCells: i('storedCells'),
-      storedEvicted: i('storedEvicted'),
-      blindHeld: i('blindHeld'),
-      blindEvicted: i('blindEvicted'),
-      blindRefused: i('blindRefused'),
+      cover: m('cover') == null ? null : CoverReport.fromJson(m('cover')!),
+      standingToday: i('standingToday'),
+      standingBound: n('standingBound'),
+      coverPacketsToday: i('coverPacketsToday'),
+      packetsSentToday: i('packetsSentToday'),
+      postBoxHeld: n('postBoxHeld'),
+      postBoxBound: i('postBoxBound'),
+      bulkUsed: n('bulkUsed'),
+      bulkBudget: i('bulkBudget'),
+      forwarded: i('forwarded'),
+      refused: i('refused'),
       bulkEvicted: i('bulkEvicted'),
+      postBoxEvicted: i('postBoxEvicted'),
+      postBoxExpired: i('postBoxExpired'),
       parkedLost: i('parkedLost'),
-      dbSizeBytes: i('dbSizeBytes'),
-      // Missing (a daemon before S407-N2): false — that daemon had no source
-      // for these tiles either, so hiding them shows the truth.
-      nodeGauges: json['nodeGauges'] as bool? ?? false,
-      deliveryCounters: json['deliveryCounters'] as bool? ?? false,
+      profileDataBytes: i('profileDataBytes'),
+      layerCounters: json['layerCounters'] as bool? ?? false,
       neighbours: [
-        for (final n in json['neighbours'] as List<dynamic>? ?? const [])
-          NeighbourRow.fromJson(n as Map<String, dynamic>),
+        for (final r in json['neighbours'] as List<dynamic>? ?? const [])
+          NeighbourRow.fromJson(r as Map<String, dynamic>),
       ],
-      neighbourAggregates: json['neighbourAggregates'] == null
+      neighbourAggregates: m('neighbourAggregates') == null
           ? null
-          : NeighbourAggregates.fromJson(
-              json['neighbourAggregates'] as Map<String, dynamic>),
-      router: json['router'] is Map
-          ? RouterReport.fromJson(
-              Map<String, dynamic>.from(json['router'] as Map))
-          : null,
+          : NeighbourAggregates.fromJson(m('neighbourAggregates')!),
+      durable: m('durable') == null ? null : DurableReport.fromJson(m('durable')!),
+      router: m('router') == null ? null : RouterReport.fromJson(m('router')!),
+      planeD: m('planeD') == null ? null : PlaneDReport.fromJson(m('planeD')!),
     );
   }
+
+  /// §25.10: the ONE serialization point of the metrics the diagnostic
+  /// snapshots `LogReport`, `ContactIssueReport` and `CrashReport` carry.
+  ///
+  /// Only anonymous delivery-layer values (§25.1): no address, no port, no
+  /// neighbour row, no contact — and the cover share only as its tier
+  /// (§25.5: an exact figure would travel into bug reports). The user sees
+  /// the content in the preview before anything is sent (§16.7).
+  Map<String, dynamic> reportMetrics({String? readiness, int? answering}) => {
+        'readiness': ?readiness,
+        'answering': ?answering,
+        'uptimeSeconds': uptime.inSeconds,
+        if (timeInState != null) 'stateSeconds': timeInState!.inSeconds,
+        if (settlingTime != null) 'settlingSeconds': settlingTime!.inSeconds,
+        if (latencyMedian != null) 'latencyMedianMs': latencyMedian!.inMilliseconds,
+        'latencyCount': latencyCount,
+        if (families != null) 'families': families!.toJson(),
+        if (connectionType != null) 'connectionType': connectionType,
+        if (cover?.tier != null) 'coverTier': cover!.tier,
+        'transmissionsSent': transmissionsSent,
+        'transmissionsReceived': transmissionsReceived,
+        'packetsSent': packetsSent,
+        'packetsReceived': packetsReceived,
+        // Whole MB rounded down, never the exact figure: with the packets
+        // sent it would give the exact cover share in the preview (§25.5,
+        // S462 E-3 "F6 a").
+        'standingTodayMb': standingWholeMb(standingToday),
+        if (standingBound != null) 'standingBound': standingBound,
+        'refused': refused,
+        'bulkEvicted': bulkEvicted,
+        'postBoxEvicted': postBoxEvicted,
+        if (durable != null) 'verification': durable!.verification,
+        if (planeD?.natKind != null) 'natKind': planeD!.natKind,
+      };
 }
 
 /// One answering neighbour, as §25.7 lists it: its address families, whether
@@ -499,6 +469,9 @@ class RouterReport {
 
   /// The router refused for at least one family.
   bool get refused => ipv4 == kRouterRefused || ipv6 == kRouterRefused;
+
+  /// The router granted for at least one family.
+  bool get granted => ipv4 == kRouterGranted || ipv6 == kRouterGranted;
 
   Map<String, dynamic> toJson() => {
         'ipv4': ipv4,
@@ -592,292 +565,448 @@ class NeighbourAggregates {
       );
 }
 
-/// Collects the numbers of the network statistics.
+/// The booked counters (§25.5, §25.6): the delivery layer counts them since
+/// its start and only upward; the collector books the DIFFERENCE since the
+/// last look into a lifetime total and a daily total.
+abstract final class StatsCounter {
+  static const bytesSent = 'bytesSent';
+  static const bytesReceived = 'bytesReceived';
+  static const packetsSent = 'packetsSent';
+  static const packetsReceived = 'packetsReceived';
+  static const transmissionsSent = 'transmissionsSent';
+  static const transmissionsReceived = 'transmissionsReceived';
+  static const forwarded = 'forwarded';
+  static const refused = 'refused';
+  static const bulkEvicted = 'bulkEvicted';
+  static const postBoxEvicted = 'postBoxEvicted';
+  static const postBoxExpired = 'postBoxExpired';
+
+  /// Cover packets drawn and sent (`CoverStream.sent`).
+  static const coverPackets = 'coverPackets';
+
+  /// Keep-alive packets (`KeepAlive.sentV4 + sentV6`, §8.1).
+  static const keepAlivePackets = 'keepAlivePackets';
+
+  static const all = <String>[
+    bytesSent,
+    bytesReceived,
+    packetsSent,
+    packetsReceived,
+    transmissionsSent,
+    transmissionsReceived,
+    forwarded,
+    refused,
+    bulkEvicted,
+    postBoxEvicted,
+    postBoxExpired,
+    coverPackets,
+    keepAlivePackets,
+  ];
+}
+
+/// How long after process start an identity may have been created for its
+/// settling time to count as measured from installation (§25.4): the setup
+/// creates the identity and starts the service right after it.
+const Duration kSettlingWindow = Duration(minutes: 10);
+
+/// The store area and entry the counters persist under (§25.10, the
+/// identity's encrypted store — no plaintext file in the profile).
+const String kNetworkStatsArea = 'network_stats';
+const String kNetworkStatsEntry = 'counters';
+
+/// Collects the numbers of the network statistics (§25.10).
 ///
-/// TWO KINDS OF NUMBER, TWO TREATMENTS — and the distinction is
-/// not a formality:
+/// TWO KINDS OF NUMBER, TWO TREATMENTS:
 ///
-/// * **Booked** (wire bytes, relay bytes, relay cells, messages): the
-///   collector keeps two periods, "total" and "today". It therefore gets
-///   the DIFFERENCE to the last look, not the absolute value
-///   (see [noteNodeCounters]).
-/// * **Passed through** (everything in [NodeGauges]): states, not
-///   increments. "Waiting for pieces" is not a quantity one
-///   adds up; a difference calculation would simply be wrong here. They
-///   are remembered and handed out unchanged ([noteNodeGauges]).
+/// * **Booked** ([StatsCounter]): the delivery layer counts since its start;
+///   the collector keeps a lifetime and a daily total and gets the
+///   DIFFERENCE to the last look ([book]). A restart of the layer resets
+///   its counters to 0 — the new absolute value then counts as increment
+///   (the bytes before it are booked already).
+/// * **States** (neighbours, holdings, router, durable class, …): read when
+///   someone looks and handed out unchanged (`note…`).
+///
+/// The readiness history, the settling time and the latencies are EVENTS,
+/// fed at the place of the action ([noteReadiness], [noteDeliveryLatency]).
+///
+/// Persisted across restarts ([toPersisted], [restore]) — the booked
+/// totals, the daily totals with their day, the chat counters, the history,
+/// the latencies and the first `ready`. No clock here; the service writes.
 class NetworkStatsCollector {
   DateTime? _startTime;
-  int _bytesSent = 0;
-  int _bytesReceived = 0;
-  int _bytesSentToday = 0;
-  int _bytesReceivedToday = 0;
+  DateTime? _installedAt;
+  final Map<String, int> _total = {};
+  final Map<String, int> _today = {};
+  final Map<String, int> _last = {};
+  DateTime? _day;
   int _messagesSent = 0;
   int _messagesReceived = 0;
-  int _relayBytes = 0;
-  int _messagesRelayed = 0;
-  DateTime? _lastDayReset;
 
-  void markStarted() {
-    _startTime = DateTime.now();
-    _lastDayReset = DateTime.now();
+  String? _state;
+  DateTime? _stateSince;
+  DateTime? _firstReadyAt;
+  bool _settlingMeasurable = false;
+  final List<HistoryPoint> _history = [];
+  final List<int> _latenciesMs = [];
+
+  /// Something changed since the last [toPersisted].
+  bool dirty = false;
+
+  /// [installedAt]: when the identity was created (§25.4 settling time).
+  void markStarted({DateTime? installedAt, DateTime? now}) {
+    _startTime = now ?? DateTime.now();
+    _installedAt = installedAt;
+    _day ??= _startTime;
   }
 
-  Duration get uptime => _startTime != null ? DateTime.now().difference(_startTime!) : Duration.zero;
+  Duration get uptime =>
+      _startTime != null ? DateTime.now().difference(_startTime!) : Duration.zero;
 
-  void addBytesSent(int bytes) {
-    _bytesSent += bytes;
-    _bytesSentToday += bytes;
+  void addMessageSent() {
+    _messagesSent++;
+    dirty = true;
   }
 
-  void addBytesReceived(int bytes) {
-    _bytesReceived += bytes;
-    _bytesReceivedToday += bytes;
+  void addMessageReceived() {
+    _messagesReceived++;
+    dirty = true;
   }
 
-  void addMessageSent() => _messagesSent++;
-  void addMessageReceived() => _messagesReceived++;
-  // `addDhtBytes` REMOVED ON 2026-08-31 (CUT): "DHT maintenance traffic" is
-  // a V3 quantity (Kademlia pings, bucket refresh). V4.1 has no
-  // Kademlia ring; the base traffic of the tagline is cover traffic (§5) and
-  // is booked as wire bytes, not as maintenance. Producers in the tree: zero.
-  // On 01.09.2026 (S360) the FIELD `dhtMaintenanceBytes` fell too.
+  /// Books the delivery layer's running total [nodeTotal] of [counter].
+  void book(String counter, int nodeTotal, {DateTime? now}) {
+    _checkDay(now ?? DateTime.now());
+    final before = _last[counter] ?? 0;
+    final growth = nodeTotal >= before ? nodeTotal - before : nodeTotal;
+    _last[counter] = nodeTotal;
+    if (growth == 0) return;
+    _total[counter] = (_total[counter] ?? 0) + growth;
+    _today[counter] = (_today[counter] ?? 0) + growth;
+    dirty = true;
+  }
 
-  // ── THE NUMBERS OF THE V4.1 NODE, AS A DIFFERENCE (§25.5) ──────────
-  //
-  // The node counts itself, at the place of the action (`UdpSocketSet`
-  // for the wire, `DeliveryNode` for forwarding). Its numbers
-  // run since NODE START and only upward. This collector on the other hand
-  // keeps two periods (total and today) and belongs to an
-  // IDENTITY, while the node belongs to the process.
-  //
-  // WHY DIFFERENCE AND NOT TAKEOVER. If the absolute value were
-  // set here, "today" would equal "total" — on a daemon that runs for weeks,
-  // a number that looks like a daily measurement and is none.
-  // The difference since the last look, by contrast, goes through the same
-  // adders as every other booking, and both periods are right.
-  //
-  // WHY NOT BOOKED BY CALLBACK. The node starts ONCE per
-  // process, the services arise afterwards and individually; a callback at
-  // node start would have booked into the still empty service list. Instead it is
-  // read when someone looks — which is at the same time the
-  // only point in time at which the number is needed.
-  //
-  // A RESTART OF THE NODE resets its counters to 0. A
-  // difference would then be negative; in that case the new absolute value
-  // counts as increment. That is the only right reading: the bytes since the
-  // restart were incurred, those before are already booked.
-  int _lastWireOut = 0;
-  int _lastWireIn = 0;
-  int _lastRelayBytes = 0;
-  int _lastRelayCells = 0;
+  int total(String counter) => _total[counter] ?? 0;
+  int today(String counter) => _today[counter] ?? 0;
 
-  ///
-  /// [relayBytes]/[relayCells] `null` (S405 A-2, mycelium): the layer does
-  /// not measure them — nothing is booked, the last state stays.
-  void noteNodeCounters({
-    required int wireSent,
-    required int wireReceived,
-    int? relayBytes,
-    int? relayCells,
-  }) {
-    int growth(int now, int before) => now >= before ? now - before : now;
-
-    addBytesSent(growth(wireSent, _lastWireOut));
-    addBytesReceived(growth(wireReceived, _lastWireIn));
-    _lastWireOut = wireSent;
-    _lastWireIn = wireReceived;
-    if (relayBytes != null) {
-      _relayBytes += growth(relayBytes, _lastRelayBytes);
-      _lastRelayBytes = relayBytes;
+  /// The readiness state machine reported [state] with [answering]
+  /// neighbours (§22.7) — every change of state OR number (`mycelium_seam`).
+  void noteReadiness(String state, int answering, {DateTime? now}) {
+    final t = now ?? DateTime.now();
+    if (state != _state) {
+      _state = state;
+      _stateSince = t;
     }
-    if (relayCells != null) {
-      _messagesRelayed += growth(relayCells, _lastRelayCells);
-      _lastRelayCells = relayCells;
+    if (state == kStatsReady && _firstReadyAt == null && _settlingMeasurable) {
+      _firstReadyAt = t;
     }
+    final last = _history.isEmpty ? null : _history.last;
+    if (last == null || last.state != state || last.answering != answering) {
+      _history.add(HistoryPoint(t, state, answering));
+      while (_history.length > kHistoryEntries) {
+        _history.removeAt(0);
+      }
+    }
+    dirty = true;
   }
 
-  // ── THE SNAPSHOTS OF THE NODE (§25.4, G-10, CLOSED) ────────────────
-  //
-  // UNTIL S361 THIS SAID "gap G-2". That was a WRONG NUMBER: G-2 is
-  // the distribution of the two system channels (Bug Log, Feature
-  // Requests, `channels/system_object_legacy.dart:8`) and has nothing to do with the
-  // network statistics. The display metrics are G-10,
-  // and G-10 was CLOSED in S360 — for the V4.1 layer: `v41_attach.dart`
-  // sets `service.v41NodeGauges`, `cleona_service.dart` fetches them in
-  // `getNetworkStats` and passes them on to [noteNodeGauges]. Under the 4.2
-  // delivery layer `attachV41` never runs (S407-N2): see
-  // [noteDeliveryCounters] for what took over and [NetworkStats.nodeGauges]
-  // for what is hidden.
-  //
-  // WHY THEY DO NOT GO THROUGH `noteNodeCounters`. There things are booked,
-  // and booking means: form a difference, add, keep over two periods.
-  // Applied to a quantity like "waiting for pieces" the result would be
-  // nonsense — the state also falls again, and a sum over
-  // states is no quantity.
-  //
-  // WHY THEY ARE REMEMBERED AT ALL, instead of being read directly from the
-  // node in `collect`: `collect` does not know the node and is not supposed to
-  // know it. The service passes the set in when it has it;
-  // if no node is currently attached, the last state stays instead of jumping to
-  // 0. A jump to 0 would look like "the cover stream has
-  // stalled", but would only be "nobody is looking right now".
-  NodeGauges? _gauges;
-
-  void noteNodeGauges(NodeGauges g) => _gauges = g;
-
-  // S407-N2 — THE 4.2 DELIVERY LAYER'S COUNTERPARTS (§25.5, §25.6).
-  //
-  // Until here the twenty gauges had one writer, `attachV41` in the replaced
-  // layer, which no production process runs: under mycelium every tile stood
-  // at 0. Three of them have an exact counterpart in `mycelium/`: the cover
-  // stream's sent and skipped points in time (`CoverStream.sent`/`.skipped`,
-  // §25.5 cover) and the post box packets held (`PostBoxDeposit.held`,
-  // §25.6). They are remembered like the gauges — states and running totals
-  // of the node, read when someone looks. The other seventeen have no
-  // counterpart and are not shown ([NetworkStats.nodeGauges]).
-  ({int coverSent, int coverSkipped, int postBoxHeld})? _delivery;
-
-  void noteDeliveryCounters(
-          {required int coverSent,
-          required int coverSkipped,
-          required int postBoxHeld}) =>
-      _delivery = (
-        coverSent: coverSent,
-        coverSkipped: coverSkipped,
-        postBoxHeld: postBoxHeld
-      );
-
-  // S398-W4 — THE EVICTIONS OF THE 4.2 LAYER (§21.3.3 item 4, §25).
-  //
-  // Until S398 `storedEvicted` came only from `v41NodeGauges`, whose one
-  // writer (`attachV41`) has no caller; the tile stood at 0 forever while
-  // `post_box_holder.dart` and `bulk_hold.dart` evicted without counting.
-  // Remembered like the gauges: the counters are running totals of the
-  // holders, not events to book.
-  int _postBoxEvicted = 0;
-  int _bulkEvicted = 0;
-
-  void noteEvictions({required int postBox, required int bulk}) {
-    _postBoxEvicted = postBox;
-    _bulkEvicted = bulk;
+  /// One own send went from `in transit` to `delivered` after [d] (§9).
+  /// `false`: not taken (a negative span — the clock went back).
+  bool noteDeliveryLatency(Duration d) {
+    if (d.isNegative) return false;
+    _latenciesMs.add(d.inMilliseconds);
+    while (_latenciesMs.length > kLatencySamples) {
+      _latenciesMs.removeAt(0);
+    }
+    dirty = true;
+    return true;
   }
 
-  /// D-40: the parked cells lost unopened — a running total of the delivery
-  /// layer, remembered like the evictions above.
+  /// The median and count [collect] reports, for the measurement line of
+  /// every sample (S462, M-C).
+  int? get latencyMedianMs => _median(_latenciesMs);
+  int get latencyCount => _latenciesMs.length;
+
+  /// The day [_checkDay] closed last and nobody has taken yet — for the
+  /// one measurement line per day (S462: G-1 a, G-2 b).
+  StatsClosedDay? _closedDay;
+
+  /// Hands out the closed day once.
+  StatsClosedDay? takeClosedDay() {
+    final d = _closedDay;
+    _closedDay = null;
+    return d;
+  }
+
+  // ── States, read when someone looks ─────────────────────────────────
+  AddressFamilies? _families;
+  String? _connectionType;
+  CoverReport? _coverState; // tier filled in [collect]
+  int? _standingBound;
+  int? _postBoxHeld;
+  int _postBoxBound = 0;
+  int? _bulkUsed;
+  int _bulkBudget = 0;
   int _parkedLost = 0;
+  bool _layer = false;
+  List<NeighbourRow> _neighbours = const [];
+  NeighbourAggregates? _neighbourAggregates;
+  DurableReport? _durable;
+  RouterReport? _router;
+  PlaneDReport? _planeD;
+
+  void noteFamilies(AddressFamilies? f) => _families = f;
+  void noteConnectionType(String? t) => _connectionType = t;
+
+  /// The cover stream's rate now; the tier is measured in [collect].
+  void noteCover({
+    required int meanSeconds,
+    required bool metered,
+    required bool emptyReduced,
+  }) {
+    _layer = true;
+    _coverState = CoverReport(
+        tier: null,
+        meanSeconds: meanSeconds,
+        metered: metered,
+        emptyReduced: emptyReduced);
+  }
+
+  void noteStandingBound(int? bytesPerDay) => _standingBound = bytesPerDay;
+
+  void notePostBox({required int held, required int bound}) {
+    _postBoxHeld = held;
+    _postBoxBound = bound;
+  }
+
+  void noteBulk({required int used, required int budget}) {
+    _bulkUsed = used;
+    _bulkBudget = budget;
+  }
 
   void noteParkedLost(int lost) => _parkedLost = lost;
 
-  /// §25.7: a state of the node, set at every look. Empty without a host —
-  /// no last state here, a remembered neighbour is no answering one (§22.7.1).
-  List<NeighbourRow> _neighbours = const [];
-  NeighbourAggregates? _neighbourAggregates;
-
+  /// §25.7: empty without a host — a remembered neighbour is no answering
+  /// one (§22.7.1).
   void noteNeighbours(List<NeighbourRow> rows, NeighbourAggregates? aggregates) {
     _neighbours = rows;
     _neighbourAggregates = aggregates;
   }
 
-  /// §25.9 (S447): the router's answer, a state set at every look like the
-  /// neighbours; `null` without a host.
-  RouterReport? _router;
+  /// The rows of the last look — the answering neighbours per family of
+  /// §25.4 are counted from the same rows, so the two cannot disagree.
+  List<NeighbourRow> get neighbours => _neighbours;
 
+  void noteDurable(DurableReport? d) => _durable = d;
   void noteRouter(RouterReport? report) => _router = report;
+  void notePlaneD(PlaneDReport? d) => _planeD = d;
 
-  /// Periodic callback: nothing left to do. Historically this held
-  /// `recordPeerCount` for the time series of the peer number. It
-  /// fell on 01.09.2026 (S360) — the quantity itself ("how many peers
-  /// do I know") has no counterpart in V4.1, and §22.7.3 forbids concluding
-  /// deliverability from a partner count. The time series
-  /// moreover never had a display consumer.
+  /// Standing traffic today (§5.6; S461 E-21 G-1 a): cover stream +
+  /// keep-alive, every packet [kWirePacketBytes].
+  int get _standingToday =>
+      (today(StatsCounter.coverPackets) + today(StatsCounter.keepAlivePackets)) *
+      kWirePacketBytes;
 
-  /// Reset daily counters if calendar date changed (day, month, or year).
-  void _checkDayReset() {
-    final now = DateTime.now();
-    if (_lastDayReset == null ||
-        now.day != _lastDayReset!.day ||
-        now.month != _lastDayReset!.month ||
-        now.year != _lastDayReset!.year) {
-      _bytesSentToday = 0;
-      _bytesReceivedToday = 0;
-      _lastDayReset = now;
+  /// Resets the daily totals when the calendar date changed; the day that
+  /// ends is kept for [takeClosedDay] when it counted anything.
+  void _checkDay(DateTime now) {
+    final d = _day;
+    if (d == null || now.day != d.day || now.month != d.month || now.year != d.year) {
+      if (d != null && _today.isNotEmpty) {
+        _closedDay = StatsClosedDay(
+          day: d,
+          standing: _standingToday,
+          bound: _layer ? _standingBound : null,
+          coverTier: CoverReport.tierOf(today(StatsCounter.coverPackets),
+              today(StatsCounter.packetsSent)),
+        );
+      }
+      _today.clear();
+      _day = now;
+      dirty = true;
     }
+  }
+
+  static int? _median(List<int> values) {
+    if (values.isEmpty) return null;
+    final s = [...values]..sort();
+    final mid = s.length ~/ 2;
+    return s.length.isOdd ? s[mid] : (s[mid - 1] + s[mid]) ~/ 2;
   }
 
   /// Builds the snapshot for the network statistics.
-  ///
-  /// EVERY FIELD HERE HAS A NAMED WRITER. That was not so until
-  /// 01.09.2026: of 36 fields ten were set, the
-  /// rest fell to their default values and looked in the UI
-  /// like measured zeros. Whoever adds a field here without
-  /// setting it restores exactly this state —
-  /// `smoke_network_stats` therefore checks for every tile that it
-  /// CAN move.
-  NetworkStats collect({
-    required bool isRunning,
-    String? profileDir,
-  }) {
-    _checkDayReset();
-    final g = _gauges ?? kNoNodeGauges;
-    final d = _delivery;
-
+  NetworkStats collect({required bool isRunning, String? profileDir, DateTime? now}) {
+    final t = now ?? DateTime.now();
+    _checkDay(t);
+    final median = _median(_latenciesMs);
+    final first = _firstReadyAt, installed = _installedAt;
+    final c = _coverState;
     return NetworkStats(
-      uptime: uptime,
+      uptime: _startTime != null ? t.difference(_startTime!) : Duration.zero,
       isRunning: isRunning,
-      entryRecords: g.entryRecords,
-      slotsEmitted: _gauges?.slotsEmitted ?? d?.coverSent ?? 0,
-      slotsSkipped: _gauges?.slotsSkipped ?? d?.coverSkipped ?? 0,
-      slotsFailed: g.slotsFailed,
-      harvestRuns: g.harvestRuns,
-      lookupRuns: g.lookupRuns,
-      payloadsAssembled: g.payloadsAssembled,
-      payloadsOpened: g.payloadsOpened,
-      openTransfers: g.openTransfers,
-      piecesDiscarded: g.piecesDiscarded,
-      controlQueueDepth: g.controlQueueDepth,
-      controlQueueMax: g.controlQueueMax,
-      droppedControl: g.droppedControl,
-      droppedEphemeral: g.droppedEphemeral,
-      controlFailures: g.controlFailures,
-      bytesSentTotal: _bytesSent,
-      bytesReceivedTotal: _bytesReceived,
-      bytesSentToday: _bytesSentToday,
-      bytesReceivedToday: _bytesReceivedToday,
+      timeInState: _stateSince == null ? null : t.difference(_stateSince!),
+      settlingTime: first == null || installed == null
+          ? null
+          : (first.isBefore(installed) ? Duration.zero : first.difference(installed)),
+      settlingMeasurable: _settlingMeasurable,
+      latencyMedian: median == null ? null : Duration(milliseconds: median),
+      latencyCount: _latenciesMs.length,
+      families: _families,
+      connectionType: _connectionType,
+      history: List.unmodifiable(_history),
+      bytesSentTotal: total(StatsCounter.bytesSent),
+      bytesReceivedTotal: total(StatsCounter.bytesReceived),
+      bytesSentToday: today(StatsCounter.bytesSent),
+      bytesReceivedToday: today(StatsCounter.bytesReceived),
+      packetsSent: total(StatsCounter.packetsSent),
+      packetsReceived: total(StatsCounter.packetsReceived),
+      transmissionsSent: total(StatsCounter.transmissionsSent),
+      transmissionsReceived: total(StatsCounter.transmissionsReceived),
       messagesSent: _messagesSent,
       messagesReceived: _messagesReceived,
-      messagesRelayed: _messagesRelayed,
-      relayDataVolume: _relayBytes,
-      storedCells: _gauges?.storedCells ?? d?.postBoxHeld ?? 0,
-      storedEvicted: g.storedEvicted + _postBoxEvicted,
-      blindHeld: g.blindHeld,
-      blindEvicted: g.blindEvicted,
-      blindRefused: g.blindRefused,
-      bulkEvicted: _bulkEvicted,
+      cover: c == null
+          ? null
+          : CoverReport(
+              tier: CoverReport.tierOf(today(StatsCounter.coverPackets),
+                  today(StatsCounter.packetsSent)),
+              meanSeconds: c.meanSeconds,
+              metered: c.metered,
+              emptyReduced: c.emptyReduced),
+      standingToday: _standingToday,
+      standingBound: _layer ? _standingBound : null,
+      coverPacketsToday: today(StatsCounter.coverPackets),
+      packetsSentToday: today(StatsCounter.packetsSent),
+      postBoxHeld: _postBoxHeld,
+      postBoxBound: _postBoxBound,
+      bulkUsed: _bulkUsed,
+      bulkBudget: _bulkBudget,
+      forwarded: total(StatsCounter.forwarded),
+      refused: total(StatsCounter.refused),
+      bulkEvicted: total(StatsCounter.bulkEvicted),
+      postBoxEvicted: total(StatsCounter.postBoxEvicted),
+      postBoxExpired: total(StatsCounter.postBoxExpired),
       parkedLost: _parkedLost,
-      dbSizeBytes: _measureDbSize(profileDir),
-      nodeGauges: _gauges != null,
-      deliveryCounters: d != null,
+      profileDataBytes: measureProfileData(profileDir),
+      layerCounters: _layer,
       neighbours: _neighbours,
       neighbourAggregates: _neighbourAggregates,
+      durable: _durable,
       router: _router,
+      planeD: _planeD,
     );
   }
 
-  /// Measure total size of encrypted database files in profile dir.
-  static int _measureDbSize(String? profileDir) {
+  // ── Persistence (§25.10 "the counters are written to disk") ────────
+
+  Map<String, dynamic> toPersisted() {
+    dirty = false;
+    return {
+      'total': Map<String, int>.from(_total),
+      'today': Map<String, int>.from(_today),
+      if (_day != null) 'day': _day!.millisecondsSinceEpoch,
+      'messagesSent': _messagesSent,
+      'messagesReceived': _messagesReceived,
+      // Microseconds, as the identity's createdAt (ISO-8601) keeps them:
+      // in milliseconds the settling time changed by up to 1 ms across a
+      // restart (and became 0 when ready came within 1 ms of creation).
+      if (_firstReadyAt != null) 'firstReadyAtUs': _firstReadyAt!.microsecondsSinceEpoch,
+      'settlingMeasurable': _settlingMeasurable,
+      'history': [for (final h in _history) h.toJson()],
+      'latenciesMs': List<int>.from(_latenciesMs),
+    };
+  }
+
+  /// Takes over what [toPersisted] wrote — after [markStarted]. [saved]
+  /// `null`: the identity had no record yet; its settling time is
+  /// measurable only if it was created within [kSettlingWindow] before this
+  /// start (otherwise it predates the counter — no claim, §25.2 rule 4).
+  void restore(Map<String, dynamic>? saved) {
+    if (saved == null) {
+      final installed = _installedAt, start = _startTime;
+      _settlingMeasurable = installed != null &&
+          start != null &&
+          installed.isAfter(start.subtract(kSettlingWindow));
+      dirty = true;
+      return;
+    }
+    Map<String, int> counts(Object? j) => {
+          if (j is Map)
+            for (final e in j.entries)
+              if (e.value is num) '${e.key}': (e.value as num).toInt(),
+        };
+    _total
+      ..clear()
+      ..addAll(counts(saved['total']));
+    _today
+      ..clear()
+      ..addAll(counts(saved['today']));
+    final day = saved['day'];
+    _day = day is num ? DateTime.fromMillisecondsSinceEpoch(day.toInt()) : _day;
+    _messagesSent = (saved['messagesSent'] as num?)?.toInt() ?? 0;
+    _messagesReceived = (saved['messagesReceived'] as num?)?.toInt() ?? 0;
+    final f = saved['firstReadyAtUs'];
+    _firstReadyAt = f is num ? DateTime.fromMicrosecondsSinceEpoch(f.toInt()) : null;
+    _settlingMeasurable = saved['settlingMeasurable'] as bool? ?? false;
+    _history
+      ..clear()
+      ..addAll([
+        for (final h in saved['history'] as List<dynamic>? ?? const [])
+          ?HistoryPoint.fromJson(h),
+      ]);
+    while (_history.length > kHistoryEntries) {
+      _history.removeAt(0);
+    }
+    _latenciesMs
+      ..clear()
+      ..addAll([
+        for (final v in saved['latenciesMs'] as List<dynamic>? ?? const [])
+          if (v is num) v.toInt(),
+      ]);
+    _checkDay(DateTime.now());
+  }
+
+  /// §25.3 "Profile data on disk": the identity's store (`messages.db` with
+  /// its journals) and the delivery layer's files under the profile
+  /// (`mycelium/`); attachments are not counted.
+  static int measureProfileData(String? profileDir) {
     if (profileDir == null) return 0;
+    var total = 0;
     try {
-      var total = 0;
-      final dir = Directory(profileDir);
-      if (!dir.existsSync()) return 0;
-      for (final entity in dir.listSync()) {
-        if (entity is File && (entity.path.endsWith('.enc') || entity.path.endsWith('.json'))) {
-          total += entity.lengthSync();
+      for (final name in const [
+        'messages.db',
+        'messages.db-wal',
+        'messages.db-shm',
+        'messages.db-journal',
+      ]) {
+        final f = File('$profileDir/$name');
+        if (f.existsSync()) total += f.lengthSync();
+      }
+      final layer = Directory('$profileDir/mycelium');
+      if (layer.existsSync()) {
+        for (final e in layer.listSync(recursive: true, followLinks: false)) {
+          if (e is File) total += e.lengthSync();
         }
       }
-      return total;
-    } catch (_) {
-      return 0;
+    } on FileSystemException {
+      // A file vanished between listing and measuring: the sum so far.
     }
+    return total;
   }
 }
+
+/// §25.5 "Quota utilization" (S461 E-21 G-1 a): the budget line of v4_2
+/// §5.6 for the current situation, in bytes per day — the cover stream at
+/// its mean [coverMean] (`R_cover` 8 s → 12.96 MB, `R_metered` 60 s →
+/// 1.73 MB) plus one keep-alive path per entry of [keepAlive] at its
+/// interval (IPv4 30 s → 3.46 MB, IPv6 60 s → 1.73 MB). Every packet is
+/// [kWirePacketBytes]. With empty packets reduced (§12.7) the cover stream
+/// sends at most this, so the same line stays its upper bound.
+int standingBoundPerDay(
+    {required Duration coverMean, Iterable<Duration> keepAlive = const []}) {
+  int perDay(Duration d) => d.inMilliseconds <= 0
+      ? 0
+      : (Duration.millisecondsPerDay ~/ d.inMilliseconds) * kWirePacketBytes;
+  return perDay(coverMean) + keepAlive.fold<int>(0, (a, d) => a + perDay(d));
+}
+
+/// The readiness state names of `mycelium`'s `ReadinessState` as the seam
+/// reports them (`ReadinessState.name`).
+const kStatsReady = 'ready';

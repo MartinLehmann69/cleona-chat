@@ -115,6 +115,9 @@ abstract interface class DurableOpenPart {
 DurableOpenPart? durableOpenPartOf(DurableStock stock) =>
     switch (stock) { final DurableOpenPart o => o, _ => null };
 
+/// [DepositEvent.reason] of a deposit that ended because the node stops.
+const String kDepositStopped = 'stopped';
+
 /// One step of a deposit (§16.7 "How a report leaves the device").
 class DepositEvent {
   /// Holders that acknowledged so far (`0x91`).
@@ -161,8 +164,10 @@ class FingerprintAnswer {
 /// mycelium: what the application calls.
 abstract class DurableTransport {
   /// Deposit with three holders; the stream reports acknowledgements (0x91)
-  /// and ends when two acknowledged or no holder is known.
-  Stream<DepositEvent> deposit(int channel, Uint8List object);
+  /// and ends when two acknowledged or no holder is known. [acknowledged]:
+  /// holders (`address:port`) that did in an earlier run, not asked again.
+  Stream<DepositEvent> deposit(int channel, Uint8List object,
+      {Set<String> acknowledged = const {}});
 
   /// Ask a chosen holder about a fingerprint before the preview (0x97/0x98).
   Future<FingerprintAnswer> askFingerprint(int channel, Uint8List fingerprint);
@@ -170,7 +175,8 @@ abstract class DurableTransport {
   /// Edge: the user opened [channel] (phone: fetch what it lacks).
   void channelOpened(int channel);
 
-  /// The other edges of §16.0 — start, network change, a new neighbour. The
+  /// The other edges of §16.0 — start, network change (a new neighbour asks
+  /// no stock, D-205). The
   /// application calls it there and nowhere else; a collection the
   /// application starts for its own reasons (enrolment, recovery, the app
   /// opened) is no edge of this class.

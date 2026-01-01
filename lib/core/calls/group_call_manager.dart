@@ -28,6 +28,7 @@ import 'package:cleona/core/calls/group_media_admission.dart';
 import 'package:cleona/core/calls/group_call_broker.dart';
 import 'package:cleona/core/calls/group_call_crystal.dart';
 import 'package:cleona/core/calls/group_call_ringing.dart';
+import 'package:cleona/core/calls/group_call_star.dart';
 import 'package:cleona/core/calls/punch_window.dart' show PunchOutcome;
 import 'package:cleona/core/calls/call_transport.dart';
 import 'package:cleona/core/link_io/d_frame.dart';
@@ -580,6 +581,9 @@ class GroupCallManager {
     onParticipantChanged?.call(nodeIdHex, ParticipantState.left);
     transport.forgetParticipant(nodeIdHex);
     _unregisterLiveMediaDevice(session, nodeIdHex);
+    // Whoever comes back starts with keys of its own (§17.2).
+    session.sendKeyAskedAt.remove(nodeIdHex);
+    session.sendKeyAnsweredAt.remove(nodeIdHex);
     _log.info('Participant left: ${nodeIdHex.substring(0, 8)}');
     // An edge for the brokers (§17.7): its media pairs end, the pairs it
     // carried need another broker, and pairs with it end.
@@ -697,6 +701,7 @@ class GroupCallManager {
       return;
     }
     session.videoFramesSent++;
+    session.videoMeter.recordSent(serializedVideoFrame.length);
 
     // The same compact form as for audio: two formats for the same subject
     // would be two readers and two sources of error — and the 52 B that
@@ -827,6 +832,15 @@ class GroupCallManager {
       _lastEndedAt = DateTime.now();
     }
     session.state = GroupCallState.ended;
+    // M-G (§17.7): one line per call with the video averages — only when
+    // video went either way, a voice-only call writes nothing.
+    final meter = session.videoMeter;
+    if (meter.framesSent > 0 ||
+        meter.received.isNotEmpty ||
+        meter.fragmentsForwarded > 0) {
+      _log.info(meter.summary(DateTime.now().difference(session.startedAt),
+          session.participants.length));
+    }
     onGroupCallEnded?.call(session.toGroupCallInfo());
     _cleanup();
   }
@@ -839,6 +853,9 @@ class GroupCallManager {
     _currentGroupCall?.relay?.clear();
     _currentGroupCall?.broker?.clear();
     _currentGroupCall?.crystal?.clear();
+    _currentGroupCall?.star?.clear();
+    _crystalViews = 0;
+    ownAudioLevel = 0;
     _currentGroupCall?.ringing?.stopClocks();
     // §10.5 Collaboration cleanup
     _currentGroupCall?.whiteboard?.dispose();
@@ -929,6 +946,7 @@ class GroupCallManager {
   void _crystalView(GroupCallSession session) {
     final c = session.crystal;
     if (c == null || !identical(_currentGroupCall, session)) return;
+    _crystalViews++;
     final me = identity.userIdHex;
     final parent = c.parent;
     final kids = c.children;
@@ -1047,12 +1065,28 @@ class GroupCallManager {
         final echo = _readMicros(record.value);
         if (echo != null) session.rtt?.handlePong(peerHex, echo);
       case ControlRecordType.speechLevel:
+        // At the control root of the star (§17.1.1) a leaf's report goes
+        // into the aggregate; it is not drawn before the aggregate is.
+        if (session.participants[peerHex]?.state == ParticipantState.joined &&
+            (session.star?.handle(peerHex, record) ?? false)) {
+          return;
+        }
         if (record.value.isNotEmpty) {
           updateParticipantAudioLevel(peerHex, record.value[0] / 255.0);
         }
       case ControlRecordType.readiness:
+        if (session.participants[peerHex]?.state == ParticipantState.joined &&
+            (session.star?.handle(peerHex, record) ?? false)) {
+          return;
+        }
         _log.debug('Readiness from ${peerHex.substring(0, 8)}: '
             '${record.value.isEmpty ? "—" : record.value[0]}');
+      case ControlRecordType.starState:
+        // The filtered state of the control root (§17.1.1) — the star takes
+        // it only from the root it believes in.
+        if (session.participants[peerHex]?.state == ParticipantState.joined) {
+          session.star?.handle(peerHex, record);
+        }
       case ControlRecordType.relayAsk:
       case ControlRecordType.relayHave:
       case ControlRecordType.relayBind:
@@ -1199,12 +1233,60 @@ class GroupCallManager {
       _sendRttPings(session);
     });
 
-    // Crash detection (every 1s)
+    _attachStar(session);
+
+    // Crash detection (every 1s) — and the control tick of the star
+    // (§17.1.1, 1 Hz), on the same second instead of a clock of its own.
     _healthTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (session.relay != null) {
         session.relay!.checkForCrashes();
       }
+      if (identical(_currentGroupCall, session)) session.star?.tick();
     });
+  }
+
+  // ── The star of the control plane (§17.1.1, from 26 on; S457) ───────
+
+  /// This device's own speech level 0..1 — the captured signal, set by
+  /// `CallService` from the mixer. A leaf of the star reports it to the
+  /// control root; the root puts it into its aggregate.
+  double ownAudioLevel = 0;
+
+  /// Edges of this device's crystal place — the root's "tree version" in
+  /// the filtered state (§17.1.1).
+  int _crystalViews = 0;
+
+  void _attachStar(GroupCallSession session) {
+    if (session.star != null) return;
+    session.star = GroupCallStar(
+      ownHex: identity.userIdHex,
+      roster: () => session.rosterSorted,
+      joined: () => <String>{
+        identity.userIdHex,
+        ...session.joinedParticipantIds,
+      }.toList(),
+      // The control root is the crystal root: §17.1.1 "chosen like any relay
+      // (§17.7)", the ranking the crystal chooses its root by.
+      rootOf: () => session.crystal?.root,
+      ownLevel: () => ownAudioLevel,
+      ownReady: () => !session.captureUnavailable,
+      presenter: () => session.screenShare?.activeSharerHex,
+      treeVersion: () => _crystalViews,
+      send: (to, record) =>
+          transport.sendControl(participantHex: to, record: record) == null,
+      onState: (state) => _applyStarState(session, state),
+      log: (line) => _log.info('Control star (§17.1.1): $line'),
+    );
+  }
+
+  /// The filtered state is what every participant draws: the four loudest
+  /// carry their level, everyone else none — the same speaker frame on
+  /// every device at the same time (§17.1.1, reason 3).
+  void _applyStarState(GroupCallSession session, StarState state) {
+    final loud = {for (final (hex, level) in state.loudest) hex: level};
+    for (final MapEntry(key: hex, value: p) in session.participants.entries) {
+      p.audioLevel = loud[hex] ?? 0.0;
+    }
   }
 
   /// RTT probes via the CONTROL PLANE (§17.1.1), not via the
@@ -1219,8 +1301,14 @@ class GroupCallManager {
   /// run time, "and a spanning tree over it is unweighted".
   void _sendRttPings(GroupCallSession session) {
     if (session.rtt == null) return;
+    // In the star (§17.1.1, from 26 on) "Leaves no longer measure each
+    // other, only the root": a leaf probes the control root alone, the root
+    // probes every leaf. In the mesh every participant probes every one.
+    final star = session.star;
+    final root = star?.root;
     for (final pId in session.joinedParticipantIds) {
       if (pId == identity.userIdHex) continue;
+      if (root != null && !star!.isRoot && pId != root) continue;
       final ts = session.rtt!.createPing(pId);
       transport.sendControl(
         participantHex: pId,
@@ -1525,8 +1613,11 @@ class GroupCallManager {
   /// that needs a pairwise `call_key`. Four fields cost zero
   /// additional cells; a message of its own would have doubled the setup cells
   /// (working rule 5).
+  ///
+  /// [replyRequested]: the question of §17.2 — see [askForSendKey].
   Future<void> _announceSendKeyTo(
-      GroupCallSession session, String participantUserHex) async {
+      GroupCallSession session, String participantUserHex,
+      {bool replyRequested = false}) async {
     if (participantUserHex == identity.userIdHex) return;
     // ── A-1: THE WHOLE BODY LIES IN THE try ────────────────────────────
     //
@@ -1546,6 +1637,7 @@ class GroupCallManager {
         ..senderNodeId = identity.nodeId
         ..sendKey = session.ownSendKey!
         ..keyVersion = session.ownSendKeyVersion;
+      if (replyRequested) ann.replyRequested = true;
       // The send key goes to EVERY participant (§17.5: "handed to every
       // participant end to end"); the Plane D material only to one this
       // device may hold a media pair with (§17.3, §16.2.2).
@@ -1582,6 +1674,35 @@ class GroupCallManager {
       _log.error('GROUP_CALL_SENDER_KEY to '
           '${participantUserHex.substring(0, 8)} threw: $e\n$st');
     }
+  }
+
+  /// Frames of [senderHex] arrive that none of its announced keys opens
+  /// (`SenderKeyring.onKeyMissing`): its key announcement was lost.
+  ///
+  /// §17.2: "it asks that sender once, by sending its own key, and asks
+  /// again only after a key from that sender has arrived." The signals of a
+  /// running call stay single, so without this question one lost signal left
+  /// a participant deaf towards that sender until the next key change.
+  ///
+  /// **At most one question per missing key:** it is noted with the version
+  /// held now, and only a newer key of that sender permits the next one. The
+  /// answer carries no request ([handleGroupCallSenderKey]), so two sides
+  /// that miss each other's key exchange two questions and two answers and
+  /// then fall silent. A question that is lost itself is not repeated — the
+  /// norm says once.
+  void askForSendKey(String senderHex) {
+    final session = _currentGroupCall;
+    if (session == null || session.state != GroupCallState.inCall) return;
+    if (senderHex == identity.userIdHex) return;
+    if (session.participants[senderHex]?.state != ParticipantState.joined) {
+      return; // Gone, or never in: its late frames ask for nothing.
+    }
+    final held = session.peerSendKeys[senderHex]?.version ?? 0;
+    if (session.sendKeyAskedAt[senderHex] == held) return;
+    session.sendKeyAskedAt[senderHex] = held;
+    _log.info('Asking ${senderHex.substring(0, 8)} for its send_key — its '
+        'frames do not open under ${held == 0 ? 'any key' : 'v$held'} (§17.2)');
+    unawaited(_announceSendKeyTo(session, senderHex, replyRequested: true));
   }
 
   Future<void> _announceSendKeyToAllJoined(GroupCallSession session) async {
@@ -2318,6 +2439,8 @@ class GroupCallManager {
     // §10.2.1: re-announce our send_key to the rejoiner (they re-announce
     // theirs). No global rotation — the authorized set did not change.
     session.announcedSendKeyTo.remove(senderHex);
+    // It may have lost what we answered before (§17.2).
+    session.sendKeyAnsweredAt.remove(senderHex);
     _announceSendKeyTo(session, senderHex);
   }
 
@@ -2455,6 +2578,16 @@ class GroupCallManager {
     if (!session.participants.containsKey(authedHex)) return;
     if (ann.sendKey.length != 32) return;
 
+    // A question (§17.2) of a participant that has left meanwhile is
+    // dropped whole: below, its own key would count as "I am in" and it
+    // would be handed the key that was drawn because it left.
+    if (ann.replyRequested &&
+        session.participants[authedHex]!.state == ParticipantState.left) {
+      _log.info('send_key question from ${authedHex.substring(0, 8)} dropped '
+          '— it has left the call');
+      return;
+    }
+
     // §13.1.2 exemption #4: the sender-key mesh handshake is how a
     // participant learns another participant's concrete device id when
     // they aren't the initiator (who learns it via CALL_ANSWER) — e.g. an
@@ -2574,6 +2707,18 @@ class GroupCallManager {
       onPeerSendKey?.call(authedHex, key, ann.keyVersion);
       _log.info('Registered send_key v${ann.keyVersion} for '
           '${authedHex.substring(0, 8)}');
+    }
+
+    // The sender misses OUR key (§17.2, [askForSendKey]). "Announced" only
+    // says that the signal left, not that it arrived — so the note is taken
+    // back and the exchange below answers with the current key. Once per
+    // version: whoever holds it gains nothing from a second copy.
+    if (ann.replyRequested &&
+        session.sendKeyAnsweredAt[authedHex] != session.ownSendKeyVersion) {
+      session.sendKeyAnsweredAt[authedHex] = session.ownSendKeyVersion;
+      session.announcedSendKeyTo.remove(authedHex);
+      _log.info('${authedHex.substring(0, 8)} asks for our send_key — '
+          'answering with v${session.ownSendKeyVersion} (§17.2)');
     }
 
     // Reciprocate so the pairwise exchange converges even if our own announce
@@ -2700,6 +2845,7 @@ class GroupCallManager {
 
     if (frame.kind == DFrameKind.video) {
       session.videoFramesReceived++;
+      session.videoMeter.recordReceived(senderHex, parsed.body);
     } else {
       session.totalFramesReceived++;
     }
@@ -2717,17 +2863,22 @@ class GroupCallManager {
     // would deliver it twice (IEEE 802.1D: a frame received on a port
     // that is not forwarding is not forwarded).
     final relay = session.relay;
+    var forwardedTo = 0;
     if (relay != null &&
         session.tree.linksOf(identity.userIdHex).contains(peerHex)) {
-      relay.forwardFrame(Uint8List.fromList(frame.payload), type,
+      forwardedTo = relay.forwardFrame(Uint8List.fromList(frame.payload), type,
           from: peerHex);
     } else if (relay == null && verdict == EdgeVerdict.mediaPair) {
       // In the mesh: a frame a member of a pair we carry as its broker
       // sent us itself goes on to the pair's other member (§17.7, one hop,
       // both directions) — and only such a frame.
-      session.pairRelay?.forwardFrame(
-          Uint8List.fromList(frame.payload), type,
-          from: peerHex, senderHex: senderHex);
+      forwardedTo = session.pairRelay?.forwardFrame(
+              Uint8List.fromList(frame.payload), type,
+              from: peerHex, senderHex: senderHex) ??
+          0;
+    }
+    if (frame.kind == DFrameKind.video) {
+      session.videoMeter.recordForwarded(frame.payload.length, forwardedTo);
     }
 
     // AND THIS IS HEARING IT ONESELF. Forwarding and playing are two
@@ -2981,6 +3132,13 @@ class GroupCallManager {
   // hits there), so there was no second topology to distinguish at all.
   //
   // The complete derivation of the 25 is in the proposal on V-8 = A.
+  //
+  // S457 (owner E-15, "Ab 26 auf Stern"): the star is built
+  // (`group_call_star.dart`), so the condition of §17.7 — "Until the star
+  // control plane of §17.1.1 is built, voice is offered up to 25
+  // participants" — no longer holds, and the tree cap is the crystal
+  // ceiling: "Voice is offered up to the crystal ceiling of 30
+  // participants."
 
   // ── Participant limit: bound to the topology, not guessed ────
   //
@@ -3024,8 +3182,12 @@ class GroupCallManager {
   /// (S368 proposal §3.3). At 50 it would be four levels and 60-100 ms; 30
   /// is the limit at which the latency is not yet noticeable for speech.
   ///
+  /// §17.7: "Voice is offered up to the crystal ceiling of 30
+  /// participants" — 30 since the star of the control plane above 25
+  /// exists (S457); 25 before it.
+  ///
   /// **This number is not sharp today** — see [effectiveTopology].
-  static const int maxParticipantsTree = 25;
+  static const int maxParticipantsTree = 30;
 
   /// Limit for VIDEO in a group call, separate from the voice limits above.
   ///
@@ -3093,6 +3255,10 @@ class GroupCallManager {
     if (session == null) return;
     final participant = session.participants[nodeIdHex];
     if (participant == null) return;
+    // While the star's filtered state is in force (§17.1.1, from 26 on) the
+    // speaker frame is the root's, the same on every device; the level heard
+    // here comes back once that state is dropped (`GroupCallStar`).
+    if (session.star?.state != null) return;
     participant.audioLevel = level;
   }
 

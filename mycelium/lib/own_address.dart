@@ -271,30 +271,55 @@ LinkKind linkKindFrom(String name) {
 /// therefore gets an EMPTY list, and that is the right answer: it
 /// has nothing that is of use to another (§15.2, count byte `0`). Until S390
 /// this place lied `127.0.0.1` into the card at this point.
+///
+/// **Which four, when there are more** (S477 E3): the cap is meant for both
+/// address families on each of two connections (§15.2), not for the four best
+/// ranks — a host with four IPv6 addresses on one link named no IPv4, and
+/// nobody on its own network reached it by step 1 (§7.2, §12.4). First the
+/// best address of each rank, then of IPv4 and IPv6 on each interface, then
+/// the rest; the order of preference stays. [confirmed], the public address
+/// seen from outside, goes in front; only what this node [speaks] counts,
+/// BEFORE the cap (§11.1).
 List<CardAddress> ownAddressesOrdered(
-    List<NetworkInterface> interfaces, int port) {
-  final candidates = <({int link, int rank, Uint8List raw})>[];
+    List<NetworkInterface> interfaces, int port,
+    {CardAddress? confirmed, bool Function(InternetAddress a)? speaks}) {
+  final candidates = <({String at, int link, int rank, CardAddress card})>[];
   for (final s in interfaces.where(announced)) {
     final link = linkKindFrom(s.name).priority;
     for (final a in s.addresses) {
       final rank = rankTheAddress(a);
-      if (rank < 0) continue;
-      candidates.add((
-        link: link,
-        rank: rank,
-        raw: Uint8List.fromList(a.rawAddress)
-      ));
+      if (rank < 0 || !(speaks?.call(a) ?? true)) continue;
+      final card = CardAddress(Uint8List.fromList(a.rawAddress), port);
+      if (confirmed?.equal(card) ?? false) continue;
+      candidates.add((at: s.name, link: link, rank: rank, card: card));
     }
   }
   candidates.sort((x, y) => x.link != y.link
       ? y.link.compareTo(x.link)
       : y.rank.compareTo(x.rank));
-  final seen = <String>{};
-  final out = <CardAddress>[];
-  for (final k in candidates) {
-    if (out.length >= kOwnAddressesAtMost) break;
-    if (!seen.add(k.raw.join('.'))) continue;
-    out.add(CardAddress(k.raw, port));
+  if (confirmed != null) {
+    final a = InternetAddress.fromRawAddress(confirmed.address);
+    if (speaks?.call(a) ?? true) {
+      candidates.insert(
+          0, (at: '', link: 0, rank: rankTheAddress(a), card: confirmed));
+    }
   }
-  return out;
+  final known = <String>{};
+  candidates.retainWhere((c) => known.add('${c.card}'));
+  final picked = <int>{};
+  void pick(Object Function(int i) kind) {
+    final had = {for (final i in picked) kind(i)};
+    for (var i = 0; i < candidates.length; i++) {
+      if (picked.length >= kOwnAddressesAtMost) return;
+      if (!picked.contains(i) && had.add(kind(i))) picked.add(i);
+    }
+  }
+
+  pick((i) => candidates[i].rank);
+  pick((i) => (candidates[i].at, candidates[i].card.address.length));
+  pick((i) => i);
+  return [
+    for (var i = 0; i < candidates.length; i++)
+      if (picked.contains(i)) candidates[i].card
+  ];
 }

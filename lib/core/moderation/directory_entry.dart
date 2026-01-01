@@ -237,6 +237,12 @@ class DirectoryChannelKey {
 /// channels created before.
 Uint8List directoryChannelIdOf(Uint8List channelKey) => SodiumFFI().sha256(channelKey);
 
+/// Name and description of [e] as one comparable key — what §16.4 "Bad-badge
+/// probation" compares.
+String entryTextKey(DirectoryEntry e) => bytesToHex(SodiumFFI().sha256(
+    Uint8List.fromList(
+        [...utf8.encode(e.name), 0, ...utf8.encode(e.description)])));
+
 class DirectoryEntry {
   /// Version 2: without badge state and tombstone reference (F-31 a). The
   /// signature labels stay — the version byte is inside both signatures.
@@ -569,6 +575,28 @@ class DirectoryEntry {
       return null;
     }
   }
+}
+
+/// The directory entry a case carries (§16.4 "channel metadata", §16.6):
+/// the framed entry, both signatures holding, of [channelId] and in
+/// [language] (§16.3 "exactly one language"). `null`: holds. Reads the
+/// carried bytes alone — no registry, no age, no held entry — so every
+/// holder decides alike and a refusal may be final (§16.0 "Rejected
+/// identifiers").
+String? carriedDirectoryEntryRefusal(Uint8List carried,
+    {required Uint8List channelId, required String language}) {
+  final o = ModerationObject.parse(carried);
+  final e = o == null || o.kind != ModerationKind.directoryEntry
+      ? null
+      : DirectoryEntry.parse(o.body);
+  if (e == null || e.verify() != DirectoryEntryCheck.valid) {
+    return 'no valid directory entry';
+  }
+  if (e.channelIdHex != bytesToHex(channelId)) {
+    return 'directory entry of another channel';
+  }
+  if (e.language != language) return 'not the language of the channel';
+  return null;
 }
 
 /// Name equality of the directory (§16.3 "Name equality is checked normalized

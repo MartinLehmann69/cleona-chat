@@ -101,6 +101,31 @@ final class PortMapping {
   /// next event (`mapper.externalIp`/`externalPort`).
   PortMapper get mapper => _mapper;
 
+  /// The quiet door's TCP 443 at this router (§11.6a: "the door asks that
+  /// router once per edge for TCP 443, renewed and torn down with that
+  /// mapping"); `true` when granted. The request itself is
+  /// `PortMapper.mapDoor`; the door reaches the router through this class
+  /// like every other node part (S459 L2-14).
+  Future<bool> doorAsk(int listenerPort) => _mapper.mapDoor(listenerPort);
+
+  /// The door's listener closed: its 443 at the router is torn down.
+  Future<void> doorRelease() => _mapper.unmapDoor();
+
+  /// The router granted TCP 443 to the door in the current generation —
+  /// follows a refused renewal and a generation change (`doorMapped`).
+  bool get doorGranted => _mapper.doorMapped;
+
+  /// The WebRTC door's own UDP port at this router (S461 E-24 "g-14 b":
+  /// "Router-Abfrage wie bei 443") — once per edge, renewed and torn down
+  /// with the data port's mapping (`PortMapper.mapWebrtcDoor`).
+  Future<bool> webrtcDoorAsk(int port) => _mapper.mapWebrtcDoor(port);
+
+  /// The WebRTC door's listener closed: its UDP port at the router goes.
+  Future<void> webrtcDoorRelease() => _mapper.unmapWebrtcDoor();
+
+  /// The router granted the WebRTC door's UDP port in this generation.
+  bool get webrtcDoorGranted => _mapper.webrtcDoorMapped;
+
   /// [pinhole] replaces the IPv6 half (guard). Without it an
   /// [Ipv6Pinhole] is created that shares ONE [UpnpIgdClient] with the
   /// [PortMapper] — unless [mapper] is injected; then the pinhole gets

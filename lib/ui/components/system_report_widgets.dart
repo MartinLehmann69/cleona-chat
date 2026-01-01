@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:cleona/core/channels/system_channel_api.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
+import 'package:cleona/core/service/readiness_names.dart';
 
 /// Text of the state of an own report (§16.7: four states and no other).
 String systemStateText(AppLocale locale, SystemReportStatus status) {
@@ -34,8 +35,20 @@ String systemFailureText(AppLocale locale, SystemReportStatus status) {
   }
 }
 
-String systemRefusalText(AppLocale locale, SystemRefusal refusal) {
+/// Why nothing can be posted to a system channel now (§22.7.2: from `ready`
+/// on) — the readiness hint that says what is still missing (§22.7.1).
+String systemNotReadyText(AppLocale locale, String readiness) =>
+    locale.get(readiness == kReadinessConnecting
+        ? 'readiness_connecting_hint'
+        : 'readiness_searching_hint');
+
+/// [readiness] names the state for [SystemRefusal.notReady]; without it the
+/// text says that no neighbour is answering.
+String systemRefusalText(AppLocale locale, SystemRefusal refusal,
+    {String readiness = kReadinessSearching}) {
   switch (refusal) {
+    case SystemRefusal.notReady:
+      return systemNotReadyText(locale, readiness);
     case SystemRefusal.perHour:
       return locale.get('sys_refusal_per_hour');
     case SystemRefusal.perDay:

@@ -54,11 +54,14 @@ import 'package:mycelium/durable_stock.dart';
 /// device's moderation desk (plan S444 K3) what happens in the moderation
 /// channel — an object held or carried (fetched or deposited: [offer]; taken
 /// from the cover stream: [attest] with `fromCover`), and attestations met or
-/// written ([meet], [attest]: a registration may have its age now). The
+/// written ([meet], [attest]: the object may have its age now). The
 /// system channels pass through unchanged.
 class _HubStock extends SystemObjectStock {
-  final void Function(Uint8List frame, String? fromNode) arrived;
-  final void Function(DurableId id) attested;
+  final void Function(Uint8List frame, String? fromNode,
+      {required bool fromCover}) arrived;
+
+  /// `aged`: the minute the object's age counts from was set or moved.
+  final void Function(DurableId id, {required bool aged}) attested;
 
   _HubStock(super.store,
       {required super.isContact,
@@ -68,6 +71,7 @@ class _HubStock extends SystemObjectStock {
       super.onKept,
       super.readCapable,
       super.writeCapable,
+      super.onChannelShown,
       required this.arrived,
       required this.attested});
 
@@ -76,24 +80,33 @@ class _HubStock extends SystemObjectStock {
       {required String fromNode}) {
     final v = super.offer(channel, object, fromNode: fromNode);
     if (channel == kChannelModeration && v == DurableVerdict.kept) {
-      arrived(object, fromNode);
+      arrived(object, fromNode, fromCover: false);
     }
     return v;
   }
 
+  int? _agedAt(DurableId id) => id.channel == kChannelModeration
+      ? moderation?.attestedMinuteOf(id.hash)
+      : null;
+
   @override
   void meet(DurableId id, List<DurableAttestation> attestations) {
+    final before = _agedAt(id);
     super.meet(id, attestations);
-    if (id.channel == kChannelModeration) attested(id);
+    if (id.channel == kChannelModeration) {
+      attested(id, aged: _agedAt(id) != before);
+    }
   }
 
   @override
   DurableAttestation? attest(DurableId id, {bool fromCover = false}) {
+    final before = _agedAt(id);
     final mine = super.attest(id, fromCover: fromCover);
     if (id.channel == kChannelModeration) {
       final frame = fromCover ? moderation?.objectOf(id.hash) : null;
-      if (frame != null) arrived(frame, null);
-      attested(id);
+      if (frame != null) arrived(frame, null, fromCover: true);
+      // `arrived` has already evaluated with the age of this attestation.
+      attested(id, aged: frame == null && _agedAt(id) != before);
     }
     return mine;
   }
@@ -176,8 +189,10 @@ class SystemChannelHub {
       onKept: (_) => _keptFromNetwork(),
       readCapable: _readCapable,
       writeCapable: _writeCapable,
-      arrived: (frame, fromNode) => desk?.arrived(frame, fromNode: fromNode),
-      attested: (id) => desk?.attested(id));
+      onChannelShown: _channelShown,
+      arrived: (frame, fromNode, {required fromCover}) =>
+          desk?.arrived(frame, fromNode: fromNode, fromCover: fromCover),
+      attested: (id, {required aged}) => desk?.attested(id, aged: aged));
 
   /// The device's moderation desk (plan S444 K3), built by [forDevice];
   /// `null` in a hub without the moderation channel or built directly.
@@ -188,6 +203,9 @@ class SystemChannelHub {
   final Map<int, Map<String, DurableId>> _learned = {};
   final Map<String, _Own> _own = {};
   final Set<String> _depositing = {};
+
+  /// An edge was met while the object's deposit ran: one more run.
+  final Set<String> _again = {};
 
   SystemChannelHub(
       {required this.store,
@@ -278,16 +296,38 @@ class SystemChannelHub {
     edge();
   }
 
-  /// Network change or a new neighbour (and start, from [attach]).
+  /// Network change (and start, from [attach]).
   void edge() {
     _transport?.edge();
+    ownEdge();
+  }
+
+  /// A new neighbour (§16.0 "The stock at an edge", D-205): no stock
+  /// question, only the own objects — resting deposits and the desk's own
+  /// objects; it sends only while such an object still lacks its holders.
+  void ownEdge() {
     _depositResting();
     desk?.edge();
   }
 
+  /// A node showed [channel] — the moderation or the recovery channel — for
+  /// the first time in the run (§16.0 "The stock at an edge", D-212): an
+  /// edge for the own objects of THAT channel, because a deposit in it goes
+  /// only to a node that has shown it.
+  void _channelShown(int channel) {
+    if (channel == kChannelModeration) {
+      desk?.edge();
+      return;
+    }
+    for (final key in List.of(_own.keys)) {
+      if (_own[key]?.channel == channel) _deposit(key);
+    }
+  }
+
   /// The user opened [channel]: a phone fetches what it lacks. For the
-  /// moderation channel (the channel search or the requests tab, §16.0) the
-  /// desk sends its own objects again and asks the procedure.
+  /// moderation channel (the channel search, the requests tab or the report
+  /// dialog, §16.0) the desk sends its own objects again and asks the
+  /// procedure.
   void channelOpened(int channel) {
     _transport?.channelOpened(channel);
     _depositResting();
@@ -363,7 +403,12 @@ class SystemChannelHub {
     final o = _own[key];
     final t = _transport;
     if (o == null || o.published || o.failure != null) return;
-    if (_depositing.contains(key)) return;
+    if (_depositing.contains(key)) {
+      // An edge met while the run is under way: its candidates were fixed
+      // at its start, so one more run follows it (§16.0, §16.7).
+      _again.add(key);
+      return;
+    }
     final age = _now().millisecondsSinceEpoch - o.savedMs;
     final limit = o.channel == kChannelRecovery
         ? const Duration(minutes: kDistressLifetimeMinutes) // §13.4.6
@@ -376,7 +421,7 @@ class SystemChannelHub {
     if (t.depositHolders().isNotEmpty) o.holderKnown = true;
     o.lastReason = null; // this run's end says why, if it ends unpublished
     _depositing.add(key);
-    t.deposit(o.channel, o.bytes).listen((e) {
+    t.deposit(o.channel, o.bytes, acknowledged: o.acked).listen((e) {
       final h = e.holder;
       if (!e.ended && h != null && o.acked.add(h)) {
         o.holderKnown = true;
@@ -392,6 +437,7 @@ class SystemChannelHub {
       _log.info('syschan: deposit of ${key.substring(0, 8)} ended — '
           '${o.acked.length} acknowledgement(s)'
           '${o.lastReason == null ? '' : ', ${o.lastReason}'}');
+      if (_again.remove(key) && o.lastReason != kDepositStopped) _deposit(key);
     });
   }
 

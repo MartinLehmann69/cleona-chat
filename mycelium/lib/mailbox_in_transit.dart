@@ -12,6 +12,7 @@ import 'dart:typed_data';
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/history.dart' show HistoryError;
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_ended.dart' show MailboxEnded;
 import 'package:mycelium/message.dart' show Outbound, DeliveryState;
 
 extension MailboxInTransit on Mailbox {
@@ -19,6 +20,7 @@ extension MailboxInTransit on Mailbox {
   /// instance the message layer changes; this check enters it into the
   /// history. What rests keeps its note (V11, §9.1) until it is carried.
   void stateCheck() {
+    if (ended) return; // wiped identity: its history store is closed (S462)
     final settled = <String>[];
     for (final e in inTransit.entries) {
       final u = e.value;

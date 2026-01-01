@@ -66,6 +66,7 @@ import 'package:cleona/core/calls/punch_window.dart';
 import 'package:cleona/core/link_io/d_frame.dart';
 import 'package:cleona/core/link_io/d_socket.dart';
 import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/core/util/hex.dart' show bytesToHex;
 import 'package:cleona/core/calls/entry_address.dart';
 import 'package:cleona/generated/proto/transport.pb.dart' as proto;
 
@@ -261,6 +262,11 @@ class PlaneDCallTransport implements CallTransport {
       localCookie: localCookie,
     );
     _sessions[peerHex] = session;
+    session.onPathMoved = (from, to, reason) => _log.info(
+        'Plane D: path to ${_short(peerHex)} moved from '
+        '${from.address.address}:${from.port} to '
+        '${to.address.address}:${to.port} — challenge answered, asked for '
+        'by $reason (§17.4)');
     _everAdmitted = true;
     final counter = _lossCounters[peerHex] = LossCounter();
     _sendTimes[peerHex] = SendTimes();
@@ -399,24 +405,31 @@ class PlaneDCallTransport implements CallTransport {
     }
 
     final peerCandidates = decodeCandidates(peerCandidatesPacked);
+    if (peerCandidates.isEmpty) {
+      // No address, no session: nothing is guessed in its place (§17.3). A
+      // session still standing for this peer ends, as an admission ends it.
+      forgetParticipant(peerHex);
+      _log.info('Layer D: no session for ${_short(peerHex)} — '
+          '$kNoCandidatesRefusal');
+      return const PunchOutcome(
+        refusal: kNoCandidatesRefusal,
+        packetsSent: 0,
+        bytesSent: 0,
+        roundCarried: -1,
+      );
+    }
     // THE GUESS with which the session opens. §17.3 fixes the path
     // only "with the first viable address pair"; until then `peerAddress`
     // must be SOMETHING, and the first named candidate is the best
     // available guess. `DSession._deliver` replaces it with the
     // finding as soon as a frame authenticates.
-    final firstAddress = peerCandidates.isEmpty
-        ? InternetAddress.loopbackIPv4
-        : peerCandidates.first.address;
-    final firstPort =
-        peerCandidates.isEmpty ? d.ownPort : peerCandidates.first.port;
-
     final session = admitSession(
       peerHex: peerHex,
       callKey: callKey,
       remoteCookie: DCookie.of(remoteCookie),
       localCookie: DCookie.of(localCookie),
-      peerAddress: firstAddress,
-      peerPort: firstPort,
+      peerAddress: peerCandidates.first.address,
+      peerPort: peerCandidates.first.port,
     );
     if (session == null) {
       return const PunchOutcome(
@@ -1127,7 +1140,13 @@ class PlaneDCallTransport implements CallTransport {
         if (q.repeatsLeft > 0 && resend == null) {
           q.repeatsLeft--;
           q.ticksWaited = 0;
+          _logRepeat(peer, q, waiting);
           continue;
+        }
+        if (q.repeatsLeft == 0) {
+          _log.info('Plane D: control request ${q.record.type.name} to '
+              '${_short(peer)} given up after its repeats (§11.3a): '
+              '${bytesToHex(q.record.value)}');
         }
         waiting.remove(q);
         final cb = q.onFailed;
@@ -1140,6 +1159,21 @@ class PlaneDCallTransport implements CallTransport {
     for (final cb in failed) {
       cb();
     }
+  }
+
+  /// S470 L5-2 measurement: which request went out once more, with what it
+  /// says, and how many newer requests of the same type to the same peer
+  /// still wait — this repetition goes out after them. Output only.
+  void _logRepeat(String peer, _ControlRequest q, List<_ControlRequest> waiting) {
+    final newer = waiting
+        .skip(waiting.indexOf(q) + 1)
+        .where((w) => w.record.type == q.record.type)
+        .length;
+    _log.info('Plane D: control request ${q.record.type.name} to '
+        '${_short(peer)} repeated (${q.repeatsLeft} repeat(s) left): '
+        '${bytesToHex(q.record.value)}'
+        '${newer == 0 ? '' : ' — $newer newer ${q.record.type.name} to it '
+            'waiting, this repeat goes out after them'}');
   }
 
   void _stopRequestTickIfIdle() {

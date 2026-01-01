@@ -28,6 +28,7 @@ import 'package:cleona/core/crypto/prekey_kem.dart'
 import 'package:cleona/core/crypto/secure_memory.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/prekey_batch.dart';
+import 'package:mycelium/prekey_kept.dart';
 import 'package:mycelium/prekey_own_batch.dart';
 import 'package:mycelium/prekey_stock.dart';
 import 'package:mycelium/prekey_store.dart';
@@ -59,19 +60,26 @@ typedef PrekeyMatch = ({String pair, OneTimeCandidate key});
 
 /// What the shared stock of several own devices (§14.3,
 /// `prekey_shared_stock.dart`) hears from the pool. Each call comes after
-/// the store holds the change, and before the caller goes on.
+/// the store holds the change ([peerTaken], [peerRefused]: before it does),
+/// and before the caller goes on.
 abstract interface class PrekeyPoolEvents {
   /// An own batch was issued to [pair] (stored, not sent yet).
   void issued(String pair, PrekeyBatchId id);
 
-  /// Own key [position] of batch [id] was consumed ([PrekeyPool.handedOver]).
-  void consumed(String pair, PrekeyBatchId id, int position);
+  /// Own key [position] of batch [id] was consumed by the envelope with
+  /// [envelopeHash] ([PrekeyPool.handedOver]; §14.3 "Consumption").
+  void consumed(String pair, PrekeyBatchId id, int position, Uint8List envelopeHash);
 
   /// A capsule for own batch [id] was taken in — before its acknowledgement.
   void capsule(String pair, PrekeyBatchId id, Uint8List capsule);
 
   /// A batch of the peer [pair] was taken in from the peer itself.
   void peerTaken(String pair, PrekeyBatchId id);
+
+  /// [batch] of a higher round came from the peer [pair] itself and was
+  /// refused (§4.6): not held here, but the other own devices must learn that
+  /// the keys of the lower round are gone (§9.3).
+  void peerRefused(String pair, PrekeyBatch batch);
 
   /// Whether own batch [id] has reached every other own device — a batch
   /// rides to its peer only then (§14.3 "before the batch leaves").
@@ -80,8 +88,13 @@ abstract interface class PrekeyPoolEvents {
 
 /// The one-time prekeys of ONE identity over its [store].
 class PrekeyPool implements PrekeyCandidates {
-  final PrekeyStore store;
+  /// The store, watched: every writer reaches the records through this
+  /// field, so every write reaches what [_kept] holds (`prekey_kept.dart`).
+  final WatchedPrekeyStore store;
   final void Function(String)? report;
+
+  /// The candidates and marks in memory (§4.6 item 2, S457 GC-10).
+  late final PrekeyKept _kept = PrekeyKept(this);
 
   /// The batches held of peers (`prekey_stock.dart`).
   late final PrekeyStock held = PrekeyStock(this);
@@ -92,7 +105,10 @@ class PrekeyPool implements PrekeyCandidates {
   /// Whether own batch [id] of [pair] may leave (see [PrekeyPoolEvents]).
   bool ownPlaced(String pair, PrekeyBatchId id) => events?.placed(pair, id) ?? true;
 
-  PrekeyPool(this.store, {this.report});
+  /// A store already watched (another pool over it) stays as it is, so
+  /// both pools see each other's writes.
+  PrekeyPool(PrekeyStore store, {this.report})
+      : store = store is WatchedPrekeyStore ? store : WatchedPrekeyStore(store);
 
   static final _sodium = SodiumFFI();
 
@@ -161,9 +177,13 @@ class PrekeyPool implements PrekeyCandidates {
   /// the peer reads batches is the caller's.
   bool issueDue(String pair, {DateTime? now, bool stage3 = false}) {
     now ??= DateTime.now();
-    final today = prekeyDay(now);
+    return _due(own(pair, now: now), prekeyDay(now), stage3);
+  }
+
+  /// [issueDue] over the decoded batches [mine]; zeroes them.
+  bool _due(List<PrekeyOwnBatch> mine, int today, bool stage3) {
     var outstanding = 0, unused = 0, unconfirmed = false;
-    for (final o in own(pair, now: now)) {
+    for (final o in mine) {
       if (today - o.batch.day < kPrekeyUseDays) {
         outstanding++;
         unused += o.unused;
@@ -181,9 +201,10 @@ class PrekeyPool implements PrekeyCandidates {
   /// own devices that issue at the same moment (§14.3) do not meet.
   PrekeyBatch? issue(String pair, {DateTime? now, bool stage3 = false}) {
     now ??= DateTime.now();
-    if (!issueDue(pair, now: now, stage3: stage3)) return null;
-    final r = recordOf(pair, now);
-    final taken = {for (final o in own(pair, now: now)) o.batch.first};
+    final r = recordOf(pair, now); // read once: each read decrypts and decodes
+    final mine = [for (final b in r?.own ?? const <Uint8List>[]) PrekeyOwnBatch.fromBytes(b)!];
+    final taken = {for (final o in mine) o.batch.first};
+    if (!_due(mine, prekeyDay(now), stage3)) return null;
     int first;
     do {
       first = ByteData.sublistView(_sodium.randomBytes(4)).getUint32(0) & ~0xF;
@@ -227,32 +248,21 @@ class PrekeyPool implements PrekeyCandidates {
 
   /// The keys of the own stock to try (P2 interface, §4.6 "Which
   /// candidates"): every key still held, of [pair] or of every pair. Public
-  /// parts only; the secrets decoded on the way are zeroed here.
+  /// parts only, kept in memory and followed per written pair (GC-10, GC-11).
   @override
-  Iterable<PrekeyCandidate> prekeyCandidates({String? pair, DateTime? now}) {
-    now ??= DateTime.now();
-    final out = <PrekeyCandidate>[];
-    for (final p in pair == null ? store.pairs() : {pair}) {
-      for (final o in own(p, now: now)) {
-        for (var i = 0; i < kPrekeyBatchKeys; i++) {
-          if (o.secrets[i] != null) {
-            out.add((batch: o.batch, index: o.batch.first + i, publicKey: o.batch.keys[i]));
-          }
-        }
-        o.erase();
-      }
-    }
-    return out;
-  }
+  Iterable<PrekeyCandidate> prekeyCandidates({String? pair, DateTime? now}) =>
+      _kept.candidates(pair: pair, now: now ?? DateTime.now());
 
   /// What opens an envelope against the candidate [c] (§4.6 item 2): the
   /// selector named it among [prekeyCandidates]. COPIES of `sk`, the
   /// batch's ML-KEM secret and the `ss_n` of every capsule taken in — the
   /// caller zeroes them once the opening is done; `null` once `sk` is gone.
+  /// Read from the store — only the record of the pair [c] came from.
   PrekeyMatch? secretOf(PrekeyCandidate c, {String? pair, DateTime? now}) {
     now ??= DateTime.now();
     PrekeyMatch? out;
-    for (final p in pair == null ? store.pairs() : {pair}) {
+    final only = pair ?? _kept.pairOf(c);
+    for (final p in only == null ? store.pairs() : {only}) {
       for (final o in own(p, now: now)) {
         final i = c.index - o.batch.first;
         if (out == null &&
@@ -290,12 +300,13 @@ class PrekeyPool implements PrekeyCandidates {
   /// confirms the batch and leaves the mark against a second copy. Call it
   /// before the acknowledgement leaves: the acknowledgement ends the
   /// capsule's ride (§4.3). [capsuleKeySecrets] are zeroed here.
+  /// [withheld]: the display mark of that acknowledgement, kept in the mark.
   void handedOver(String pair, int index,
       {required Uint8List envelopeHash,
       required Uint8List identifier,
       Uint8List? capsule,
       Map<int, Uint8List>? capsuleKeySecrets,
-      DateTime? now}) {
+      DateTime? now, bool? withheld}) {
     now ??= DateTime.now();
     final hash = capsule == null ? null : _sodium.sha256(capsule);
     ({PrekeyBatchId id, int position, bool capsule})? done;
@@ -318,7 +329,7 @@ class PrekeyPool implements PrekeyCandidates {
       o.confirmed = true;
       done = (id: o.batch.id, position: p, capsule: added);
       return true;
-    }, mark: PrekeyOpened(envelopeHash, identifier, now));
+    }, marks: [PrekeyOpened(envelopeHash, identifier, now, withheld)]);
     if (capsuleKeySecrets != null) {
       SecureMemory.zeroAll(capsuleKeySecrets.values.toList());
     }
@@ -326,38 +337,31 @@ class PrekeyPool implements PrekeyCandidates {
     // acknowledgement leaves.
     if (done case final d?) {
       if (d.capsule) events?.capsule(pair, d.id, capsule!);
-      events?.consumed(pair, d.id, d.position);
+      events?.consumed(pair, d.id, d.position, envelopeHash);
     }
   }
 
   /// Applies [change] to the own batches of [pair] (the shared stock,
-  /// `prekey_shared_stock.dart`): ONE write if any changed; a batch without
-  /// keys goes. Returns whether one changed.
-  bool ownApply(String pair, bool Function(PrekeyOwnBatch) change, {DateTime? now}) {
+  /// `prekey_shared_stock.dart`) and leaves [marks]: ONE write if any changed
+  /// or a mark is left; a batch without keys goes. Returns whether one changed.
+  bool ownApply(String pair, bool Function(PrekeyOwnBatch) change,
+      {DateTime? now, List<PrekeyOpened> marks = const []}) {
     var any = false;
-    _ownChange(pair, now ?? DateTime.now(), (o) => change(o) && (any = true));
+    _ownChange(pair, now ?? DateTime.now(), (o) => change(o) && (any = true), marks: marks);
     return any;
   }
 
   /// The mark of an envelope opened earlier with this [envelopeHash]
   /// (§4.6 "A second copy") and the pair whose record holds it, or `null`.
-  /// [pair] — arrived under that pair's code; `null` — every pair. Read
-  /// through [recordOf], so a mark of 15 days and older is gone.
-  ({String pair, PrekeyOpened mark})? copyOf(Uint8List envelopeHash,
-      {String? pair, DateTime? now}) {
-    now ??= DateTime.now();
-    for (final p in pair == null ? store.pairs() : {pair}) {
-      for (final m in recordOf(p, now)?.opened ?? const <PrekeyOpened>[]) {
-        if (_equal(m.hash, envelopeHash)) return (pair: p, mark: m);
-      }
-    }
-    return null;
-  }
+  /// [pair] — arrived under that pair's code; `null` — every pair. A mark
+  /// of 15 days and older does not count. Kept in memory (GC-10).
+  PrekeyMarkOf? copyOf(Uint8List envelopeHash, {String? pair, DateTime? now}) =>
+      _kept.copyOf(envelopeHash, pair: pair, now: now ?? DateTime.now());
 
   /// Applies [change] to the own batches of [pair] and writes ONE record
-  /// if any changed or a [mark] is to be left. A batch without keys goes.
+  /// if any changed or [marks] are to be left. A batch without keys goes.
   void _ownChange(String pair, DateTime now, bool Function(PrekeyOwnBatch) change,
-      {PrekeyOpened? mark}) {
+      {List<PrekeyOpened> marks = const []}) {
     final r = recordOf(pair, now);
     var changed = false;
     final own = <Uint8List>[];
@@ -371,13 +375,13 @@ class PrekeyPool implements PrekeyCandidates {
       }
       o.erase();
     }
-    if (!changed && mark == null) return;
+    if (!changed && marks.isEmpty) return;
     store.put(
         pair,
         PrekeyRecord(
             own: own,
             held: r?.held ?? const [],
-            opened: [...?r?.opened, if (mark != null) mark]));
+            opened: [...?r?.opened, ...marks]));
   }
 }
 

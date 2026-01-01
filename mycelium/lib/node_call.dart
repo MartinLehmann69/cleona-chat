@@ -93,10 +93,12 @@ bool neighbourFound(
     {required bool answer}) {
   // `neighbourAdd` reports only a NEW one as new — the edge must
   // not fire on every answer. An answer to the own call is a stamp
-  // (§11.8.4), dated now: it returns a removed address (§11.8.6). A foreign
-  // call is a hint that carries no time and does not (S407-LB-P7, C-8).
+  // (§11.8.4), dated now, and the address's own answer: it returns a
+  // removed address (§11.8.6). A foreign call is a hint that carries no
+  // time and does not (S407-LB-P7, C-8).
   final fresh = neighbourAdd(k, address.rawAddress, port,
       confirmedAt: answer ? DateTime.now() : null,
+      ownAnswer: answer,
       source: NeighbourSource.localSegment);
   // B1 (S388): whoever names its node identifier IN AN ANSWER counts ONCE
   // under each of its addresses (`readiness.dart`). One's own address is
@@ -108,6 +110,9 @@ bool neighbourFound(
   // took answering addresses out of the count.
   if (answer && !_ownTarget(k, address, port)) {
     k.readiness.nodeLearn(address, port, identifier);
+    // §11.8.6: its own answer lifts the removal — also where the list was full
+    // and [neighbourAdd] took no hint in (S477 F1).
+    k.readiness.dropped.forget(address, port);
   }
   return fresh;
 }
@@ -135,14 +140,20 @@ bool neighbourFound(
 /// last confirmed the address — the creation of an external record, the age
 /// of a board or cover entry, or now for the answer to the own neighbour
 /// call (a stamp, §11.8.4). An address this node removed because its request
-/// and repeats stayed unanswered (§11.3a) is admitted again only when
-/// [confirmedAt] lies AFTER the removal (`neighbour_dropped.dart`). A hint
-/// WITHOUT [confirmedAt] — the address in an invitation, a foreign call —
-/// says nothing newer than any removal and does not bring it back (§11.8.6
-/// "or one that carries no time — is not admitted"; S407-LB-P7, C-8: until
-/// here it was always admitted and wiped the removal memory).
+/// and repeats stayed unanswered (§11.3a) is admitted again until the next
+/// network change only with its OWN answer ([ownAnswer]: the answer to this
+/// node's neighbour call; the answer to the one `0x40` request of §11.8.6
+/// returns it through `Readiness.returned`). A confirmation by another node
+/// — a board, an address entry in cover, an external record — is no answer
+/// of the address to this node, however new it is: §11.8.4 "a stamp says
+/// that **this** node reaches the neighbour" (S462 VR-2, owner E-3 F-5 a:
+/// such a confirmation re-admitted, in idle, an address this node cannot
+/// reach, every few minutes — removal, refill, admission, edge "new
+/// neighbour", failure, removal; D-9). A hint WITHOUT [confirmedAt] — the
+/// address in an invitation, a foreign call — does not bring it back either
+/// (S407-LB-P7, C-8). [confirmedAt] then only says in the log why.
 bool neighbourAdd(Node k, List<int> ip, int port,
-    {DateTime? confirmedAt, NeighbourSource? source}) {
+    {DateTime? confirmedAt, bool ownAnswer = false, NeighbourSource? source}) {
   // S390: here stood `ip.length != 4` — „only IPv4 is remembered". That was
   // the SECOND door next to `Neighbourhood.possible`, and it leads the
   // sources 2 (call), 3 (card, via `Host.neighbourRemember`) and 4
@@ -167,25 +178,25 @@ bool neighbourAdd(Node k, List<int> ip, int port,
   final known = k.neighbourhood.holding(a, port) != null;
   final dropped = k.readiness.dropped;
   final removedAt = dropped.removedAt(a, port);
-  if (!known &&
-      removedAt != null &&
-      (confirmedAt == null || dropped.stale(a, port, confirmedAt))) {
+  if (!known && removedAt != null && !ownAnswer) {
     k.report('Neighbour hint ${a.address}:$port not admitted — removed after '
         'its request and repeats stayed unanswered (§11.3a) at '
         '${removedAt.toIso8601String()}, the hint '
-        '${confirmedAt == null ? "carries no time" : "is not newer"} (§11.8.6)');
+        '${confirmedAt == null ? "carries no time" : dropped.stale(a, port, confirmedAt) ? "is not newer" : "is no answer of its own — confirmed by another node"}'
+        ' (§11.8.6)');
     return false;
   }
   final fresh = k.neighbourhood.remember(a, port);
   // §11.8.3: over a full list a hint is asked once, else it never gets in.
   final overCap = !fresh && !known && k.speaks(a) && Neighbourhood.possible(a, port);
   if (overCap) nodeAskOverCap(k, a, port);
+  if (overCap && source != null) k.neighbourhood.noteNamedBy(a, port, source);
   if (fresh) dropped.forget(a, port);
   if (fresh && source != null) {
     k.neighbourhood.noteFoundBy(k.neighbourhood.holding(a, port)!, source);
   }
   // S394 V1 (§11.1): a hint in an address family without socket is neither
-  // stored nor tried — measured 24.09.2026, Node1 without IPv6 admitted
+  // stored nor tried — measured 24.09.2026, a test node without IPv6 admitted
   // IPv6 hints and tried them.
   k.report('Neighbour hint ${a.address}:$port '
       '${fresh ? "admitted" : known ? "already known" : !k.speaks(a) ? "not admitted — no socket for its address family (§11.1)" : Neighbourhood.possible(a, port) ? "fell over the cap" : "not admitted — impossible target"}'

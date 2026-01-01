@@ -4,13 +4,25 @@
 ///
 /// ── WHAT RIDES WHOLE ──────────────────────────────────────────────────────
 ///
-/// A registration, a vote, a report and a consumption object leave the
-/// device only inside a cover packet, without attestations (§16.5 (1)). The
+/// A registration, a vote, a report and a consumption object ride whole,
+/// without attestations. An own vote, report or consumption object leaves
+/// the device only this way (§16.5 (1)); an own registration is deposited
+/// (D-212) and rides like any held one. The
 /// application decides which objects this node carries ([carried]): what it
 /// holds or carries as a passage (§16.0 "Holders"), younger than 24 hours,
 /// fitting the payload ([kWholeAtMost]). Together they count as ONE more
 /// object in the draw of §5.5 rule 2, and only while there is one; within
 /// it the objects are carried in turn, each round in a fresh random order.
+///
+/// ── ONLY TO A CAPABLE TARGET (D-206) ─────────────────────────────────────
+///
+/// A whole object goes only to an open neighbour that has shown the
+/// moderation channel (§16.5 (1), §16.0 "Older 4.2 versions"): 4.2.8 and
+/// 4.2.9 read `0x06` as fill, and nothing comes back (§5.5 rule 4). For any
+/// other drawn target ([capable] says no) the whole objects take no part in
+/// the draw — the packet carries its other content; target, time and size
+/// stay as the clock drew them (§5.5 rule 1), the round and a waiting vote
+/// are not spent. The release of own objects does not depend on the target.
 ///
 /// ── OWN OBJECTS: BUNDLING (§16.5 (3)) ────────────────────────────────────
 ///
@@ -52,8 +64,9 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:mycelium/cover_stream.dart' show CoverStream;
+import 'package:mycelium/cover_stream.dart' show CoverStream, Neighbour;
 import 'package:mycelium/cover_stream_content.dart';
+import 'package:mycelium/cover_trace.dart'; // HR-2 M-3b/c (S457)
 import 'package:mycelium/durable_id.dart' show kCoverAgeHours, objectHash;
 
 /// §16.5 (3): "together with at least `k = 2` third-party objects of the
@@ -145,6 +158,10 @@ class CoverModeration {
 
   void Function(String)? report;
 
+  /// Whether [target] has shown the moderation channel (D-206) — set by the
+  /// node (`node_cover.dart`); unset: every target (a probe of the stream).
+  bool Function(Neighbour target)? capable;
+
   /// The bytes that name an object, whatever it rides as — set by the
   /// application before [load]. A registration that rides with its first
   /// generation is named by the registration alone: other attestations of
@@ -212,6 +229,17 @@ class CoverModeration {
     return true;
   }
 
+  /// Takes a waiting own object back: the application sends it another way
+  /// (D-212). `false`: not waiting here — unknown, or released already.
+  bool withdraw(Uint8List object) {
+    final key = _key(object);
+    final e = _own[key];
+    if (e == null || e.released != null) return false;
+    _own.remove(key);
+    forget?.call(e.key);
+    return true;
+  }
+
   void _release(FeedInEntry waiting) {
     final e = waiting.releasedAt(_now());
     final key = _key(e.object);
@@ -264,10 +292,14 @@ class CoverModeration {
 
   /// [CoverStream.wholeContent]: the whole objects count as one more object
   /// in the draw of §5.5 rule 2 — only while there is one to carry; the
-  /// other content fills in when the drawn one has nothing.
-  Uint8List? content(Uint8List? Function() other, bool reduced) {
+  /// other content fills in when the drawn one has nothing. For a [target]
+  /// that is not [capable] there is none to carry (D-206); without a target
+  /// (a direct probe) no target is checked.
+  Uint8List? content(Uint8List? Function() other, bool reduced,
+      [Neighbour? target]) {
     var list = carried();
     if (_releaseDue(list)) list = carried();
+    if (target != null && !(capable?.call(target) ?? true)) return other();
     final available = <String, Uint8List>{};
     for (final w in list) {
       if (w.object.isEmpty || w.object.length > kWholeAtMost) continue;
@@ -303,13 +335,16 @@ class CoverModeration {
           ..addAll(available.keys.toList()..shuffle(_random));
       }
     }
+    final key = pick ?? available.keys.first;
+    coverTracePicked(_stream, key, _round.length, available.length);
     _stream.sentWhole++;
-    return coverPayloadBuild(kContentModeration, _random,
-        whole: available[pick ?? available.keys.first]);
+    return coverPayloadBuild(kContentModeration, _random, whole: available[key]);
   }
 
   /// [CoverStream.onWhole]: an object from a neighbour's cover packet.
   void received(Uint8List object, InternetAddress from, int fromPort) {
-    if (take(object)) onTakenFromCover?.call(object);
+    final kept = take(object);
+    coverTraceWholeIn(() => _key(object), from, fromPort, kept, report);
+    if (kept) onTakenFromCover?.call(object);
   }
 }

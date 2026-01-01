@@ -37,8 +37,8 @@ typedef FountainRangeRead = void Function(int offset, Uint8List into);
 ///   source block a block needs is read through a [FountainRangeRead]
 ///   into one 1024 B scratch buffer. Memory is O(1 block) instead of
 ///   O(object). The update holder serves a ~200 MB APK this way — held in
-///   memory, that object OOM-killed the bootstrap daemon (1.6 GB RAM, no
-///   swap, S406-OOM, 07.10.2026).
+///   memory, that object OOM-killed a daemon on a small server
+///   (S406-OOM, 07.10.2026).
 ///
 /// Both produce the same bytes for the same seed — the block format does
 /// not know where the source came from.

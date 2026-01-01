@@ -30,6 +30,7 @@
 /// before the payload is read, and written into it after the payload is built.
 library;
 
+import 'dart:async' show scheduleMicrotask;
 import 'dart:typed_data';
 
 import 'package:mycelium/card.dart';
@@ -51,8 +52,14 @@ class _Wired {
   final PrekeyPool pool;
   final bool Function() own;
   final void Function(String id) shown;
+  final void Function(Address from) roundChanged;
   final void Function(String)? report;
-  _Wired(this.pool, this.own, this.shown, this.report);
+  _Wired(this.pool, this.own, this.shown, this.roundChanged, this.report);
+
+  /// The batch of [from] was of a higher round (§9.3): what is open to it was
+  /// sealed against a lower one. AFTER this turn: the answer leaves, or the
+  /// contact stands, first.
+  void changed(Address from) => scheduleMicrotask(() => roundChanged(from));
 }
 
 final Expando<_Wired> _wired = Expando('first contact prekeys');
@@ -65,12 +72,14 @@ final Expando<bool> _signed = Expando('signed first contact');
 final Expando<PrekeyBatch> _requestBatch = Expando('request batch');
 
 /// Wires [pool] of the identity with post box [me]; [own]: whether it shows
-/// the capability (§4.6 "Within 4.2"); [shown]: a peer has shown it.
+/// the capability (§4.6 "Within 4.2"); [shown]: a peer has shown it;
+/// [roundChanged]: a batch of a higher round came from it (§9.3).
 void firstContactPrekeysWire(PostBox me, PrekeyPool pool,
         {required bool Function() own,
         required void Function(String id) shown,
+        required void Function(Address from) roundChanged,
         void Function(String)? report}) =>
-    _wired[me] = _Wired(pool, own, shown, report);
+    _wired[me] = _Wired(pool, own, shown, roundChanged, report);
 
 /// [Envelope.unseal] that remembers whether the plaintext came in the
 /// signed form — only there a batch is taken (D-161 Rule A).
@@ -148,6 +157,7 @@ Uint8List firstContactAnswerSeal(
   }
   final pair = identifierFrom(recipient);
   final took = w.pool.held.take(pair, theirs);
+  if (took.roundChanged) w.changed(recipient);
   w.shown(pair);
   final mine = _ownBatch(w.pool, pair);
   final key = w.pool.held.sealKey(pair);
@@ -199,6 +209,7 @@ Acceptance _acceptanceRead(
     if (_batchRead(w, sender, batch) case final b?) {
       final pair = identifierFrom(sender);
       final r = w.pool.held.take(pair, b);
+      if (r.roundChanged) w.changed(sender);
       w.shown(pair);
       w.report?.call('prekeys: batch of ${pair.substring(0, 8)}… from the answer (${r.name})');
     }

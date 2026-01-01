@@ -596,9 +596,11 @@ kevesebb tagra csökken, visszaáll az egyenkénti küldés.
 
 ### Képek a csoportokban és csatornákban
 
-Egy csoport vagy csatorna beállításaiban a „Képek mindig betöltése"
-kapcsolóval állítod be, hogy a képek azonnal betöltődjenek, vagy csak akkor,
-amikor rájuk koppintasz.
+Minden csevegés, csoport és csatorna beállításaiban a „Automatikus letöltési
+korlátok" alatt ugyanazokat a sorokat találod, mint a „Letöltési beállítások"
+alatt. Kezdetben minden sor az eszközt követi; ha módosítod, a választásod
+csak ebben a csevegésben érvényes. Ha ott a „Képek" értéke „Ki", a képek csak
+akkor töltődnek be, amikor rájuk koppintasz.
 
 ### Tagok meghívása
 
@@ -661,6 +663,16 @@ ellátottak -- ezek csak akkor láthatók, ha a profilodban megerősítetted, ho
 
 A nyilvános csatornáknál beállíthatod, hogy a tartalom „Nem ifjúsági"
 besorolású-e.
+
+**Várakozás az első nyilvános csatorna előtt:** Ahhoz, hogy nyilvános
+csatornát hozz létre, tartalmat jelents vagy egy zsűriben részt vegyél a
+döntésben, Cleonának névtelen regisztrációra van szüksége. Ez akkor jön
+létre, amikor a beállításokban bekapcsolod az „Elmúltam 18 éves" kapcsolót, és
+csak akkor lép érvénybe, amikor a hálózat más eszközei megerősítették. Ez
+általában néhány percig tart, néha akár fél óráig is. Ezért a legjobb, ha a
+beállítást korán bekapcsolod. Amíg a regisztráció még nem érvényes, a
+beállítások a „Regisztráció jelentéshez és zsűrizéshez" résznél a „Regisztrálva,
+az életkor még nincs megerősítve" üzenetet mutatják.
 
 ### Tartalmak jelentése
 
@@ -1115,9 +1127,13 @@ Melyik modell (tiny, base, small) töltődik le, azt egyszer, a készülékre
 
 ### Automatikus letöltés
 
-Beállíthatod, milyen mérettől legyenek a médiák automatikusan letöltve. Így
-például a képeket automatikusan töltheted, de a nagy videóknál manuálisan
-dönthess.
+A „Letöltési beállítások" alatt típusonként -- képek, videók, fájlok,
+hangüzenetek -- megadod, mekkora méretig tölt be a Cleona magától. A nagyobb
+médiák csak akkor töltődnek be, ha rájuk koppintasz. A „Képek méretkorlát
+nélkül" csak a képeknél oldja fel a korlátot. Mobilhálózaton csak a 256 KB
+alatti kis képek töltődnek be maguktól, hacsak be nem kapcsolod a „Mobil
+adatok" beállítást. Ha a „Képek" értéke „Ki", egyetlen kép sem töltődik be
+magától. Ettől minden csevegésben eltérhetsz.
 
 ### Eszközök
 

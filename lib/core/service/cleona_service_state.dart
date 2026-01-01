@@ -42,6 +42,8 @@ extension StateSnapshotOps on CleonaService {
       // null for "no bundle in the network".
       'recoveryBundleUntil':
           recoveryBundleValidUntil?.millisecondsSinceEpoch,
+      // §13.3.4 (D-167): placed where a device outside the segment finds it.
+      'recoveryBundleReachable': recoveryBundleReachable,
       'displayName': displayName,
       'port': port,
       'publicIp': publicIp,
@@ -72,6 +74,14 @@ extension StateSnapshotOps on CleonaService {
       'coverReduceEnabled': coverReduceEnabled,
       'coverReduceActive': coverReduceActive,
       'portMappingEnabled': portMappingEnabled,
+      'doorConsentEnabled': doorConsentEnabled,
+      'doorActive': doorActive,
+      'doorPrivateEnabled': doorPrivateEnabled,
+      'doorPrivateContacts': doorPrivateContacts,
+      'webrtcDoorConsentEnabled': webrtcDoorConsentEnabled,
+      'webrtcDoorActive': webrtcDoorActive,
+      'webrtcDoorAvailable': webrtcDoorAvailable,
+      'webrtcDoorPort': webrtcDoorPort,
       'bulkCacheMb': bulkCacheMb,
       'peerCount': peerCount,
       'confirmedPeerCount': confirmedPeerCount,
@@ -117,6 +127,12 @@ extension StateSnapshotOps on CleonaService {
       'anonymousPollsImpossible': [
         for (final id in [..._groups.keys, ..._channels.keys])
           if (!anonymousPollPossible(id)) id,
+      ],
+      // §18.4.2 option B (S457): where a new anonymous poll gets a vote box
+      // — the poll editor shows which anonymity it will have.
+      'voteBoxPossible': [
+        for (final id in _groups.keys)
+          if (voteBoxPossible(id)) id,
       ],
       // §16.3, §8.1 (S446 K8a): the public channels this reader cannot
       // collect right now (`channelCannotCollect`); additive like the list

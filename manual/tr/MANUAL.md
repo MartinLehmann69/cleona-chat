@@ -569,9 +569,11 @@ tek tek gönderime geri döner.
 
 ### Gruplarda ve kanallarda görseller
 
-Bir grubun ya da kanalın ayarlarında "Görselleri her zaman yükle" ile
-görsellerin hemen mi yükleneceğini yoksa birine doktuğunda mı yükleneceğini
-belirlersin.
+Her sohbetin, grubun ve kanalın ayarlarında "Otomatik indirme sınırları"
+altında, "İndirme ayarları" bölümündeki satırların aynısını bulursun. Her
+satır önce cihazı izler; değiştirirsen seçimin yalnızca o sohbette geçerli
+olur. Orada "Görseller" satırını "Kapalı" yaparsan görseller ancak birine
+dokunduğunda yüklenir.
 
 ### Üye davet et
 
@@ -632,6 +634,15 @@ onayladıysan görünür.
 
 Herkese açık kanallarda içeriğin "Reşit olmayanlar için uygun değil" olarak
 sınıflandırılıp sınıflandırılmayacağını belirleyebilirsin.
+
+**İlk herkese açık kanaldan önce bekleme süresi:** Herkese açık bir kanal
+oluşturmak, içerik bildirmek veya bir jüride karara katılmak için Cleona'nın
+anonim bir kayda ihtiyacı vardır. Bu kayıt, ayarlarda "18 yaşından büyüğüm"
+seçeneğini açtığın anda oluşur ve ancak ağdaki diğer cihazlar onu onayladıktan
+sonra geçerli olur. Bu genellikle birkaç dakika, bazen yarım saate kadar sürer.
+Bu yüzden ayarı erkenden açman en iyisidir. Kayıt henüz geçerli olmadığı
+sürece ayarlar, "Bildirim yapma ve jüri için kayıt" altında "Kayıtlı, yaş henüz
+onaylanmadı" uyarısını gösterir.
 
 ### İçerik bildir
 
@@ -1064,9 +1075,13 @@ dili (otomatik ya da sabit) kimlik başına ayarlarsın.
 
 ### Otomatik indirme
 
-Medyanın hangi boyuttan itibaren otomatik indirileceğini ayarlayabilirsin. Böylece
-örneğin resimleri otomatik yükletebilir, ama büyük videolarda el ile karar
-verebilirsin.
+"İndirme ayarları" bölümünde her tür için -- görseller, videolar, dosyalar,
+sesli mesajlar -- Cleona'nın hangi boyuta kadar kendiliğinden yükleyeceğini
+belirlersin. Daha büyük medya ancak dokunduğunda yüklenir. "Boyut sınırı
+olmadan görseller" sınırı yalnızca görseller için kaldırır. Mobil ağda, "Mobil
+veri" açık değilse yalnızca 256 KB altındaki küçük görseller kendiliğinden
+yüklenir. "Görseller" satırı "Kapalı" ise hiçbir görsel kendiliğinden
+yüklenmez. Her sohbette bundan farklı bir seçim yapabilirsin.
 
 ### Cihazlar
 

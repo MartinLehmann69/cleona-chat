@@ -61,9 +61,10 @@ extension MailboxBulk on Mailbox {
   /// lane 3"): its fixed neighbours as it last told them on the own line
   /// (§14.7, [ownWhereOf]) first — §9.4 "the recipient's fixed neighbours as
   /// the recipient last told them" —, then this device's own and the other
-  /// reachable holders ([BulkHost.holderOrder]).
+  /// reachable holders ([BulkHost.holderOrder]). [only]: just these stripes,
+  /// the ones no named holder has (§9.4 "A file on several own devices").
   Future<BulkPlaced> bulkPlaceForOwnDevice(Uint8List device, Uint8List object,
-      {Uint8List? transferKey}) {
+      {Uint8List? transferKey, Set<int>? only}) {
     final hex =
         device.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     // Never THIS node (S422, finding P6-L3b): the sibling may name it as its
@@ -81,7 +82,7 @@ extension MailboxBulk on Mailbox {
     ];
     return host.bulk.placer.place(
         object, [for (final a in host.bulk.holderOrder(told)) if (!self(a)) a],
-        transferKey: transferKey);
+        transferKey: transferKey, only: only);
   }
 
   /// Places [object] for [contactIdentifier] with the holders of
@@ -142,6 +143,7 @@ extension MailboxBulk on Mailbox {
     OnBulkObject? onObject,
     OnBulkFailure? onFailure,
     OnBulkProgress? progress,
+    OnBulkFailure? onStalled,
     Map<int, Map<int, Uint8List>>? seed,
     DateTime? started,
   }) =>
@@ -153,6 +155,7 @@ extension MailboxBulk on Mailbox {
           onObject: onObject,
           onFailure: onFailure,
           progress: progress,
+          onStalled: onStalled,
           seed: seed,
           started: started);
 }

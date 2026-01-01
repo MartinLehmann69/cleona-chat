@@ -8,6 +8,7 @@ import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/ui/components/contact_issue_dialog.dart';
 import 'package:cleona/ui/components/contact_name.dart';
 import 'package:cleona/ui/components/contact_tile.dart';
+import 'package:cleona/ui/components/skin_fab.dart' show kFabListClearance;
 import 'package:cleona/ui/components/profile_avatar.dart';
 import 'package:cleona/ui/components/system_notice_text.dart';
 import 'package:cleona/ui/date_format.dart' as df;
@@ -142,6 +143,9 @@ class _ContactsScreenState extends State<ContactsScreen> {
     return SafeArea(
       top: false,
       child: ListView(
+        // The "add contact" FAB of the home screen stands over the lower
+        // right: the last row's ⋮ must be reachable (S470 L5-15).
+        padding: const EdgeInsets.only(bottom: kFabListClearance),
         children: [
           // Own info card
           Card(

@@ -659,6 +659,8 @@ extension CleonaServiceCatchUp on CleonaService {
               'for that (§14.6.3). Discarded.');
           return;
         }
+        // One own device answers a request: the one that collected it.
+        if (identical(_roleOwnCopyEvent, event)) return;
         _catchUpRequestReceived(partyHex, groupHex, frame.fetch);
         // AFTER the own answer is under way: the party is back.
         _catchUpAskAgain(partyHex);
@@ -666,8 +668,24 @@ extension CleonaServiceCatchUp on CleonaService {
         // the current keys for that member, as at a joining.
         unawaited(_skCatchUp(partyHex));
       case proto.ReconcileFrame_Kind.deliver:
+        // The device asks, the party answers the identity (§9.5, §14.2).
+        if (_catchUpOpen(partyHex)?['fetch'] !=
+                bytesToHex(Uint8List.fromList(frame.deliver.fetchId)) &&
+            _handOn(event)) {
+          _log.info('catch-up: an answer from ${partyHex.substring(0, 8)} for '
+              'a request of another own device — handed on (§14.2)');
+          return;
+        }
         _catchUpDeliverReceived(partyHex, frame.deliver, event.harvestedAt);
       case proto.ReconcileFrame_Kind.progress:
+        if (_catchUpAnswer(partyHex)?['fetch'] !=
+                bytesToHex(Uint8List.fromList(frame.progress.fetchId)) &&
+            _handOn(event)) {
+          _log.info('catch-up: a progress report from '
+              '${partyHex.substring(0, 8)} on an answer of another own device '
+              '— handed on (§14.2)');
+          return;
+        }
         _catchUpProgressReceived(partyHex, frame.progress);
       case proto.ReconcileFrame_Kind.calendar:
         _catchUpCalendarReceived(partyHex, frame.calendar);

@@ -7,7 +7,10 @@ import 'package:mycelium/card_address.dart' show CardAddress, routesEmpty;
 import 'package:mycelium/ladder.dart' show LadderStep, Shipment;
 import 'package:mycelium/node_call.dart';
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_ended.dart' show MailboxEnded;
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
+import 'package:mycelium/mailbox_inbound.dart' show MailboxInbound;
+import 'package:mycelium/mailbox_pair_contact.dart' show MailboxPairContact;
 import 'package:mycelium/message.dart' show Outbound, DeliveryState;
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/history.dart';
@@ -79,14 +82,17 @@ extension MailboxOutbound on Mailbox {
   /// took it. Resting in a post box IS having gone out (§9.1: "`in
   /// transit` deliberately covers ‚lying in a post box'") — once the
   /// placing succeeded. An offline recipient is not an error.
-  Outbound send(String contactIdentifier, Uint8List content) {
+  ///
+  /// [acknowledges]: the application's own acknowledgement — a message of
+  /// this node may go before it (§20.2, `split_flow.dart`).
+  Outbound send(String contactIdentifier, Uint8List content, {bool acknowledges = false}) {
     final who = contact(contactIdentifier);
     final destination = routeTo(who);
     // Without a proven address the search call (call D, §7.2 "only when a send to
     // the contact has no way"). A find sets the route and re-dispatches.
     if (destination == null) node.search(who.address.identifier);
     final outbound = dispatch(who.address, content, destination,
-        withoutRoute: routesEmpty(routesToContact(who)));
+        withoutRoute: routesEmpty(routesToContact(who)), acknowledges: acknowledges);
     historyFor(who.address).append(HistoryEntry(
       identifier: outbound.identifier,
       outgoing: true,
@@ -104,9 +110,10 @@ extension MailboxOutbound on Mailbox {
   /// ladder — and the place that learns how the placing of its step 4 ends
   /// ([_placingEnded]).
   Outbound dispatch(Address to, Uint8List content, CardAddress? destination,
-      {Uint8List? under, bool withoutRoute = false}) {
-    final outbound =
-        node.send(content, to, destination, forField: identity, under: under);
+      {Uint8List? under, bool withoutRoute = false, bool acknowledges = false}) {
+    final sealed = DateTime.now();
+    final outbound = node.send(content, to, destination,
+        forField: identity, under: under, acknowledges: acknowledges);
     final id = outbound.identifier;
     marksInTransit(to, outbound, id, withoutRoute: withoutRoute);
     final shipment = node.shipmentOf(_hex(id));
@@ -120,7 +127,7 @@ extension MailboxOutbound on Mailbox {
         shipment?.started.any((s) => s != LadderStep.postBox) ?? false;
     if (carried) _messageLeft(outbound, to);
     shipment?.onPlacingEnd =
-        (placed) => _placingEnded(to, outbound, id, placed, running: shipment);
+        (placed) => _placingEnded(to, outbound, id, placed, sealed: sealed, running: shipment);
     return outbound;
   }
 
@@ -172,9 +179,10 @@ extension MailboxOutbound on Mailbox {
   /// again here — once. No clock: the end of a placing is an event (§8.2),
   /// and without an edge in between nothing is sent.
   void _placingEnded(Address to, Outbound outbound, Uint8List id, bool placed,
-      {required Shipment running}) {
+      {required DateTime sealed, required Shipment running}) {
+    if (ended) return; // wiped identity: its histories are closed for good
     final hex = _hex(id);
-    final history = historyFor(to);
+    final history = historyFor(to), now = node.shipmentOf(hex);
     if (placed) {
       _edgePassed(this).remove(hex);
       // §9.1 (V11, S403): the post box took it — from this evidence the
@@ -182,7 +190,8 @@ extension MailboxOutbound on Mailbox {
       // BEFORE the placing is remembered below, so that whoever reads
       // in between sees state and placing together.
       _messageLeft(outbound, to);
-      if (history.placedMark(id, DateTime.now())) {
+      final at = pairPlacedAt(to, sealed, superseded: now != null && !identical(now, running));
+      if (at != null && history.placedMark(id, at)) {
         report?.call('$hex is placed — remembered, it is not sent again '
             '(§9.3)');
       }
@@ -191,7 +200,6 @@ extension MailboxOutbound on Mailbox {
     // A sending that was superseded meanwhile answers nothing: the newer
     // one does. Neither does one that is acknowledged, nor a run the
     // stopping node ended.
-    final now = node.shipmentOf(hex);
     if (now != null && !identical(now, running)) return;
     // S407 a': the holders were silent — look the neighbours up, else 0x23.
     if (!running.finished) unawaited(wayLost(to, hex));
@@ -229,6 +237,7 @@ extension MailboxOutbound on Mailbox {
   /// way, without a route and without a search call: their legs go by code
   /// and post box only.
   void giveUpAgain({Address? only, bool reseal = false}) {
+    if (ended) return; // wiped identity: nothing goes again (mailbox_ended)
     // What the receipts of the last moments closed is written first: an
     // acknowledged message is not open any more, whatever the checker's
     // turn (`Mailbox.stateCheck`).
@@ -250,6 +259,46 @@ extension MailboxOutbound on Mailbox {
     }
   }
 
+  /// The keys the placed messages were sealed against are about to be
+  /// replaced (§9.3): their placings go BEFORE the new keys are stored, so
+  /// that after a crash in between the start edge sends them again. A crash
+  /// before the keys are stored sends them once under the old keys; the
+  /// change comes again and undoes that. The caller seals again afterwards
+  /// ([giveUpAgain] with `reseal`). Without [only]: for every peer.
+  void placingsGo({Address? only}) {
+    if (ended) return;
+    stateCheck(); // what a receipt just closed is not open any more
+    final now = DateTime.now();
+    for (final a in only != null
+        ? [only]
+        : [for (final k in contacts) k.address, for (final p in groupPairs) p.address]) {
+      historyFor(a).placingsUndo(now);
+    }
+  }
+
+  /// S462 GJC-1 (§8.1, §9.3; `code_send_held_now.dart`): [to]'s codes arrived and the open entry whose running sending
+  /// is [s] had left no packet — it goes again as at an edge of [to], sealed anew under its identifier.
+  void sendAgainHeldNow(Address to, Shipment s) {
+    stateCheck();
+    final e = historyFor(to).openOutbounds
+        .where((e) => identical(node.shipmentOf(_hex(e.identifier)), s)).firstOrNull;
+    if (e != null) _atEdge(to, e, DateTime.now());
+  }
+
+  /// S466 T-76P3-1 (§8.1, §9.3 exception, owner S466 E-6): as [sendAgainHeldNow], for a sending whose post box copy
+  /// is placed or still being placed — sealed anew under its identifier on steps 1 and 3 only (`once`: no step 4,
+  /// no second shipment, its running placing stays the first one's). The receipt closes the open entry as any
+  /// receipt does; a copy collected later from a holder is a second copy (§9.2).
+  void sendStepThreeHeldNow(Address to, Shipment s) {
+    stateCheck();
+    final e = historyFor(to).openOutbounds
+        .where((e) => identical(node.shipmentOf(_hex(e.identifier)), s)).firstOrNull;
+    if (e == null || e.content.isEmpty) return;
+    final who = contactOrNull(identifierFrom(to));
+    node.send(e.content, to, who == null ? null : routeTo(who), forField: identity, under: e.identifier, once: true);
+    report?.call('${_hex(e.identifier)} on steps 1 and 3 again, its post box copy stands (§8.1, §9.3, S466 T-76P3-1)');
+  }
+
   /// The open own [entry] of the history with [address], at an edge.
   void _atEdge(Address address, HistoryEntry entry, DateTime now,
       {bool reseal = false}) {
@@ -260,7 +309,7 @@ extension MailboxOutbound on Mailbox {
       // that it reaches its recipient through the recipient's request, from
       // the application's store (§9.5) — the copy here has no reader left.
       final dropped = now.difference(placedAt) > kPlacedCopyKept &&
-          history.copyDrop(id);
+          history.copyDrop(id, nameOfContent(entry.content));
       if (dropped) {
         report?.call('$hex was placed more than ${kPlacedCopyKept.inDays} '
             'days ago — the copy kept for sending again is dropped; it stays '
@@ -271,7 +320,7 @@ extension MailboxOutbound on Mailbox {
       // the replaced keys. It counts no longer — were it kept and the new
       // deposit not placed, no edge would ever send the message again.
       history.placedClear(id);
-    } else if (now.difference(entry.instant) > kOutboundDeadline) {
+    } else if (!entry.placedOnce && now.difference(entry.instant) > kOutboundDeadline) {
       // THE DEADLINE FIRST, only then the question whether something is
       // running — a running sending stays `in transit` for good otherwise
       // (found on 14.09.2026 in a check of the receipt path).
@@ -314,52 +363,7 @@ extension MailboxOutbound on Mailbox {
         under: id, withoutRoute: withoutRoute);
     report?.call('$hex put back on the ladder (${_hex(outbound.identifier)})');
   }
-
-  /// The application has deleted messages (§21.5.2 level 1: "immediately
-  /// and completely"; §9.3: "the application decides when to stop … it
-  /// stops the sending"). For every entry of the history with [peer] that
-  /// [which] names:
-  ///
-  ///  * an OWN one leaves the history, and if it is still open its sending
-  ///    ends HERE: the shipment is given up, a deposit not yet sent is
-  ///    dropped, and nothing of it leaves again at an edge. What already
-  ///    lies in a post box stays there until it expires (§21.5.2 level 3).
-  ///
-  /// A RECEIVED delivery has not stood in a history since S403
-  /// (`history.dart`, §20.2): its identifier lives in the identity's
-  /// received memory, which this forgetting does not touch — a late copy
-  /// of a deleted message stays refused, and a copy of a message whose
-  /// contact was deleted just the same (V-3 = a). A [which] that decides
-  /// by the content therefore names own entries only.
-  ///
-  /// Since S401 only an OPEN own entry carries content at all
-  /// (`history.dart`, V4.2 §21.4.2): what is acknowledged or given up has
-  /// none left to forget, and [which] finds nothing in it.
-  /// [which] decides by the content, and only the application can read that
-  /// (`message.dart`): this layer does not know which entries belong to one
-  /// message of the application.
-  ///
-  /// Returns the number of entries forgotten.
-  int forget(Address peer, bool Function(HistoryEntry) which) {
-    final named = historyFor(peer).forget(which);
-    final gone = named.where((e) => e.outgoing).toList();
-    for (final e in gone) {
-      final entry = _hex(e.identifier);
-      _edgePassed(this).remove(entry);
-      inTransit.removeWhere((shipment, u) {
-        if (_hex(u.identifierInHistory) != entry) return false;
-        node.shipmentEnd(shipment);
-        identity.messages.giveUp(u.outbound.identifier);
-        return true;
-      });
-    }
-    if (named.isNotEmpty) {
-      report?.call('${named.length} entr${named.length == 1 ? 'y' : 'ies'} '
-          'forgotten in the history with '
-          '${identifierFrom(peer).substring(0, 8)} (${gone.length} own)');
-    }
-    return named.length;
-  }
+  // Forgetting deleted messages: `mailbox_forget.dart` (S462, line budget).
 }
 
 /// How long an own message may rest before it is given up.
@@ -380,6 +384,9 @@ const Duration kOutboundDeadline = Duration(days: 14);
 /// placing runs, and the start edge sends what is not placed.
 final Expando<Set<String>> _edges = Expando('edgePassedWhilePlacing');
 Set<String> _edgePassed(Mailbox m) => _edges[m] ??= {};
+
+/// [_edgePassed] for `mailbox_forget.dart` (a forgotten entry leaves it).
+Set<String> outboundEdgePassed(Mailbox m) => _edgePassed(m);
 
 /// Per mailbox: the sink the application set for the carrying of its
 /// messages — see [MailboxOutbound.onCarried]. In memory only: after a

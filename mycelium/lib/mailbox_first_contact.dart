@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:mycelium/first_contact.dart' show Join;
+import 'package:mycelium/host_stable.dart' show HostStable;
 import 'package:mycelium/invitation.dart' as inv;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_crossing.dart' show MailboxCrossing;
@@ -152,6 +153,7 @@ extension MailboxFirstContact on Mailbox {
         request: pkInv == null ? null : node.joinPendingRequest(b),
       ));
     _store.save();
+    host.stableLineRemember(b.card); // §8.2: where its answer may lie
   }
 
   /// [b] is answered (or given up): nothing more to restore.
@@ -159,6 +161,44 @@ extension MailboxFirstContact on Mailbox {
     final before = _store.joins.length;
     _store.joins.removeWhere((j) => _equal(j.answerCode, b.answerCode));
     if (_store.joins.length != before) _store.save();
+    // Another open join of the same invitation still needs the line's nodes.
+    for (final p in host.mailboxes) {
+      for (final o in p.identity.joins) {
+        if (identical(o, b) || o.done || o.declined) continue;
+        if (_equal(o.card.code, b.card.code)) return;
+      }
+    }
+    host.stableLineForget(b.card);
+  }
+
+  /// §15.4, §15.5.1 ("the replay is the same sealed request of the same
+  /// sender and merges in the buffer"): the issuer keeps ONE request per
+  /// sender and invitation, the last one taken, and only it is answered. The
+  /// answer (3) names no join — it fits every open join of this identity
+  /// with that issuer, and the oldest took it (S459 INVR-2). So once
+  /// [current]'s request is taken, every other remembered join of this
+  /// identity on the same card ends without traffic, and its caller gets
+  /// [current]'s outcome. A join whose request is not out yet is left: when
+  /// its request is taken, it ends the others in turn. A restored one has no
+  /// caller; its contact is reported by [current]. Only the QR/NFC way: a
+  /// running `cleona:2:` join is left as it was (not measured, open).
+  void joinsSupersede(Join current, Completer<Contact> result) {
+    _results[current] = result;
+    for (final older in List.of(identity.joins)) {
+      if (identical(older, current) || older.done || older.declined) continue;
+      if (older.lineBundle != null) continue;
+      if (!_equal(older.card.code, current.card.code)) continue;
+      if (!_store.joins.any((j) => _equal(j.answerCode, older.answerCode))) {
+        continue; // its request is not out: it supersedes when it is
+      }
+      node.joinAbandon(older,
+          forField: identity, why: 'superseded by a renewed request (§15.4)');
+      joinForget(older);
+      final waiting = _results[older];
+      if (waiting != null && !waiting.isCompleted) {
+        waiting.complete(result.future);
+      }
+    }
   }
 
   /// At start: every remembered join waits again for its answer — unless its
@@ -172,6 +212,7 @@ extension MailboxFirstContact on Mailbox {
         (j) => now > j.card.expiryUnixSeconds + inv.kGracePeriodSeconds);
     if (_store.joins.length != before) _store.save();
     for (final j in List.of(_store.joins)) {
+      host.stableLineRestore(j.card); // §8.2: asked again under the own values
       final result = Completer<Contact>();
       result.future.then((k) => _onJoinCompleted[this]?.call(k),
           onError: (Object _) {});
@@ -190,6 +231,7 @@ extension MailboxFirstContact on Mailbox {
 }
 
 final Expando<FirstContactStore> _stores = Expando('firstContactStore');
+final Expando<Completer<Contact>> _results = Expando('joinResult'); // INVR-2
 final Expando<void Function(Contact)> _onJoinCompleted =
     Expando('onJoinCompleted');
 final Expando<void Function(Contact)> _onPairKept = Expando('onPairKept');

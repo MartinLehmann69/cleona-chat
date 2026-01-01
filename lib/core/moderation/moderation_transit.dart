@@ -32,7 +32,9 @@
 /// [DeviceStore.areaModerationTransit], one row per object, removed when it
 /// expires or is held; nothing beside it (§21.4.2). Kept across a restart so
 /// that the state root stays the desktop's and a restarted phone does not
-/// fetch the same objects again when they are named (rule 5). The age an
+/// fetch the same objects again when they are named (rule 5); with its
+/// attestations, so that an object carried "as if it held them" (§16.0
+/// "Holders") keeps its age ([ModerationTransit.mark]). The age an
 /// identifier stated before the object arrived ([named]) lives in memory
 /// only: lost by a restart, the object's arrival stands in for it.
 library;
@@ -59,6 +61,11 @@ class ModerationTransitEntry {
   /// minute is to a held object: its own attestation names it, and its age
   /// for the trimming order counts from it (`ModerationStore._transitDay`).
   final int takenMinutes;
+
+  /// Its attestations and further-fetch state as the row keeps them
+  /// ([ModerationTransit.kMarkKeys]); written by `ModerationStore`, which
+  /// alone reads them.
+  Map<String, dynamic> marks = const {};
 
   ModerationTransitEntry(
       this.object, this.hashHex, this.originMinutes, this.takenMinutes);
@@ -122,17 +129,34 @@ class ModerationTransit {
   /// .takenMinutes]).
   void add(ModerationObject object, String hashHex, int originMinutes,
       int takenMinutes) {
-    _entries[hashHex] =
+    final e = _entries[hashHex] =
         ModerationTransitEntry(object, hashHex, originMinutes, takenMinutes);
     _older(originMinutes);
+    _write(e);
+  }
+
+  /// The keys of a row that carry an entry's marks, the same as of a held
+  /// object's row; absent in a row an earlier version wrote.
+  static const kMarkKeys = ['w', 'c', 'n', 's'];
+
+  /// The [marks] of [hashHex] changed: written with its row.
+  void mark(String hashHex, Map<String, dynamic> marks) {
+    final e = _entries[hashHex];
+    if (e == null) return;
+    e.marks = marks;
+    _write(e);
+  }
+
+  void _write(ModerationTransitEntry e) {
     try {
-      _db?.putEntry(DeviceStore.areaModerationTransit, hashHex, {
-        'b': base64Encode(object.bytes),
-        'o': originMinutes,
-        't': takenMinutes,
+      _db?.putEntry(DeviceStore.areaModerationTransit, e.hashHex, {
+        'b': base64Encode(e.object.bytes),
+        'o': e.originMinutes,
+        't': e.takenMinutes,
+        ...e.marks,
       });
-    } catch (e) {
-      _log.warn('moderation: persist transit failed: $e');
+    } catch (x) {
+      _log.warn('moderation: persist transit failed: $x');
     }
   }
 
@@ -199,7 +223,11 @@ class ModerationTransit {
           // origin, the earliest minute it can have been taken.
           final taken = (e.value['t'] as num?)?.toInt() ?? origin;
           final hashHex = bytesToHex(objectHash(bytes));
-          _entries[hashHex] = ModerationTransitEntry(o, hashHex, origin, taken);
+          _entries[hashHex] = ModerationTransitEntry(o, hashHex, origin, taken)
+            ..marks = {
+              for (final k in kMarkKeys)
+                if (e.value[k] != null) k: e.value[k],
+            };
           _older(origin);
         } catch (_) {/* skip a damaged row */}
       }

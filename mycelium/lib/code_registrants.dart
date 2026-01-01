@@ -72,4 +72,12 @@ class Registrants {
       r.forget();
     }
   }
+
+  /// A piece to the neighbour with [Neighbour.id] [id] stayed without its
+  /// `0x25` at every address: its list does not count as delivered (D-198).
+  void unheard(int id) => _by[id]?.unheard();
+
+  /// The neighbour with [Neighbour.id] [id] answered a request of this node:
+  /// a list it left without `0x25` is due again at this edge, to it alone.
+  void heard(int id) => _by[id]?.heard();
 }

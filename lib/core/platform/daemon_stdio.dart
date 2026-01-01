@@ -15,11 +15,11 @@
 /// (`CLogger._write`, the one `print` in `lib/`), which the logger already
 /// writes into `logs/cleona_*.log` (and the identity's own log) — sending it
 /// into the file as well put the whole daemon log there twice (S395-2: 327 KB
-/// next to a 342 KB day log after 20 min on node1), and the file is only cut
+/// next to a 342 KB day log after 20 min on a test node), and the file is only cut
 /// at the next start, so it grew for as long as the daemon ran. Windows does
 /// the same since S397: `2>>log >NUL`.
 ///
-/// What this gives up, measured on node1 (09.10.2026, S407-KLEIN3): the
+/// What this gives up, measured on a test node (09.10.2026, S407-KLEIN3): the
 /// INFO/WARN lines of the last moments before a HARD end (SIGKILL, VM crash)
 /// that the 2 s file flush of `CLogger` no longer wrote — there the stdout
 /// copy was their only record (`SIGTERM received` … `Plane D: deregistered`,

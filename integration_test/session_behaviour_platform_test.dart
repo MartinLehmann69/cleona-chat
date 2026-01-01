@@ -18,10 +18,10 @@
 //
 // Run (phone, ADB local):
 //   flutter test integration_test/session_behaviour_platform_test.dart \
-//       -d 3A140DLJG003ZG
+//       -d <device id>
 //
 // KNOWN INFRA GAP (2026-07-30, V1.10 session, observed, not
-// derived): on the real device (3A140DLJG003ZG) this run builds and installs
+// derived): on the real device this run builds and installs
 // the beta debug APK successfully, the app starts, the Dart VM
 // service comes up ("The Dart VM service is listening on ..." in
 // logcat) — then the host process `flutter test` hangs for more than 5

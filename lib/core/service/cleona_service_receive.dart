@@ -99,6 +99,14 @@ extension ReceivePathOps on CleonaService {
     // (`_roleReceiptLater`) — only then may it be left untaken at the bound
     // of frames waiting for their role ([GroupGateVerdict.notTaken]).
     bool receiptHeld = false,
+    // The frame is a post collected under the group's shared key
+    // (`_skDispatch`), not a pairwise leg: it carries no acknowledgement at
+    // all (§9.2, §16.2.3 "Limits, stated").
+    bool sharedKeyPost = false,
+    // The delivery layer's acknowledgement of this frame carries the display
+    // mark (`_displayMarkSays`, §9.2, §21.5.5): it says what the delivery
+    // receipt would, and none is sent.
+    bool ackMarked = false,
   }) async {
     // A TYPE THIS BUILD DOES NOT KNOW IS DISCARDED — before dedup, receipt
     // and dispatch (S398, finding R-1). protobuf leaves an unknown enum value
@@ -181,6 +189,7 @@ extension ReceivePathOps on CleonaService {
           return GroupGateVerdict.pass;
         }
         if (!mirrored &&
+            !ackMarked &&
             isAckWorthy(event.type) &&
             event.senderUserId.isNotEmpty) {
           final senderUserId = Uint8List.fromList(event.senderUserId);
@@ -228,10 +237,7 @@ extension ReceivePathOps on CleonaService {
 
     // A5: any verified ApplicationFrame proves contact liveness
     if (senderContact != null && senderContact.status == 'accepted') {
-      senderContact.lastAckedAt = DateTime.now();
-      if (senderContact.autoRepairAttempted) {
-        senderContact.autoRepairAttempted = false;
-      }
+      _contactSeen(senderContact);
       // A-4: this device opened the frame with the contact's keys → `seen`.
       // Not for a copy another own device mirrored (§14.7 Type 18): that
       // device opened it, not this one.
@@ -241,7 +247,7 @@ extension ReceivePathOps on CleonaService {
     // §16.2.2: a frame for a group this device left is discarded, one for a
     // group it does not hold yet waits for the invitation
     // (`cleona_service_group_gate.dart`). Neither reaches a handler now.
-    final gate = _groupGate(event);
+    final gate = _groupGate(event, own: mirrored);
     // §16.2.2: in a group in announcement mode a member's post is discarded
     // (`cleona_service_group_announcement.dart`); the receipt stays as for
     // any frame the delivery layer has acknowledged. A post that names a
@@ -302,9 +308,15 @@ extension ReceivePathOps on CleonaService {
     //   - the sender is the group itself: a post of a public channel names
     //     the channel as its sender (§16.3 "Posting"); no one can be
     //     addressed there, and a reader "is known to no one in the channel".
+    //   - it is a post on the shared key: "A post in a group or channel on
+    //     the shared key carries none either" (§9.2). The delivery layer
+    //     sends none for it; until S472 this line sent one from every member.
     final fromChannel = event.groupId != null &&
         event.groupId!.hex == event.senderUserId.hex;
+    //   - the delivery layer's acknowledgement says it already ([ackMarked]).
     if (!mirrored &&
+        !ackMarked &&
+        !sharedKeyPost &&
         !fromChannel &&
         isAckWorthy(event.type) &&
         event.messageId.isNotEmpty &&
@@ -489,6 +501,14 @@ extension ReceivePathOps on CleonaService {
       // `sharedKeyOff`).
       case proto.MessageType.MT_CAPABILITY_NOTICE:
         if (!channelReceiveAs423) _capabilityNoticeReceived(event);
+        break;
+      // §11.6a, D-176 (1) — `cleona_service_door_for_contacts.dart`.
+      case proto.MessageType.MT_PRIVATE_DOOR:
+        _privateDoorReceived(event);
+        break;
+      // S461, D-176 (2) — `cleona_service_webrtc_door_for_contacts.dart`.
+      case proto.MessageType.MT_PRIVATE_WEBRTC_DOOR:
+        _privateWebrtcDoorReceived(event);
         break;
       case proto.MessageType.MT_SHARED_KEY:
         if (!channelReceiveAs423) _skDeliveryReceived(event);
@@ -833,10 +853,9 @@ extension PairKeyOps on CleonaService {
   /// IS the old behaviour, only once instead of on every call. There is no
   /// other way to obtain an anchor without a network query.
   ///
-  /// The value goes to disk at the next `_saveContacts()`
-  /// ([ContactInfo.toJson]). It is deliberately NOT saved here: the
-  /// readers (recovery bundle, media transfer) sit on paths that save
-  /// themselves.
+  /// The value goes to disk here, as the contact's one row
+  /// ([_saveContactRow]): it is recorded once, and no reader (recovery
+  /// bundle, media transfer) is certain to save the list afterwards.
   Uint8List? peerFoundingPk(ContactInfo? contact) {
     if (contact == null) return null;
     final alreadyThere = contact.peerFoundingEd25519Pk;
@@ -862,6 +881,7 @@ extension PairKeyOps on CleonaService {
           'founding anchor there is no pair key');
     }
     if (contact.rememberFoundingAnchor(epBytes ?? contact.ed25519Pk)) {
+      _saveContactRow(contact);
       _log.info('§15.2: founding anchor of an existing contact recorded '
           'once (${epBytes != null ? '`ep`' : 'ed25519Pk'}) — from '
           'now on it survives every rotation of the counterpart');

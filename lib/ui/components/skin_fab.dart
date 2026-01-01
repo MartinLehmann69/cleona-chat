@@ -14,6 +14,14 @@
 import 'package:flutter/material.dart';
 import 'package:cleona/ui/theme/character_profile.dart';
 
+/// Room a list keeps free below its last row on a screen that shows a
+/// [SkinFab]: the largest FAB (64, brutalist) + the Scaffold's FAB margin
+/// (16) + 16 so the row's trailing ⋮ stands clear of it. Without it the
+/// last row's ⋮ lay under the FAB whenever the list did not overflow — a
+/// user could not open that contact's menu (S470 L5-15, gui-75 75.03:
+/// four contacts, Alice last, her ⋮ at y 675 under "add contact").
+const double kFabListClearance = 96;
+
 /// Per-skin FAB that matches the browser-preview `.mock-fab` per-skin rules.
 class SkinFab extends StatelessWidget {
   final VoidCallback? onPressed;

@@ -204,6 +204,7 @@ import 'package:mycelium/durable_appendix.dart' show DurableAppendix;
 import 'package:mycelium/durable_attestation.dart';
 import 'package:mycelium/durable_id.dart';
 import 'package:mycelium/durable_packets.dart' show kDurableObjectAtMost;
+import 'package:mycelium/durable_questions.dart' show DurableOwnLacking;
 import 'package:mycelium/trace.dart' show traceOn;
 
 /// What a kind's check says about a body: valid, refused, or not held —
@@ -393,6 +394,49 @@ class ModerationRetention {
       inMinutes ? minute : minute - minute % Duration.minutesPerDay;
 }
 
+/// What a device keeps of a jury verdict it checked whole against its case:
+/// the case leaves after its retention, the verdict stays (§16.4 "Procedure
+/// duration": "verdicts and tombstones stay"). Kept in the row of the held
+/// verdict and gone with it.
+class CheckedFacts {
+  /// Hex: the record IDs drawn in any round, the evidence posts and the
+  /// carried reports of the case.
+  final Set<String> drawn, evidence, reports;
+
+  /// The minute the procedure counts from, learned when the case leaves
+  /// this device; `null` while the case is held, or never learned.
+  int? caseStart;
+
+  /// The texts of the channel's directory entry the badge compares: the
+  /// minute each counts from and its key ([entryTextKey]). -1 stands for the
+  /// text the case carries, placed at the start of the procedure.
+  final List<({int minute, String text})> texts;
+
+  CheckedFacts(
+      this.drawn, this.evidence, this.reports, this.caseStart, this.texts);
+
+  Map<String, dynamic> toJson() => {
+        'j': drawn.toList(),
+        'e': evidence.toList(),
+        'r': reports.toList(),
+        if (caseStart != null) 's': caseStart,
+        't': [
+          for (final t in texts) [t.minute, t.text],
+        ],
+      };
+
+  static CheckedFacts? read(Object? x) {
+    if (x is! Map) return null;
+    Set<String> set(String k) =>
+        {...(x[k] as List? ?? const []).whereType<String>()};
+    return CheckedFacts(
+        set('j'), set('e'), set('r'), (x['s'] as num?)?.toInt(), [
+      for (final t in x['t'] as List? ?? const [])
+        if (t case [final num m, final String s]) (minute: m.toInt(), text: s),
+    ]);
+  }
+}
+
 /// What a held object means for the replacement rules and the retention,
 /// read once from its body (`null`/empty where it does not apply).
 class _Fate {
@@ -435,7 +479,17 @@ class _Fate {
   /// Kinds that leave by their own window: minutes after their age.
   final int? window;
 
+  /// A case only: the procedure two placements share (channel, category and
+  /// report set, `CaseFile.sameProcedureAs`), its selection period and the
+  /// SHA-256 (hex) of its reports.
+  final String? procedure;
+  final int day;
+  final Set<String> reports;
+
   const _Fate({
+    this.procedure,
+    this.day = 0,
+    this.reports = const {},
     this.slot,
     this.rank = 0,
     this.member,
@@ -480,7 +534,11 @@ _Fate _fateOf(ModerationObject o, ModerationRetention r) {
               for (var i = 0; i < c.rounds.length; i++)
                 bytesToHex(c.hashOfRound(i)),
             ],
-            start: true);
+            start: true,
+            procedure: '${bytesToHex(c.channelId)}|${c.category}|'
+                '${(c.reportHashes.toList()..sort()).join(',')}',
+            day: c.day,
+            reports: c.reportHashes);
       case ModerationKind.caseHead:
         final h = CaseHead.parse(body);
         if (h == null) return _Fate.none;
@@ -577,20 +635,37 @@ class _Marks {
   /// may ask the same namer again (§16.0 "Its own", D-149).
   bool built;
 
+  /// Fetched by naming ([coverOnly] `false`) and its one further fetch
+  /// brought an attestation: spent — not fetched again (§16.0 "From the
+  /// cover stream": "once per object", S467 E-69).
+  bool spent;
+
   /// For an object in transit: the minute this phone took it (its own
   /// attestation names it); a held one names its acceptance minute.
   int? minute;
 
   _Marks([this.attestations = const [], this.coverOnly, Set<String>? asked,
-      this.built = false])
+      this.built = false, this.spent = false])
       : asked = asked ?? <String>{};
 }
+
+/// What the other objects of a held own registration's generation named that
+/// own devices deposited beside it (§16.5): the languages of all of them, a
+/// switch only where every one carried it.
+typedef RegistrationSibling = ({
+  List<String> languages,
+  bool over18,
+  bool juryOptIn,
+});
 
 class _Held {
   final ModerationObject object;
   final String hashHex;
 
-  /// When this node accepted it (minutes) — the age it names (§16.0).
+  /// When this node accepted it (minutes); the age its identifier names
+  /// only while fewer than two witness keys attested it — after that the
+  /// object's age counts from the earliest of those two (§16.0 "The
+  /// attestation", [ModerationStore.identifiers]).
   final int acceptedMinutes;
 
   /// The first-acceptance day (days since 1970) — the trimming order; moved
@@ -618,6 +693,27 @@ class _Held {
   /// passed on from renewal to renewal until a registration anew; `null`
   /// otherwise.
   int? lapsedFromMinute;
+
+  /// A verdict, a closure with proof or a plausibility verdict with votes:
+  /// checked whole against its case on this device
+  /// ([ModerationStore.markChecked]).
+  bool checked = false;
+
+  /// What a checked jury verdict keeps of its case; `null` for every other
+  /// object.
+  CheckedFacts? facts;
+
+  /// A case or a plausibility case: the state of the rules under which the
+  /// check of the stock passed it ([ModerationStore.caseRulesOf]); 0: none.
+  int caseRules = 0;
+
+  /// A temp-hide object or quorum proof: it was valid here once
+  /// ([ModerationStore.markQuorumSeen]).
+  bool quorumSeen = false;
+
+  /// An own registration: what own devices deposited beside it in the same
+  /// generation ([ModerationStore.registrationSiblingOf]).
+  RegistrationSibling? sibling;
 
   _Held(this.object, this.hashHex, this.acceptedMinutes, this.firstAcceptanceDay,
       [_Marks? marks])
@@ -664,7 +760,8 @@ class _NotHeld {
   _NotHeld(this.minutes, this.kindSize, this.languages, [this.awaiting]);
 }
 
-class ModerationStore implements DurableAttesting, DurableAppendix {
+class ModerationStore
+    implements DurableAttesting, DurableAppendix, DurableOwnLacking {
   /// The rejected set per channel (§16.0: "at most 100,000 identifiers per
   /// channel (2 MB); when it is full the oldest leave it").
   static const int kRejectedAtMost = 100000;
@@ -672,6 +769,10 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   /// The not-held set of a phone (owner E-10 a: "16 B je Kennung,
   /// ≤ 100 000"); when it is full the oldest leave it.
   static const int kNotHeldAtMost = 100000;
+
+  /// The spent reports remembered beyond their case ([markSpent]); more than
+  /// the part of the budget for reports can hold.
+  static const int kSpentAtMost = 20000;
 
   final EncryptedStore? _db;
 
@@ -691,6 +792,10 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   final Map<String, int> _rejected = {};
   final Map<String, _NotHeld> _notHeld = {};
 
+  /// SHA-256 (hex) of a spent report → when it was remembered (minutes),
+  /// oldest first.
+  final Map<String, int> _spent = {};
+
   /// The periods of the retention (§16.4 "Procedure duration").
   final ModerationRetention _retention;
 
@@ -703,8 +808,8 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   /// A phone's transit (E-24); empty on a desktop.
   final ModerationTransit _transit;
 
-  /// The attestations of objects in transit — in memory for their 24 h
-  /// (`moderation_transit.dart` keeps frame and origin only).
+  /// The attestations of objects in transit, for their 24 h; kept in the
+  /// row of the transit ([_persistMarks]).
   final Map<String, _Marks> _transitMarks = {};
 
   /// This device's witness secret key, once read or drawn (§16.0).
@@ -737,6 +842,11 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   /// into the part of the budget that does not give way (§16.4 "there is no
   /// flooding eviction"). Unset, a pulled case is kept as before.
   String? Function(ModerationObject o) pulledCheck = (_) => null;
+
+  /// Whether a role pseudonym is one of this device's identities' (§16.5;
+  /// `ChannelModerationService` sets it). Unset, every registration counts
+  /// as another person's.
+  bool Function(Uint8List pseudonym)? ownPseudonym;
 
   /// [budgetsForTests] replaces the part sizes — only so that a smoke can
   /// fill a part without megabytes. [retention]: the periods of the
@@ -1033,14 +1143,18 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   }
 
   /// Identifiers held and — on a phone — carried in transit (E-24), newest
-  /// first, with the age this node states (a held one since this node
-  /// accepted it, one in transit since its identifier said it was new);
-  /// [sinceHours] keeps only those at most so old. What the cover stream
-  /// names (§5.5 rule 2) and the answer at an edge lists (`0x96`).
+  /// first, with the object's age: a held one from the earliest of two
+  /// attestations under different witness keys (§16.0 "An object's age
+  /// counts from the minute of the earliest of k = 2 attestations"), before
+  /// that since this node accepted it; one in transit since its identifier
+  /// said it was new. [sinceHours] keeps only those at most so old. What
+  /// the cover stream names (§5.5 rule 2), carries whole (`0x06`) and the
+  /// answer at an edge lists (`0x96`).
   List<DurableId> identifiers({int? sinceHours}) {
+    final now = _nowMinutes;
     final list = <(int, String, ModerationObject)>[
       for (final h in _held.values)
-        (_nowMinutes - h.acceptedMinutes, h.hashHex, h.object),
+        (_heldAgeMinutes(h, now), h.hashHex, h.object),
       for (final t in inTransit())
         (t.ageMinutes, bytesToHex(t.object.hash), t.object),
     ]..sort((a, b) {
@@ -1052,6 +1166,31 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
         if (sinceHours == null || age ~/ 60 <= sinceHours)
           object.id(ageHours: age ~/ 60),
     ];
+  }
+
+  /// The age in minutes at [now] the identifier of the held [h] names
+  /// ([identifiers]): from its attested minute, else from this node's
+  /// acceptance; an attested minute ahead of [now] names 0.
+  static int _heldAgeMinutes(_Held h, int now) {
+    final age =
+        now - (attestedMinute(h.marks.attestations) ?? h.acceptedMinutes);
+    return age < 0 ? 0 : age;
+  }
+
+  /// S462 MA-1 measurement (report S462-RCA-MOD-AGE O-1): one line when an
+  /// object this device built is released into the cover stream and when
+  /// it gets its attested minute — the minute, the attestations it keeps and
+  /// the age its identifier names. An event, never a clock.
+  void _traceOwnAge(String hashHex, String event) {
+    if (!traceOn) return;
+    final held = _held[hashHex];
+    if (held == null || !held.marks.built) return;
+    final since = attestedMinute(held.marks.attestations);
+    _log.trace('moderation: own ${hashHex.substring(0, 8)} '
+        '${ModerationKind.name(held.object.kind)} $event attestations '
+        '${held.marks.attestations.length} attested minute ${since ?? 'none'} '
+        'accepted minute ${held.acceptedMinutes} names age '
+        '${_heldAgeMinutes(held, _nowMinutes) ~/ 60}h');
   }
 
   /// The state root (§16.0; E-10 a): SHA-256 over the sorted 16-byte hashes
@@ -1138,7 +1277,14 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
 
   void _persistMarks(String hashHex) {
     final held = _held[hashHex];
-    if (held != null) _persistHeld(held);
+    if (held != null) {
+      _persistHeld(held);
+      return;
+    }
+    // §16.0 "Holders": carried "as if it held them" — a restart keeps the
+    // age.
+    final m = _transitMarks[hashHex];
+    if (m != null) _transit.mark(hashHex, _marksRow(m));
   }
 
   @override
@@ -1195,13 +1341,31 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
           '(valid ${valid.length}, foreign key $foreign) built ${m.built} '
           'coverOnly before ${m.coverOnly} spent $spent');
     }
-    if (spent) {
-      m.coverOnly = false;
-      m.asked.clear();
-    }
+    // §16.0 "From the cover stream" (D-204): a further fetch of an object
+    // fetched by naming is spent only once it brought an attestation under a
+    // witness key the holder does not keep yet; one that brought none, or
+    // only keys already kept, is not spent — the next namer not asked yet
+    // is fetched from.
+    final spentOnce = m.coverOnly == false &&
+        !m.built &&
+        !m.spent &&
+        m.asked.isNotEmpty &&
+        valid.any((a) => !m.attestations.any((b) => b.witnessKey == a.witnessKey));
+    if (spentOnce) m.spent = true;
+    if (spent) m.coverOnly = false;
     final before = attestedMinute(m.attestations);
-    if (_keep(h, o, m, [...m.attestations, ...valid]) || seen) {
+    if (_keep(h, o, m, [...m.attestations, ...valid]) || seen || spentOnce) {
       _persistMarks(h);
+    }
+    // §16.0 (S467 E-18): the namers asked stay asked until the object has
+    // its age — otherwise every naming of an object without an age would
+    // fetch it again from the same node.
+    if (attestedMinute(m.attestations) != null && m.asked.isNotEmpty) {
+      m.asked.clear();
+      _persistMarks(h);
+    }
+    if (traceOn && before == null && attestedMinute(m.attestations) != null) {
+      _traceOwnAge(h, 'attested');
     }
     _recheckAged(h, before);
   }
@@ -1270,6 +1434,9 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
           '${m.built} coverOnly ${m.coverOnly} kept '
           '${m.attestations.length}');
     }
+    if (traceOn && before == null && attestedMinute(m.attestations) != null) {
+      _traceOwnAge(h, 'attested');
+    }
     _recheckAged(h, before);
     return mine;
   }
@@ -1284,30 +1451,61 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     return attestations.any((a) => a.witnessKey != own);
   }
 
-  /// §16.0 "From the cover stream" (D-149): known only from the cover
-  /// stream (taken from it, or an own registration or report released into
-  /// it, [releasedToCover]), fewer than two witness keys, and — when
-  /// [namer] is given — [namer] not asked for it yet, unless this device
-  /// built the object.
+  /// §16.0 "From the cover stream" (D-149, S467 E-18/E-19): a held object
+  /// with fewer than two witness keys — known only from the cover stream
+  /// (taken from it, or an own registration or report released into it,
+  /// [releasedToCover]) or fetched from a node that kept fewer
+  /// ([coverOnly] `false` after [meet]) — and, when [namer] is given,
+  /// [namer] not asked for it yet, unless this device built the object.
+  /// An object fetched by naming is fetched once more until a further fetch
+  /// brought an attestation under a witness key not kept yet (§16.0, D-204;
+  /// [_Marks.spent]). An object never met nor taken from the
+  /// cover stream ([coverOnly] `null`, e.g. an own vote) is not fetched
+  /// again.
   @override
   bool lacksAttestations(DurableId id, {String? namer}) {
     _sweep();
     final m = _marksAt(bytesToHex(id.hash));
     return m != null &&
-        m.coverOnly == true &&
+        m.coverOnly != null &&
         attestedMinute(m.attestations) == null &&
+        !(m.coverOnly == false && !m.built && m.spent) &&
         (namer == null || m.built || !m.asked.contains(namer));
   }
 
   /// A further fetch of [id] from [namer] begins. It is not spent here:
-  /// only an attestation under another witness key ends the lack ([meet]);
-  /// [namer] is not asked for it again unless this device built it.
+  /// the age, or for an object fetched by naming a further fetch that
+  /// brought an attestation, ends the lack ([meet]); [namer] is not asked
+  /// for it again unless this device built it.
   @override
   void refetching(DurableId id, {String? namer}) {
     final h = bytesToHex(id.hash);
     final m = _marksAt(h);
-    if (m == null || m.coverOnly != true || namer == null) return;
+    if (m == null || namer == null || attestedMinute(m.attestations) != null) {
+      return;
+    }
     if (m.asked.add(namer)) _persistMarks(h);
+  }
+
+  /// §16.0 "From the cover stream" (S459 AW-1 a, E-23): the held objects
+  /// this device built that still lack an attestation under another witness
+  /// key while known only from the cover stream ([releasedToCover]) — the
+  /// edge fetches each once more from a neighbour that answers "same"
+  /// (`durable_questions.dart`). Only the kinds its builder attests
+  /// ([attestsOwn], D-149): never a vote, and never a consumption object,
+  /// also not one that came back whole through the cover stream (S472 N-2).
+  @override
+  List<DurableId> ownLacking(int channel) {
+    if (channel != kChannelModeration) return const [];
+    _sweep();
+    return [
+      for (final h in _held.values)
+        if (h.marks.built &&
+            h.marks.coverOnly == true &&
+            attestsOwn(h.object.kind) &&
+            attestedMinute(h.marks.attestations) == null)
+          h.object.id(),
+    ];
   }
 
   /// §16.0 "Its own" (D-149): this device built the object of [hashHex] —
@@ -1328,8 +1526,10 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   /// registration or report released into the cover stream
   /// (`ModerationCover._release`) reaches others there, and nothing comes
   /// back — the cover stream has no way back, holders that fetch it from
-  /// the builder do not attest it, and it is fed in, never deposited
-  /// (§16.5 "Feed-in"). Its builder therefore knows its attestations only
+  /// the builder do not attest it, and a report is fed in, never deposited
+  /// (§16.5 "Feed-in"); a registration comes here only when it was handed in
+  /// before registrations were deposited (D-212). Its builder therefore
+  /// knows its attestations only
   /// as one that knows the object from the cover stream: it fetches it once
   /// more from the next node that names it, the same node again too, until
   /// an attestation under another witness key arrives ([meet]). Never a
@@ -1346,6 +1546,7 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     if (held.marks.coverOnly != null) return;
     held.marks.coverOnly = true;
     _persistHeld(held);
+    _traceOwnAge(held.hashHex, 'released');
   }
 
   /// The kinds the device that built them attests itself (§16.0 "Its own":
@@ -1623,8 +1824,12 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     }
     if (ModerationKind.languageBound(o.kind)) {
       if (r.languages.isEmpty) return _reject(hashHex, 'no language');
-      // E-20 N-6 a: an own object is held in any language.
-      if (phone && !own && !_ofHeldLanguage(r.languages)) {
+      // E-20 N-6 a: an own object is held in any language; so is the
+      // registration another own device deposited (§16.0 "Holders").
+      if (phone &&
+          !own &&
+          !_ofHeldLanguage(r.languages) &&
+          _ownRegistration(o) == null) {
         _notHeldAdd(hashHex, o.kindSize, r.languages);
         return const ModerationAdmission.notHeld('of another language');
       }
@@ -1640,15 +1845,48 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     // there too once the newcomer is kept.
     final fate = _fateOf(o, _retention);
     _Held? replaced;
+    RegistrationSibling? sibling;
     final slot = fate.slot;
     if (slot != null) {
       final current = _held[_slots[slot] ?? ''];
       if (current != null) {
         if (_fate(current).rank >= fate.rank) {
-          return _reject(hashHex,
-              'not newer than the held ${ModerationKind.name(o.kind)}');
+          final came = !own && _fate(current).rank == fate.rank
+              ? _ownRegistration(o)
+              : null;
+          if (came == null) {
+            return _reject(hashHex,
+                'not newer than the held ${ModerationKind.name(o.kind)}');
+          }
+          // §16.5: two own devices deposited different objects of one
+          // generation. The own first generation without an age gives way,
+          // and an own registration anew gives way to a renewal; the one
+          // held notes what the other named, for the next generation.
+          final was = Registration.parse(current.object.body)!;
+          final gives = current.marks.built &&
+              was.isFirst &&
+              (attestedMinute(current.marks.attestations) == null ||
+                  !came.isFirst);
+          final beside = _besides(current.sibling, gives ? was : came);
+          if (!gives) {
+            current.sibling = beside;
+            _persistHeld(current);
+            return _reject(hashHex, 'beside the held own registration');
+          }
+          sibling = beside;
+          _evict(current, 'gave way to another own registration');
+        } else {
+          // §16.3: "the language never changes (§24.3), and a holder refuses
+          // a renewal that names another language".
+          if (o.kind == ModerationKind.directoryEntry) {
+            final was = DirectoryEntry.parse(current.object.body)?.language;
+            if (was != null && !r.languages.contains(was)) {
+              return _reject(
+                  hashHex, 'another language than the held directory entry');
+            }
+          }
+          replaced = current;
         }
-        replaced = current;
       }
     }
     final today = _today;
@@ -1665,7 +1903,8 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
       day = since ~/ Duration.minutesPerDay;
     }
     final h = _Held(o, hashHex, _nowMinutes, day, carriedMarks)
-      ..fate = fate;
+      ..fate = fate
+      ..sibling = sibling;
     // Out of the transit before it counts as held: one object, counted once
     // in its part.
     _transitDrop(hashHex);
@@ -1691,6 +1930,28 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     }
     return const ModerationAdmission.kept();
   }
+
+  /// [o] as a registration of a pseudonym of this device's identities, or
+  /// `null`. Only an own device can sign one (§16.5 "Key validity").
+  Registration? _ownRegistration(ModerationObject o) {
+    if (o.kind != ModerationKind.registration) return null;
+    final r = Registration.parse(o.body);
+    return r != null && ownPseudonym?.call(r.pseudonym) == true ? r : null;
+  }
+
+  /// [prior] and the registration [r] beside the held one, together.
+  static RegistrationSibling _besides(
+          RegistrationSibling? prior, Registration r) =>
+      (
+        languages: {...?prior?.languages, ...r.languages}.toList()..sort(),
+        over18: (prior?.over18 ?? true) && r.over18,
+        juryOptIn: (prior?.juryOptIn ?? true) && r.juryOptIn,
+      );
+
+  /// What own devices deposited beside the held registration of [pseudonym]
+  /// in the same generation (§16.5), or `null`.
+  RegistrationSibling? registrationSiblingOf(Uint8List pseudonym) =>
+      _held[_slots['r:${bytesToHex(pseudonym)}'] ?? '']?.sibling;
 
   // ── A case fetched to check a verdict (§16.0 "Not held") ──────────────
 
@@ -1731,17 +1992,133 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     return true;
   }
 
-  /// A held object a later check refuses for good — on a phone a verdict,
-  /// a closure with proof or a plausibility verdict that its fetched case
-  /// refuses (§16.4 "A verdict on a phone": "A verdict the check refuses is
-  /// rejected"): out of the holdings and into the rejected set, never
-  /// fetched or named again (§16.0 "Rejected identifiers"). [hash]: the
-  /// SHA-256 of the frame or its 16 B identifier hash. Whether it was held.
+  /// A held object a later check refuses for good — a verdict, a closure
+  /// with proof or a plausibility verdict that its case refuses, on a phone
+  /// (the case fetched for it) and on a desktop (the case arrived after it;
+  /// §16.4 "A verdict on a phone": "A verdict the check refuses is
+  /// rejected"), or a case of the stock that does not hold: out of the
+  /// holdings and into the rejected set, never fetched or named again (§16.0
+  /// "Rejected identifiers"). [hash]: the SHA-256 of the frame or its 16 B
+  /// identifier hash. Whether it was held.
   bool rejectHeld(Uint8List hash, String reason) {
     final held = _held[_hex16(hash)];
     if (held == null) return false;
     _evict(held, reason);
     return true;
+  }
+
+  // ── Checked against its case (§16.4 "A verdict on a phone") ───────────
+
+  /// Whether the held object [hash] was checked whole against its case here.
+  bool isChecked(Uint8List hash) => _held[_hex16(hash)]?.checked ?? false;
+
+  /// What the checked verdict [hash] keeps of its case, or `null`.
+  CheckedFacts? factsOf(Uint8List hash) => _held[_hex16(hash)]?.facts;
+
+  /// The held object [hash] was checked whole against its case: remembered
+  /// with it, because the case leaves and the verdict stays (§16.4
+  /// "Procedure duration"). [facts]: what a jury verdict keeps of the case.
+  void markChecked(Uint8List hash, {CheckedFacts? facts}) {
+    final h = _held[_hex16(hash)];
+    if (h == null) return;
+    h.checked = true;
+    h.facts ??= facts;
+    _persistHeld(h);
+  }
+
+  /// The state of the rules under which the check of the stock passed the held
+  /// case [hash]; 0 when none did — also for a row an earlier version wrote.
+  int caseRulesOf(Uint8List hash) => _held[_hex16(hash)]?.caseRules ?? 0;
+
+  /// The check of the stock passed the held case [hash] under [rules]:
+  /// remembered with it, so that the next start does not check it again.
+  void markCaseRules(Uint8List hash, int rules) {
+    final h = _held[_hex16(hash)];
+    if (h == null || h.caseRules == rules) return;
+    h.caseRules = rules;
+    _persistHeld(h);
+  }
+
+  /// Whether the held temp-hide object or quorum proof [hash] was valid here
+  /// once.
+  bool quorumSeen(Uint8List hash) => _held[_hex16(hash)]?.quorumSeen ?? false;
+
+  /// The held temp-hide object or quorum proof [hash] is valid here: every
+  /// named report held, aged and in order, every reporter qualified (§16.6
+  /// "Until a checker holds every report the proof names …"). Remembered with
+  /// it: a later generation of a reporter's registration does not take that
+  /// back (§16.5 "takes effect from that generation on"). Whether it is new.
+  bool markQuorumSeen(Uint8List hash) {
+    final h = _held[_hex16(hash)];
+    if (h == null || h.quorumSeen) return false;
+    h.quorumSeen = true;
+    _persistHeld(h);
+    return true;
+  }
+
+  /// Whether this device built the held object [hash].
+  bool builtHere(Uint8List hash) =>
+      _held[_hex16(hash)]?.marks.built ?? false;
+
+  /// The held directory entry of [channelIdHex] — the one in its slot
+  /// (§16.3: replaced only by one with a higher counter).
+  ModerationObject? directoryEntryOf(String channelIdHex) =>
+      _held[_slots['d:$channelIdHex'] ?? '']?.object;
+
+  /// Writes the changed [factsOf] the held object [hash].
+  void saveFacts(Uint8List hash) {
+    final h = _held[_hex16(hash)];
+    if (h != null) _persistHeld(h);
+  }
+
+  /// The minute the age of [hash] counts from as the periods count it (live:
+  /// the start of its UTC day), or `null` while it has no age.
+  int? countedMinuteOf(Uint8List hash) {
+    final m = _marksAt(_hex16(hash));
+    final since = m == null ? null : attestedMinute(m.attestations);
+    return since == null ? null : _retention.startOf(since);
+  }
+
+  /// The minute this device accepted the held object [hash], counted as
+  /// [countedMinuteOf]; `null` when it is not held.
+  int? acceptedMinuteOf(Uint8List hash) {
+    final h = _held[_hex16(hash)];
+    return h == null ? null : _retention.startOf(h.acceptedMinutes);
+  }
+
+  /// Called before an object leaves the holdings, all of one retention
+  /// before the first of them goes; may be called twice for one object.
+  void Function(ModerationObject leaving)? onLeaving;
+
+  /// Set by the desk: a verdict, a closure with proof or a plausibility
+  /// verdict with votes ends its procedure only once it is checked ("Until it
+  /// has checked it, the verdict has no effect", §16.4). Without a desk every
+  /// one ends it.
+  bool endsOnlyChecked = false;
+
+  // ── Spent reports (§16.4 "The case") ──────────────────────────────────
+
+  /// Whether the report [reportHashHex] (SHA-256 of its frame) was carried in
+  /// a closed case that has left this device.
+  bool isSpent(String reportHashHex) => _spent.containsKey(reportHashHex);
+
+  /// All of them. Those of a closed case still held here are read from it.
+  Set<String> get spentReports => _spent.keys.toSet();
+
+  /// The reports of a closed case that leaves this device: "a report carried
+  /// in a closed case is spent and does not count again" (§16.4), also once
+  /// nothing here names the case any more.
+  void markSpent(Iterable<String> reportHashesHex) {
+    for (final h in reportHashesHex) {
+      if (_spent.containsKey(h)) continue;
+      _spent[h] = _nowMinutes;
+      _put(DeviceStore.areaModerationSpent, h, {'t': _nowMinutes});
+    }
+    while (_spent.length > kSpentAtMost) {
+      final oldest = _spent.keys.first;
+      _spent.remove(oldest);
+      _forget(DeviceStore.areaModerationSpent, oldest);
+    }
   }
 
   // ── Retention (§16.4 "Procedure duration") ────────────────────────────
@@ -1775,9 +2152,12 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     final starts = <String, int>{};
     final roundToCase = <String, String>{};
     final loose = <String, String>{};
+    final placements = <String, Map<String, int>>{}; // procedure → case → day
     for (final h in _held.values) {
       final f = _fate(h);
       final m = f.member;
+      final p = f.procedure;
+      if (p != null && m != null) (placements[p] ??= {})[m] = f.day;
       if (f.start && m != null) {
         final a = _ageOf(h);
         final s = starts[m];
@@ -1799,8 +2179,13 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
       final f = _fate(h);
       final id = f.ends;
       if (id == null) continue;
+      // An unchecked verdict ends nothing. A closure whose proof is unchecked
+      // is worth one without a proof ([guarded]): it counts by its age, from
+      // the deadline on (§16.4 "Precedence", `closureEffective`).
+      final unchecked = endsOnlyChecked && !f.guarded && !h.checked;
+      if (unchecked && f.verdictEnd) continue;
       final age = _ageOf(h);
-      final at = f.guarded
+      final at = f.guarded || unchecked
           ? _max(age, (starts[id] ?? age) + _retention.deadlineMinutes)
           : age;
       final prior = ends[id];
@@ -1808,6 +2193,30 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
           (f.verdictEnd && !prior.$2) ||
           (f.verdictEnd == prior.$2 && at < prior.$1)) {
         ends[id] = (at, f.verdictEnd);
+      }
+    }
+    // §16.4 "The case": a placement that yields leaves with the one that
+    // holds (`CaseFile.holdsAgainst`: the earlier day, then the smaller hash).
+    for (final days in placements.values) {
+      if (days.length < 2) continue;
+      final order = days.keys.toList()
+        ..sort((a, b) {
+          final d = days[a]!.compareTo(days[b]!);
+          return d != 0 ? d : a.compareTo(b);
+        });
+      final end = ends[order.first];
+      if (end == null) continue;
+      for (final id in order.skip(1)) {
+        ends.putIfAbsent(id, () => end);
+      }
+    }
+    // One that arrives after its closed procedure has left — every report of
+    // it is spent — leaves its retention after its own age.
+    for (final h in _held.values) {
+      final f = _fate(h), m = f.member;
+      if (m == null || f.reports.isEmpty || ends.containsKey(m)) continue;
+      if (f.reports.every(_spent.containsKey)) {
+        ends[m] = (starts[m] ?? _ageOf(h), false);
       }
     }
     final out = <_Held>[];
@@ -1826,6 +2235,16 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
       if (id == null) continue;
       final end = ends[id];
       if (end != null && now >= end.$1 + _retention.closedMinutes) out.add(h);
+    }
+    for (final h in out) {
+      if (h.object.kind != ModerationKind.caseFile) continue;
+      final c = CaseFile.parse(h.object.body);
+      if (c != null) markSpent(c.reportHashes);
+    }
+    // Told of all before the first goes: what one leaves behind may need
+    // another of the same procedure.
+    for (final h in out) {
+      onLeaving?.call(h.object);
     }
     for (final h in out) {
       _evict(h, 'retention over');
@@ -1972,6 +2391,7 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   }
 
   void _evict(_Held h, String reason) {
+    onLeaving?.call(h.object);
     _drop(h);
     _reject(h.hashHex, reason);
   }
@@ -2076,22 +2496,44 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
   /// the cover stream (B11; both absent before); `'x'`: what it carries,
   /// as its appendix (base64; K2b, absent when it carries nothing); `'o'`:
   /// built on this device, `'n'`: the namers asked for a further fetch
-  /// (K11, D-149; absent when not built / none asked); `'p'`, `'l'`: a
+  /// (K11, D-149; absent when not built / none asked); `'s'`: the one
+  /// further fetch of an object fetched by naming is spent (S467 E-69,
+  /// absent otherwise — older versions ignore it); `'p'`, `'l'`: a
   /// registration's [_Held.priorRenewedAtMinute] and
-  /// [_Held.lapsedFromMinute] (§16.5 lapse rule; absent when `null`).
+  /// [_Held.lapsedFromMinute] (§16.5 lapse rule; absent when `null`); `'v'`:
+  /// checked whole against its case, `'vf'`: what a checked jury verdict
+  /// keeps of the case ([CheckedFacts]; both absent otherwise — older
+  /// versions ignore them); `'cr'`: a case's [_Held.caseRules] (absent when
+  /// 0 — an older version ignores it and writes the row without it); `'q'`:
+  /// [_Held.quorumSeen] (absent otherwise, ignored alike); `'fk'`: an own
+  /// registration's [_Held.sibling] (absent otherwise, ignored alike).
   void _persistHeld(_Held h) => _put(DeviceStore.areaModerationObjects, h.hashHex, {
         'b': base64Encode(h.object.bytes),
         'a': h.acceptedMinutes,
         'd': h.firstAcceptanceDay,
-        if (h.marks.attestations.isNotEmpty)
-          'w': [for (final a in h.marks.attestations) base64Encode(a.bytes)],
-        if (h.marks.coverOnly != null) 'c': h.marks.coverOnly,
+        ..._marksRow(h.marks),
         if (h.carried != null) 'x': base64Encode(h.carried!.appendix),
         if (h.marks.built) 'o': true,
-        if (h.marks.asked.isNotEmpty) 'n': h.marks.asked.toList(),
         if (h.priorRenewedAtMinute != null) 'p': h.priorRenewedAtMinute,
         if (h.lapsedFromMinute != null) 'l': h.lapsedFromMinute,
+        if (h.checked) 'v': true,
+        if (h.facts != null) 'vf': h.facts!.toJson(),
+        if (h.caseRules != 0) 'cr': h.caseRules,
+        if (h.quorumSeen) 'q': true,
+        if (h.sibling case final s?)
+          'fk': {'l': s.languages, 'o': s.over18, 'j': s.juryOptIn},
       });
+
+  /// The `'fk'` of a loaded row; damaged, there is none.
+  static RegistrationSibling? _siblingOf(Object? v) {
+    if (v is! Map) return null;
+    final l = v['l'], o = v['o'], j = v['j'];
+    if (l is! List || o is! bool || j is! bool) return null;
+    final languages = l.whereType<String>().toList();
+    return languages.isEmpty
+        ? null
+        : (languages: languages, over18: o, juryOptIn: j);
+  }
 
   /// The carried object of a loaded row (`'x'`), checked again as on a
   /// fetch; a row whose appendix no longer fits carries nothing.
@@ -2103,6 +2545,18 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     if (c != null) _takeCarried(h, c);
   }
 
+  /// The marks a held object's row and a row of the transit share
+  /// ([ModerationTransit.kMarkKeys]; read by [_marksOf]). [_Marks.built]
+  /// stands in the held row alone: in a row of the transit `'o'` is the
+  /// origin.
+  static Map<String, dynamic> _marksRow(_Marks m) => {
+        if (m.attestations.isNotEmpty)
+          'w': [for (final a in m.attestations) base64Encode(a.bytes)],
+        if (m.coverOnly != null) 'c': m.coverOnly,
+        if (m.asked.isNotEmpty) 'n': m.asked.toList(),
+        if (m.spent) 's': true,
+      };
+
   static _Marks _marksOf(Map<String, dynamic> row) {
     final w = row['w'], n = row['n'];
     return _Marks([
@@ -2111,7 +2565,7 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
           ?DurableAttestation.parse(base64Decode(s)),
     ], row['c'] as bool?, {
       if (n is List) ...n.whereType<String>(),
-    }, row['o'] == true);
+    }, row['o'] == true, row['s'] == true);
   }
 
   void _put(String area, String key, Map<String, dynamic> value) {
@@ -2169,6 +2623,13 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
       for (final e in db.loadArea(DeviceStore.areaModerationRejected).entries) {
         _rejected[e.key] = (e.value['t'] as num?)?.toInt() ?? 0;
       }
+      final spent = [
+        for (final e in db.loadArea(DeviceStore.areaModerationSpent).entries)
+          (hash: e.key, minute: (e.value['t'] as num?)?.toInt() ?? 0),
+      ]..sort((a, b) => a.minute.compareTo(b.minute));
+      for (final s in spent) {
+        _spent[s.hash] = s.minute;
+      }
       for (final e in db.loadArea(DeviceStore.areaModerationNotHeld).entries) {
         final k = (e.value['k'] as num?)?.toInt();
         if (k == null) continue;
@@ -2188,7 +2649,12 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
               (e.value['d'] as num?)?.toInt() ?? accepted ~/ (24 * 60),
               _marksOf(e.value))
             ..priorRenewedAtMinute = (e.value['p'] as num?)?.toInt()
-            ..lapsedFromMinute = (e.value['l'] as num?)?.toInt();
+            ..lapsedFromMinute = (e.value['l'] as num?)?.toInt()
+            ..checked = e.value['v'] == true
+            ..facts = CheckedFacts.read(e.value['vf'])
+            ..caseRules = (e.value['cr'] as num?)?.toInt() ?? 0
+            ..quorumSeen = e.value['q'] == true
+            ..sibling = _siblingOf(e.value['fk']);
           _index(h);
           _loadCarried(h, e.value['x']);
         } catch (_) {/* skip a damaged row */}
@@ -2206,6 +2672,10 @@ class ModerationStore implements DurableAttesting, DurableAppendix {
     }
     for (final e in _transit.entries) {
       _countTransit(e.object, 1);
+      if (e.marks.isEmpty) continue;
+      try {
+        _transitMarks[e.hashHex] = _marksOf(e.marks)..minute = e.takenMinutes;
+      } catch (_) {/* damaged marks: carried without them */}
     }
   }
 }

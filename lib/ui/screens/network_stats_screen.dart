@@ -4,31 +4,29 @@ import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/ipc/ipc_client.dart';
 import 'package:cleona/core/stats/network_stats.dart';
 import 'package:cleona/core/service/service_interface.dart';
+import 'package:cleona/core/util/uplink_state.dart'
+    show kConnectionCellular, kConnectionEthernet, kConnectionVpn, kConnectionWlan;
 import 'package:cleona/ui/components/connection_sheet.dart';
+import 'package:cleona/ui/components/readiness_history_chart.dart';
 
-/// The network statistics — five sections, ordered by the three questions
-/// that a user really has:
+/// The network statistics — v4_2 Chapter 25, one section per paragraph:
 ///
-///   1. **Connection** — "am I connected?"
-///   2. **Delivery** — "does my mail arrive?"
-///   3. **Faults** — "what is the cause if not?"
-///   4. Data usage — what it costs
-///   5. Contribution for others — what this device carries for the network
+///   1. Readiness and delivery layer (§25.4) — with the history
+///   2. Own traffic (§25.5)
+///   3. Contribution (§25.6)
+///   4. Neighbours (§25.7)
+///   5. Durable-object class (§25.8)
+///   6. Plane D, separate and labeled (§25.9)
 ///
-/// ── WHY REORDERED AND NOT JUST SHORTENED (S360, 01.09.2026) ────
+/// ── WHAT FELL WITH S461 ─────────────────────────────────────────────
 ///
-/// The old structure ("Network Health", "Data Usage", "Relay
-/// Contribution", "Connection Details") was the structure of the
-/// V3 DATA STRUCTURE: four sections that only belonged together because
-/// four V3 components supplied them — routing table, transport,
-/// fragment store, NAT traversal. All four were deleted with the CUT of
-/// 31.08.
+/// The tiles of the replaced V4.1 layer (entry records, slots, assembler,
+/// control queue, blind placements) and the "relay" tiles without a writer
+/// under mycelium (B-1). A group without a source on this device is not
+/// shown (§25.2 rule 4: "show nothing that is not substantiated").
 ///
-/// Since then twelve tiles showed a 0 that looked like a measurement.
-/// The owner on 01.09.: "Remove everything that delivers numbers about V 3 and
-/// replace it with correspondingly meaningful information about v4."
-///
-/// Draft and field table: `docs/v4-redesign/S360-netzstatistik-v41.md`.
+/// Callers wrap it in `SafeArea(top: false, …)` (work rule 6):
+/// `home_screen.dart`, `settings_screen.dart`, `main.dart`.
 class NetworkStatsScreen extends StatefulWidget {
   final ICleonaService service;
   const NetworkStatsScreen({super.key, required this.service});
@@ -40,13 +38,8 @@ class NetworkStatsScreen extends StatefulWidget {
 class _NetworkStatsScreenState extends State<NetworkStatsScreen> {
   NetworkStats _stats = const NetworkStats();
 
-  /// §22.7 — read along at the 5-s cadence like the other metrics.
-  ///
-  /// It does NOT come from [NetworkStats]: the collection there is the
-  /// V3 network statistics, the readiness arises in the
-  /// V4.1 delivery layer and stands directly on the service interface
-  /// (`ICleonaService.readinessState`). Routing it through the statistics
-  /// would mean keeping it a second time.
+  /// §22.7 — read along at the 5-s cadence; it stands directly on the
+  /// service interface (`ICleonaService.readinessState`).
   String _readiness = kReadinessSearching;
   Timer? _refreshTimer;
 
@@ -54,7 +47,7 @@ class _NetworkStatsScreenState extends State<NetworkStatsScreen> {
   void initState() {
     super.initState();
     _refresh();
-    // Auto-refresh every 5 seconds
+    // §25: the page updates itself every 5 s — a local read, no traffic.
     _refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) => _refresh());
   }
 
@@ -83,130 +76,107 @@ class _NetworkStatsScreenState extends State<NetworkStatsScreen> {
   @override
   Widget build(BuildContext context) {
     final locale = AppLocale.read(context);
-    final colorScheme = Theme.of(context).colorScheme;
-    // `null` = the delivery layer has no such number: the tile and the
-    // reachability line are left out — a 0 there would be a claim (§25.2
-    // rule 4).
-    final syncPartnersInbound = widget.service.syncPartnersInbound;
-
+    final cs = Theme.of(context).colorScheme;
+    final s = _stats;
+    // One child per section, at a fixed index: a ListView keeps the offset
+    // of an INDEX, so a neighbour row added above the viewport (5-s refresh)
+    // moved everything the user was reading down by one row.
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 8),
       children: [
-        // ── Section 1: Connection ──────────────────────────────────
-        _SectionHeader(locale.get('stats_network_health')),
-        // §25.4: the health badge maps the READINESS 1:1
-        // ("The badge mirrors the readiness state 1:1 and applies no
-        // threshold logic of its own"). Before, it drew from
-        // `NetworkStats.healthLevel`, i.e. from two thresholds on a
-        // peer count (>= 10 / >= 3). §25.4 rejects exactly that: "many sync
-        // partners in the same island are not deliverable."
-        _HealthBadge(readiness: _readiness),
-        const SizedBox(height: 8),
-        // §25.4 section 1, header line: the readiness is the
-        // lead metric of the dashboard, and the hint below says what
-        // is still missing — before `ready` the app reports progress, not
-        // success (§22.7.1).
+        _section(_readinessSection(locale, cs, s)),
+        _section([const Divider(), ..._trafficSection(locale, cs, s)]),
+        _section([const Divider(), ..._contributionSection(locale, cs, s)]),
+        _section([
+          if (s.neighbourAggregates != null) ...[
+            const Divider(),
+            ..._neighbourSection(locale, s),
+          ],
+        ]),
+        _section([
+          if (s.durable case final d?) ...[
+            const Divider(),
+            ..._durableSection(locale, cs, d),
+          ],
+        ]),
+        _section([const Divider(), _planeDSection(locale, cs, s)]),
+        const SizedBox(height: 16),
+      ],
+    );
+  }
+
+  Widget _section(List<Widget> children) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: children,
+      );
+
+  String _of(AppLocale l, Object x, Object y) =>
+      l.tr('stats_x_of_y', {'x': '$x', 'y': '$y'});
+
+  Widget _note(BuildContext context, String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Text(
+          text,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+        ),
+      );
+
+  // ── §25.4 ───────────────────────────────────────────────────────────
+  List<Widget> _readinessSection(AppLocale l, ColorScheme cs, NetworkStats s) {
+    final syncPartnersInbound = widget.service.syncPartnersInbound;
+    final f = s.families;
+    return [
+      _SectionHeader(l.get('stats_section_readiness')),
+      // §25.4: the badge mirrors the readiness state 1:1 — the lead metric,
+      // shown once; the hint says what is still missing (§22.7.1).
+      _HealthBadge(readiness: _readiness),
+      _note(
+          context,
+          switch (_readiness) {
+            kReadinessReady => l.get('readiness_ready_hint'),
+            kReadinessConnecting => l.get('readiness_connecting_hint'),
+            _ => l.get('readiness_searching_hint'),
+          }),
+      if (s.timeInState case final t?)
         _StatTile(
-          icon: Icons.verified,
-          label: locale.get('stats_readiness'),
-          value: switch (_readiness) {
-            kReadinessReady => locale.get('readiness_ready'),
-            kReadinessConnecting => locale.get('readiness_connecting'),
-            _ => locale.get('readiness_searching'),
-          },
-          color: _readinessColor(_readiness, colorScheme),
+          icon: Icons.hourglass_top,
+          label: l.get('stats_time_in_state'),
+          value: _formatDuration(t),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Text(
-            switch (_readiness) {
-              kReadinessReady => locale.get('readiness_ready_hint'),
-              kReadinessConnecting => locale.get('readiness_connecting_hint'),
-              _ => locale.get('readiness_searching_hint'),
-            },
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-          ),
+      // §25.4 "Answering neighbours … against the optimum of 32". The colour
+      // belongs to the readiness, not to the number (§22.7.3).
+      _LeadStatTile(
+        icon: Icons.call_split,
+        label: l.get('stats_answering_neighbours'),
+        value: _of(l, widget.service.independentSyncPartners, kNeighbourOptimum),
+        note: l.get('stats_answering_neighbours_note'),
+        color: readinessColor(_readiness, cs),
+        onTap: () => showConnectionSheet(context, widget.service),
+      ),
+      if (f != null && (f.socket4 || f.socket6))
+        _StatTile(
+          icon: Icons.lan,
+          label: l.get('stats_address_families'),
+          value: [
+            if (f.socket4) 'IPv4: ${f.answering4}',
+            if (f.socket6) 'IPv6: ${f.answering6}',
+          ].join(' · '),
+          note: l.get('stats_address_families_note'),
         ),
-        // §25.4 "Answering neighbours": the number `ready` hinges on, and the
-        // outbound half of E-41. One tile: under three names (variant B of
-        // 02.09.2026, whose "independent" number §22.7.1 has abolished) the
-        // same getter stood here twice since S405. It leads to its own list
-        // (§25.7), so the number and the list cannot disagree.
-        //
-        // THE COLOUR BELONGS TO THE READINESS (§25.4: "the badge mirrors the
-        // readiness state 1:1") — only this tile carries `_readinessColor`.
-        _LeadStatTile(
-          icon: Icons.call_split,
-          label: locale.get('stats_answering_neighbours'),
-          value: '${widget.service.independentSyncPartners}',
-          note: locale.get('stats_answering_neighbours_note'),
-          color: _readinessColor(_readiness, colorScheme),
-          onTap: () => showConnectionSheet(context, widget.service),
+      // E-41: the inbound half — whether anyone reached this node from outside.
+      if (syncPartnersInbound != null) ...[
+        _StatTile(
+          icon: Icons.south_west,
+          label: l.get('stats_inbound_addresses'),
+          value: '$syncPartnersInbound',
         ),
-        // E-41: the inbound half, separate. It counts distinct open-network
-        // addresses that reached this node unasked (`board_proof.dart`), not
-        // neighbours — it tells a user behind CGNAT/DS-Lite whether anyone
-        // reaches them from outside.
-        if (syncPartnersInbound != null)
-          _StatTile(
-            icon: Icons.south_west,
-            label: locale.get('stats_inbound_addresses'),
-            value: '$syncPartnersInbound',
-          ),
-        // §25.4: what the incoming number MEANS — "states how much the
-        // node contributes for others; a precondition for inbound calls".
-        // As a subordinate line under the number, not as its own traffic light: the
-        // colouring of this section belongs to the readiness (§25.4,
-        // "the badge mirrors the readiness state 1:1"), and "not
-        // reachable" is the normal case behind CGNAT/DS-Lite, not an
-        // error. Therefore deliberately `onSurfaceVariant` and no
-        // error colour (decision variant C, 2026-08-30).
-        if (syncPartnersInbound != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text(
-              '${locale.get(syncPartnersInbound > 0 ? 'reach_inbound_yes' : 'reach_inbound_no')}'
-              ' \u2014 ${locale.get('reach_inbound_explain')}',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-            ),
-          ),
-        // §25.9 "UPnP/PCP status" (S447 B-2): IPv4 EVIDENCED behind
-        // CGNAT/DS-Lite (`RouterReport.carrierNat`) — a forward at the own
-        // router cannot help over IPv4; IPv6 carries. No colour of its own,
-        // like the line above: it is the normal case on mobile data.
-        if (_stats.router?.carrierNat ?? false)
-          Padding(
-            key: const ValueKey('stats-cgnat-note'),
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text(
-              locale.get('nat_wizard_cgnat_info'),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-            ),
-          ),
-        // §25.9 "UPnP/PCP status" (S447 B-2): what the own router answered
-        // to the request for a forward, per address family — so a user sees
-        // THAT it refused, not only that nobody reached them.
-        if (_stats.router case final r?)
-          KeyedSubtree(
-            key: const ValueKey('stats-router-answer'),
-            child: _StatTile(
-              icon: Icons.router,
-              label: locale.get('port_mapping_title'),
-              value: 'IPv4: ${locale.get(_routerAnswerKey(r.ipv4))} · '
-                  'IPv6: ${locale.get(_routerAnswerKey(r.ipv6))}',
-            ),
-          ),
-        // §25.9 (S440 F13, owner E-3 "6c"): the callability assistant from
-        // the line of the question "does anyone reach me from outside?".
-        // Opening it by hand lifts an earlier "later"/"never"
-        // (`requestNatWizard`). Always offered — also when reachable, the
-        // user may want to check the rule.
+        // The one allowed threshold (§22.7.3): it chooses a text, no colour.
+        _note(context,
+            '${l.get(syncPartnersInbound > 0 ? 'reach_inbound_yes' : 'reach_inbound_no')} — ${l.get('reach_inbound_explain')}'),
+        // §25.9: the assistant is opened from the inbound line (§25.4).
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: Padding(
@@ -214,318 +184,453 @@ class _NetworkStatsScreenState extends State<NetworkStatsScreen> {
             child: TextButton.icon(
               key: const ValueKey('stats-open-nat-wizard'),
               icon: const Icon(Icons.router),
-              label: Text(locale.get('nat_wizard_open')),
+              label: Text(l.get('nat_wizard_open')),
               onPressed: widget.service.requestNatWizard,
             ),
           ),
         ),
-        // §25.4 lists the DATA-SAVING MODE as a metric of this section
-        // ("Data-saving mode | §22.6, §5.4 | active/inactive"), and
-        // §24.4.2 turns it into the requirement: "a visible state, not a
-        // setting buried in a submenu". Here it is fulfilled — the
-        // switch in the settings is the action, THIS line
-        // is the state.
-        //
-        // The value comes directly from the service interface, like the
-        // partner counts above; the 5-s cadence of `_refresh` redraws
-        // the view anyway.
+      ],
+      if (s.settlingMeasurable || s.settlingTime != null)
         _StatTile(
-          icon: Icons.data_saver_on,
-          label: locale.get('datasaver_title'),
-          value: locale.get(widget.service.dataSaverActive
-              ? 'datasaver_state_on'
-              : 'datasaver_state_off'),
-          color: widget.service.dataSaverActive ? Colors.orange : null,
+          icon: Icons.flag,
+          label: l.get('stats_settling_time'),
+          value: s.settlingTime == null
+              ? l.get('stats_not_yet_reached')
+              : _formatDuration(s.settlingTime!),
         ),
-        // §24.4.2: the consequence stands NEXT TO the state, not behind a
-        // question mark.
+      _StatTile(
+        icon: Icons.mark_email_read,
+        label: l.get('stats_delivery_latency'),
+        value: s.latencyMedian == null
+            ? l.get('stats_no_measurement')
+            : l.tr('stats_latency_value', {
+                'median': _formatLatency(s.latencyMedian!),
+                'count': '${s.latencyCount}',
+              }),
+      ),
+      _StatTile(
+        icon: Icons.settings_ethernet,
+        label: l.get('stats_connection_type'),
+        value: l.get(switch (s.connectionType) {
+          kConnectionWlan => 'stats_conn_wlan',
+          kConnectionEthernet => 'stats_conn_ethernet',
+          kConnectionVpn => 'stats_conn_vpn',
+          kConnectionCellular => 'stats_conn_cellular',
+          _ => 'stats_unknown',
+        }),
+      ),
+      // §25.4 / §24.4.2: the data-saving mode as a visible state, with its
+      // consequence next to it.
+      _StatTile(
+        icon: Icons.data_saver_on,
+        label: l.get('datasaver_title'),
+        value: l.get(widget.service.dataSaverActive
+            ? 'datasaver_state_on'
+            : 'datasaver_state_off'),
+        color: widget.service.dataSaverActive ? Colors.orange : null,
+      ),
+      _note(context, l.get('datasaver_consequence')),
+      _StatTile(
+        icon: Icons.timer,
+        label: l.get('stats_uptime'),
+        value: _formatDuration(s.uptime),
+      ),
+      // B-3: the status in 34 languages, no fixed English text.
+      _StatTile(
+        icon: Icons.circle,
+        label: l.get('stats_status'),
+        value: l.get(
+            s.isRunning ? 'stats_status_running' : 'stats_status_stopped'),
+        color: s.isRunning ? Colors.green : cs.error,
+      ),
+      _SubHeader(l.get('stats_history')),
+      if (s.history.isEmpty)
+        _note(context, l.get('stats_history_empty'))
+      else ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: ReadinessHistoryChart(
+            key: const ValueKey('stats-history-chart'),
+            points: s.history,
+            now: DateTime.now(),
+            readyColor: readinessColor(kReadinessReady, cs),
+            connectingColor: readinessColor(kReadinessConnecting, cs),
+            searchingColor: readinessColor(kReadinessSearching, cs),
+            neighbourColor: cs.primary,
+            gridColor: cs.outlineVariant,
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Text(
-            locale.get('datasaver_consequence'),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-          ),
+          child: Wrap(spacing: 16, children: [
+            _Legend(color: Colors.green, text: l.get('stats_readiness')),
+            _Legend(color: cs.primary, text: l.get('stats_history_neighbours')),
+          ]),
         ),
-        // §11 — WITH WHAT THE SEARCH CAN START AT ALL.
-        //
-        // Until S360 four V3 tiles stood here: "Active peers",
-        // "Known peers", "NAT type" and the public address. All
-        // four needed components that no longer exist — a global
-        // peer set, a STUN classification, a port mapping.
-        //
-        // This one takes their place, and it answers a
-        // question that the four never answered: if the
-        // readiness is at `searching`, it says WHETHER the cascade
-        // has anything at all to start with.
-        // S407-N2: from the V4.1 node only — the 4.2 layer has no entry
-        // records; without a source the tile is not shown (§25.2 rule 4).
-        if (_stats.nodeGauges)
-          _StatTile(
-            icon: Icons.hub,
-            label: locale.get('stats_entry_records'),
-            value: '${_stats.entryRecords}',
-            note: locale.get('stats_entry_records_note'),
-          ),
-        _StatTile(
-          icon: Icons.timer,
-          label: locale.get('stats_uptime'),
-          value: _formatDuration(_stats.uptime),
-        ),
-        _StatTile(
-          icon: Icons.circle,
-          label: 'Status',
-          value: _stats.isRunning ? 'Online' : 'Offline',
-          color: _stats.isRunning ? Colors.green : colorScheme.error,
-        ),
+      ],
+    ];
+  }
 
-        const Divider(),
-
-        // ── Section 2: delivery ────────────────────────────────
-        //
-        // "Does my mail arrive?" The four counters of the assembler
-        // stand together here, and that is the whole purpose: without them
-        // three completely different findings looked alike — "nothing
-        // arrived at all", "pieces arrived, the payload was never
-        // finished" and "the payload was finished but could not be
-        // opened" (`v41_node.dart`, comment at `verworfeneStuecke`).
-        //
-        // S407-N2 — WHICH TILES HAVE A SOURCE. Under the 4.2 delivery layer
-        // (`deliveryCounters`) the cover stream's sent and skipped points in
-        // time are measured; "failed" is not (the 4.2 cover stream counts no
-        // send errors) and shows "–", not a 0 that looks like a measurement.
-        // The six assembler/lookup tiles exist only with a V4.1 node
-        // (`nodeGauges`) and are otherwise not shown (§25.2 rule 4).
-        if (_stats.nodeGauges || _stats.deliveryCounters) ...[
-          _SectionHeader(locale.get('stats_delivery')),
-          _StatTile(
-            icon: Icons.av_timer,
-            label: locale.get('stats_slots_emitted'),
-            value: '${_stats.slotsEmitted}',
-            note: locale.get('stats_slots_emitted_note'),
-          ),
-          _StatTile(
-            icon: Icons.timer_off,
-            label: locale.get('stats_slots_missed'),
-            value: _stats.nodeGauges
-                ? '${_stats.slotsSkipped} / ${_stats.slotsFailed}'
-                : '${_stats.slotsSkipped} / –',
-            color: _stats.slotsFailed > 0 ? colorScheme.error : null,
-          ),
-        ],
-        if (_stats.nodeGauges) ...[
-          _StatTile(
-            icon: Icons.download_for_offline,
-            label: locale.get('stats_harvest_runs'),
-            value: '${_stats.harvestRuns}',
-          ),
-          _StatTile(
-            icon: Icons.travel_explore,
-            label: locale.get('stats_lookup_runs'),
-            value: '${_stats.lookupRuns}',
-          ),
-          _StatTile(
-            icon: Icons.extension,
-            label: locale.get('stats_payloads_assembled'),
-            value: '${_stats.payloadsAssembled}',
-          ),
-          _StatTile(
-            icon: Icons.mark_email_read,
-            label: locale.get('stats_payloads_opened'),
-            value: '${_stats.payloadsOpened}',
-            note: locale.get('stats_payloads_opened_note'),
-          ),
-          _StatTile(
-            icon: Icons.hourglass_bottom,
-            label: locale.get('stats_open_transfers'),
-            value: '${_stats.openTransfers}',
-          ),
-          _StatTile(
-            icon: Icons.delete_sweep,
-            label: locale.get('stats_pieces_discarded'),
-            value: '${_stats.piecesDiscarded}',
-          ),
-        ],
-
-        if (_stats.nodeGauges || _stats.deliveryCounters) const Divider(),
-
-        // ── Section 3: faults ────────────────────────────────
-        //
-        // "What is the cause if not?" These five tiles are the
-        // only place where a user learns that something fails
-        // SILENTLY. The carriers were built and measured; until S360
-        // they stood only in the node's status line — a
-        // log line that no user sees.
-        _SectionHeader(locale.get('stats_disturbances')),
-        // S407-N2: the three control-queue tiles and "refused" below come
-        // from the V4.1 cover stream / blind placements only.
-        if (_stats.nodeGauges) ...[
-          _StatTile(
-            icon: Icons.queue,
-            label: locale.get('stats_control_queue'),
-            value: '${_stats.controlQueueDepth} / ${_stats.controlQueueMax}',
-          ),
-          _StatTile(
-            icon: Icons.report_gmailerrorred,
-            label: locale.get('stats_control_dropped'),
-            value: '${_stats.droppedControl} + ${_stats.droppedEphemeral}',
-            color: _stats.droppedControl > 0 ? Colors.orange : null,
-            note: locale.get('stats_control_dropped_note'),
-          ),
-          _StatTile(
-            icon: Icons.error_outline,
-            label: locale.get('stats_control_failures'),
-            value: '${_stats.controlFailures}',
-            color: _stats.controlFailures > 0 ? Colors.orange : null,
-          ),
-        ],
-        // §21.3.3 no. 4, verbatim: „a node that evicts under budget
-        // pressure shows this visibly in the network statistics (§25). A
-        // silently shrinking delivery layer is the storage variant of the
-        // failure mode §1.2 rules out for delivery." The number was there, the
-        // display was missing.
-        _StatTile(
-          icon: Icons.remove_circle_outline,
-          label: locale.get('stats_store_evicted'),
-          // S398-W4: + the lane 3 bulk cache — §21.3.3 no. 4 names the
-          // delivery layer AND bulk.
-          value: '${_stats.storedEvicted + _stats.blindEvicted + _stats.bulkEvicted}',
-          color: (_stats.storedEvicted +
-                      _stats.blindEvicted +
-                      _stats.bulkEvicted) >
-                  0
-              ? Colors.orange
-              : null,
-          note: locale.get('stats_store_evicted_note'),
-        ),
-        if (_stats.nodeGauges)
-          _StatTile(
-            icon: Icons.block,
-            label: locale.get('stats_store_refused'),
-            value: '${_stats.blindRefused}',
-          ),
-
-        const Divider(),
-
-        // ── Section 4: Data usage ─────────────────────────────────
-        _SectionHeader(locale.get('stats_data_usage')),
-        _StatTile(
+  // ── §25.5 ───────────────────────────────────────────────────────────
+  List<Widget> _trafficSection(AppLocale l, ColorScheme cs, NetworkStats s) {
+    final cover = s.cover;
+    return [
+      _SectionHeader(l.get('stats_section_traffic')),
+      _StatTile(
           icon: Icons.upload,
-          label: locale.get('stats_sent_total'),
-          value: _formatBytes(_stats.bytesSentTotal),
-        ),
-        _StatTile(
+          label: l.get('stats_sent_total'),
+          value: _formatBytes(s.bytesSentTotal)),
+      _StatTile(
           icon: Icons.download,
-          label: locale.get('stats_received_total'),
-          value: _formatBytes(_stats.bytesReceivedTotal),
-        ),
-        _StatTile(
+          label: l.get('stats_received_total'),
+          value: _formatBytes(s.bytesReceivedTotal)),
+      _StatTile(
           icon: Icons.today,
-          label: locale.get('stats_sent_today'),
-          value: _formatBytes(_stats.bytesSentToday),
-        ),
-        _StatTile(
+          label: l.get('stats_sent_today'),
+          value: _formatBytes(s.bytesSentToday)),
+      _StatTile(
           icon: Icons.today,
-          label: locale.get('stats_received_today'),
-          value: _formatBytes(_stats.bytesReceivedToday),
+          label: l.get('stats_received_today'),
+          value: _formatBytes(s.bytesReceivedToday)),
+      // §25.5: a tier, never a percentage, and labelled as protection.
+      if (cover?.tier case final tier?) ...[
+        _StatTile(
+          icon: Icons.shield,
+          label: l.get('stats_cover_share'),
+          value: l.get(tier == kCoverTierHigh ? 'stats_tier_high' : 'stats_tier_reduced'),
+          note: l.get('stats_cover_share_note'),
         ),
         _StatTile(
+          icon: Icons.mail,
+          label: l.get('stats_payload_share'),
+          value: l.get(tier == kCoverTierHigh ? 'stats_tier_low' : 'stats_tier_high'),
+        ),
+      ],
+      if (cover != null)
+        _StatTile(
+          icon: Icons.graphic_eq,
+          label: l.get('stats_cover_rate'),
+          value: l.tr(
+              cover.metered ? 'stats_cover_rate_metered' : 'stats_cover_rate_wlan',
+              {'s': '${cover.meanSeconds}'}),
+          note: cover.emptyReduced ? l.get('stats_empty_reduced') : null,
+        ),
+      // §25.5 (S461 E-21 G-1 a): standing traffic against the §5.6 line of
+      // the current situation — a plain figure, no bar. x in whole MB rounded
+      // down (S462 E-3 "F6 a"): next to "Bytes sent (today)" an exact x would
+      // give the exact cover share from a screenshot.
+      if (s.standingBound case final bound?)
+        _StatTile(
+          icon: Icons.speed,
+          label: l.get('stats_quota'),
+          value: l.tr('stats_x_of_at_most_y', {
+            'x': formatStandingMb(s.standingToday),
+            'y': _formatBytes(bound),
+          }),
+          note: l.get('stats_quota_note'),
+        ),
+      if (s.layerCounters) ...[
+        _StatTile(
+            icon: Icons.outbox,
+            label: l.get('stats_transmissions_sent'),
+            value: '${s.transmissionsSent}'),
+        _StatTile(
+            icon: Icons.move_to_inbox,
+            label: l.get('stats_transmissions_received'),
+            value: '${s.transmissionsReceived}'),
+        _StatTile(
+            icon: Icons.north_east,
+            label: l.get('stats_packets_sent'),
+            value: '${s.packetsSent}'),
+        _StatTile(
+            icon: Icons.south_west,
+            label: l.get('stats_packets_received'),
+            value: '${s.packetsReceived}'),
+      ],
+      _StatTile(
           icon: Icons.message,
-          label: locale.get('stats_messages_sent'),
-          value: '${_stats.messagesSent}',
-        ),
-        _StatTile(
+          label: l.get('stats_messages_sent'),
+          value: '${s.messagesSent}'),
+      _StatTile(
           icon: Icons.message_outlined,
-          label: locale.get('stats_messages_received'),
-          value: '${_stats.messagesReceived}',
+          label: l.get('stats_messages_received'),
+          value: '${s.messagesReceived}'),
+    ];
+  }
+
+  // ── §25.6 ───────────────────────────────────────────────────────────
+  List<Widget> _contributionSection(AppLocale l, ColorScheme cs, NetworkStats s) {
+    return [
+      _SectionHeader(l.get('stats_section_contribution')),
+      if (s.postBoxHeld case final held?)
+        _StatTile(
+          icon: Icons.inventory_2,
+          label: l.get('stats_post_box_held'),
+          value: '$held',
+          note: l.tr('stats_post_box_held_note', {'max': '${s.postBoxBound}'}),
         ),
-
-        const Divider(),
-
-        // ── Section 5: contribution for others ──────────────────────
-        _SectionHeader(locale.get('stats_relay_contribution')),
+      if (s.bulkUsed case final used?)
+        _StatTile(
+          icon: Icons.storage,
+          label: l.get('stats_bulk_cache'),
+          value: _of(l, _formatBytes(used), _formatBytes(s.bulkBudget)),
+        ),
+      if (s.layerCounters) ...[
         _StatTile(
           icon: Icons.swap_horiz,
-          label: locale.get('stats_messages_relayed'),
-          value: '${_stats.messagesRelayed}',
+          label: l.get('stats_forwarded'),
+          value: '${s.forwarded}',
+          note: l.get('stats_forwarded_note'),
         ),
-        // THE SUBSET REQUIREMENT (owner, 31.08.). The forwarded
-        // envelope runs through the socket anyway and is thus
-        // already contained in "Sent". Without this hint the reader adds
-        // the same bytes twice.
         _StatTile(
-          icon: Icons.data_usage,
-          label: locale.get('stats_relay_volume'),
-          value: _formatBytes(_stats.relayDataVolume),
-          note: locale.get('stats_relay_volume_note'),
+          icon: Icons.block,
+          label: l.get('stats_refused'),
+          value: '${s.refused}',
+          color: s.refused > 0 ? Colors.orange : null,
+          note: l.get('stats_capacity_signal'),
         ),
-        // THE V4.1 COUNTERPART TO "STORED FRAGMENTS". There it was
-        // Reed-Solomon fragments of foreign messages; here it is
-        // cells on foreign taglines that lie until the harvest.
-        // S407-N2: under the 4.2 layer this is the post box packets held
-        // (§25.6, `PostBoxDeposit.held`).
-        if (_stats.nodeGauges || _stats.deliveryCounters)
-          _StatTile(
-            icon: Icons.inventory_2,
-            label: locale.get('stats_stored_cells'),
-            value: '${_stats.storedCells}',
-            note: locale.get('stats_stored_cells_note'),
-          ),
-        if (_stats.nodeGauges)
-          _StatTile(
-            icon: Icons.visibility_off,
-            label: locale.get('stats_blind_held'),
-            value: '${_stats.blindHeld}',
-          ),
+        // §25.6 / S461 E-20 G-3 b: three numbers.
         _StatTile(
-          icon: Icons.dataset,
-          label: locale.get('stats_db_size'),
-          value: _formatBytes(_stats.dbSizeBytes),
+          icon: Icons.remove_circle_outline,
+          label: l.get('stats_bulk_evicted'),
+          value: '${s.bulkEvicted}',
+          color: s.bulkEvicted > 0 ? Colors.orange : null,
+          note: l.get('stats_capacity_signal'),
         ),
-
-        // ── Section: neighbours (§25.7) ─────────────────────────────
-        //
-        // Without a host there is nothing to state (§25.2 rule 4).
-        if (_stats.neighbourAggregates case final aggregates?) ...[
-          const Divider(),
-          _SectionHeader(locale.get('settings_neighbours')),
-          _StatTile(
-            icon: Icons.push_pin,
-            label: locale.get('stats_fixed_neighbours'),
-            value: '${aggregates.fixed}',
-          ),
-          _StatTile(
-            icon: Icons.casino,
-            label: locale.get('stats_open_set'),
-            value: '${aggregates.openSet}',
-          ),
-          _StatTile(
-            icon: Icons.dashboard,
-            label: locale.get('stats_keeps_board'),
-            value: locale.get(
-                aggregates.keepsBoard ? 'invite_cell_yes' : 'invite_cell_no'),
-          ),
-          _StatTile(
-            icon: Icons.public,
-            label: locale.get('external_records_title'),
-            value: locale.get(aggregates.externalRecordsOn
-                ? 'datasaver_state_on'
-                : 'datasaver_state_off'),
-          ),
-          if (aggregates.externalRecordsOn)
-            _StatTile(
-              icon: Icons.publish,
-              label: locale.get('stats_own_record'),
-              value: locale.get(aggregates.ownRecordPublished
-                  ? 'invite_cell_yes'
-                  : 'invite_cell_no'),
-            ),
-          ..._stats.neighbours.map((n) => NeighbourRowTile(row: n)),
-        ],
-
-        const SizedBox(height: 16),
+        _StatTile(
+          icon: Icons.remove_circle_outline,
+          label: l.get('stats_post_box_evicted'),
+          value: '${s.postBoxEvicted}',
+          color: s.postBoxEvicted > 0 ? Colors.orange : null,
+          note: l.get('stats_capacity_signal'),
+        ),
+        _StatTile(
+          icon: Icons.event_busy,
+          label: l.get('stats_post_box_expired'),
+          value: '${s.postBoxExpired}',
+          note: l.get('stats_normal_operation'),
+        ),
       ],
+      _StatTile(
+        icon: Icons.dataset,
+        label: l.get('stats_profile_data'),
+        value: _formatBytes(s.profileDataBytes),
+      ),
+    ];
+  }
+
+  // ── §25.7 ───────────────────────────────────────────────────────────
+  List<Widget> _neighbourSection(AppLocale l, NetworkStats s) {
+    final a = s.neighbourAggregates!;
+    return [
+      // "Answering neighbours against the optimum of 32" stands once, in
+      // the lead tile of §25.4 — one number per statement.
+      _SectionHeader(l.get('settings_neighbours')),
+      _StatTile(
+          icon: Icons.push_pin,
+          label: l.get('stats_fixed_neighbours'),
+          value: '${a.fixed}'),
+      _StatTile(
+          icon: Icons.casino,
+          label: l.get('stats_open_set'),
+          value: '${a.openSet}'),
+      _StatTile(
+        icon: Icons.dashboard,
+        label: l.get('stats_keeps_board'),
+        value: l.get(a.keepsBoard ? 'invite_cell_yes' : 'invite_cell_no'),
+      ),
+      _StatTile(
+        icon: Icons.public,
+        label: l.get('external_records_title'),
+        value: l.get(
+            a.externalRecordsOn ? 'datasaver_state_on' : 'datasaver_state_off'),
+      ),
+      if (a.externalRecordsOn)
+        _StatTile(
+          icon: Icons.publish,
+          label: l.get('stats_own_record'),
+          value: l.get(a.ownRecordPublished ? 'invite_cell_yes' : 'invite_cell_no'),
+        ),
+      ...s.neighbours.map((n) => NeighbourRowTile(row: n)),
+    ];
+  }
+
+  // ── §25.8 ───────────────────────────────────────────────────────────
+  List<Widget> _durableSection(AppLocale l, ColorScheme cs, DurableReport d) {
+    Widget budget(String key, DurableBudget b) => _BudgetTile(
+          label: l.get(key),
+          value: _of(l, _formatBytes(b.bytes), _formatBytes(b.limit)),
+          fraction: b.limit <= 0 ? 0 : b.bytes / b.limit,
+          // §25.8 "Overflow display (normative)": trimmed?, how many, and
+          // the age of the newest object still held.
+          note: b.trimmed == 0
+              ? l.get('stats_not_trimmed')
+              : b.newestHeldAgeDays == null
+                  ? l.tr('stats_trimmed_none_held', {'n': '${b.trimmed}'})
+                  : l.tr('stats_trimmed', {
+                      'n': '${b.trimmed}',
+                      'days': '${b.newestHeldAgeDays}',
+                    }),
+          warn: b.trimmed > 0,
+        );
+    final verification = switch (d.verification) {
+      kVerificationComplete => 'stats_verification_complete',
+      kVerificationDiverging => 'stats_verification_diverging',
+      _ => 'stats_verification_unknown',
+    };
+    final classState = d.sameAnswers == null && d.differentAnswers == null
+        ? l.get('stats_class_state_none')
+        : l.tr('stats_class_state_value', {
+            'same': '${d.sameAnswers ?? 0}',
+            'different': '${d.differentAnswers ?? 0}',
+          });
+    String kindKey(String k) => switch (k) {
+          kDurableKindDirectory => 'stats_kind_directory',
+          kDurableKindRegistration => 'stats_kind_registration',
+          kDurableKindCase => 'stats_kind_case',
+          kDurableKindVote => 'stats_kind_vote',
+          kDurableKindTombstone => 'stats_kind_tombstone',
+          kDurableKindCsam => 'stats_kind_csam',
+          kDurableKindCrash => 'stats_kind_crash',
+          _ => 'stats_kind_feature',
+        };
+    String channelKey(int c) => switch (c) {
+          1 => 'stats_channel_bug_log',
+          2 => 'stats_channel_feature_requests',
+          3 => 'stats_channel_moderation',
+          _ => 'stats_channel_recovery',
+        };
+    return [
+      _SectionHeader(l.get('stats_section_durable')),
+      _StatTile(
+        icon: Icons.verified_user,
+        label: l.get('stats_verification'),
+        value: l.get(verification),
+        color: d.verification == kVerificationDiverging ? Colors.orange : null,
+      ),
+      _StatTile(
+          icon: Icons.compare_arrows,
+          label: l.get('stats_class_state'),
+          value: classState),
+      _StatTile(
+          icon: Icons.inventory,
+          label: l.get('stats_objects_held'),
+          value: '${d.held}'),
+      if (d.phone)
+        _StatTile(
+            icon: Icons.do_not_disturb_on,
+            label: l.get('stats_not_held'),
+            value: '${d.notHeld}'),
+      // §25.8: phones show no sub-budget bars.
+      if (!d.phone) ...[
+        _StatTile(
+          icon: Icons.pie_chart,
+          label: l.get('stats_class_total'),
+          value: _of(l, _formatBytes(d.totalBytes), _formatBytes(d.totalLimit)),
+        ),
+        budget('stats_budget_directory', d.directory),
+        budget('stats_budget_deadline', d.deadline),
+        budget('stats_budget_rolling', d.rolling),
+        _SubHeader(l.get('stats_objects_by_type')),
+        for (final e in d.byKind.entries)
+          _StatTile(icon: Icons.label_outline, label: l.get(kindKey(e.key)), value: '${e.value}'),
+        _SubHeader(l.get('stats_class_index')),
+        for (final c in d.index)
+          _StatTile(
+            icon: Icons.list_alt,
+            label: l.get(channelKey(c.channel)),
+            value: c.bytes == null
+                ? '${c.entries}'
+                : l.tr('stats_index_value', {
+                    'entries': '${c.entries}',
+                    'bytes': _formatBytes(c.bytes!),
+                  }),
+          ),
+      ],
+    ];
+  }
+
+  // ── §25.9 ───────────────────────────────────────────────────────────
+  /// Separate and labeled: its own framed block with the normative text.
+  Widget _planeDSection(AppLocale l, ColorScheme cs, NetworkStats s) {
+    final d = s.planeD;
+    final r = s.router;
+    final info = r?.routerInfo;
+    final children = <Widget>[
+      _SectionHeader(l.get('stats_section_plane_d')),
+      _note(context, l.get('stats_plane_d_text')),
+      if (d != null) ...[
+        _StatTile(
+          icon: Icons.router,
+          label: l.get('stats_nat_type'),
+          value: l.get(switch (d.natKind) {
+            kNatOpen => 'stats_nat_open',
+            kNatMapped => 'stats_nat_mapped',
+            kNatCarrier => 'stats_nat_carrier',
+            kNatTranslated => 'stats_nat_translated',
+            _ => 'stats_unknown',
+          }),
+        ),
+        _StatTile(
+          icon: Icons.public,
+          label: l.get('stats_public_address'),
+          value: d.publicAddress ?? l.get('stats_unknown'),
+        ),
+        if (d.publicPort case final p?)
+          _StatTile(
+              icon: Icons.numbers,
+              label: l.get('stats_public_port'),
+              value: '$p'),
+        _StatTile(
+          icon: Icons.call,
+          label: l.get('stats_callability'),
+          value: l.get(d.callable ? 'stats_callable_yes' : 'stats_callable_punch'),
+        ),
+        _StatTile(
+          icon: Icons.videocam,
+          label: l.get('stats_d_sessions'),
+          value: d.longestSession == null
+              ? '${d.sessions}'
+              : '${d.sessions} · ${_formatDuration(d.longestSession!)}',
+        ),
+      ],
+      // S447 B-2: IPv4 evidenced behind CGNAT/DS-Lite — no colour of its own.
+      if (r?.carrierNat ?? false)
+        KeyedSubtree(
+          key: const ValueKey('stats-cgnat-note'),
+          child: _note(context, l.get('nat_wizard_cgnat_info')),
+        ),
+      // §25.9 "UPnP/PCP status": what the own router answered per family.
+      if (r != null)
+        KeyedSubtree(
+          key: const ValueKey('stats-router-answer'),
+          child: _StatTile(
+            icon: Icons.router,
+            label: l.get('port_mapping_title'),
+            value: 'IPv4: ${l.get(_routerAnswerKey(r.ipv4))} · '
+                'IPv6: ${l.get(_routerAnswerKey(r.ipv6))}',
+          ),
+        ),
+      if (info != null && info.isNotEmpty)
+        _StatTile(
+          icon: Icons.info_outline,
+          label: l.get('stats_router_info'),
+          value: info.values.where((v) => v.isNotEmpty).join(' '),
+        ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: DecoratedBox(
+        key: const ValueKey('stats-plane-d'),
+        decoration: BoxDecoration(
+          border: Border.all(color: cs.outlineVariant),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
+      ),
     );
   }
 
@@ -535,28 +640,39 @@ class _NetworkStatsScreenState extends State<NetworkStatsScreen> {
     return '${d.inMinutes}m ${d.inSeconds % 60}s';
   }
 
+  String _formatLatency(Duration d) {
+    if (d.inSeconds < 1) return '${d.inMilliseconds} ms';
+    if (d.inMinutes < 1) {
+      return '${(d.inMilliseconds / 1000).toStringAsFixed(1)} s';
+    }
+    return _formatDuration(d);
+  }
+
   String _formatBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 }
 
 /// §25.4, table "Health badge": `ready` green, `connecting` yellow,
-/// `searching` red — without threshold logic of its own.
-///
-/// Replaces `_healthColor(stats.healthLevel, ...)`, which came from two
-/// peer-count thresholds (`>= 10` good, `>= 3` warning). §22.7.3
-/// forbids exactly that: inferring deliverability from a partner count.
-/// `NetworkStats.healthLevel` thus lost its last consumer from AP-5 on
-/// and fell on 01.09.2026 (S360) together with the peer counts
-/// themselves.
-Color _readinessColor(String readiness, ColorScheme cs) => switch (readiness) {
+/// `searching` red — without threshold logic of its own (§22.7.3).
+/// The one source for every place that colours the readiness state (badge
+/// and lead tile here, history chart, badge in the home header). Yellow is
+/// the app's yellow (`Colors.amber`, docs/UI.md), not orange.
+Color readinessColor(String readiness, ColorScheme cs) => switch (readiness) {
       kReadinessReady => Colors.green,
-      kReadinessConnecting => Colors.orange,
+      kReadinessConnecting => Colors.amber,
       _ => cs.error,
     };
+
+/// Text on a badge filled with [readinessColor]: white does not read on
+/// yellow, so `connecting` carries black text.
+Color readinessOnColor(String readiness) =>
+    readiness == kReadinessConnecting ? Colors.black : Colors.white;
 
 class _HealthBadge extends StatelessWidget {
   final String readiness;
@@ -565,15 +681,12 @@ class _HealthBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final locale = AppLocale.read(context);
-    final scheme = Theme.of(context).colorScheme;
-    // §25.4, table: ready = green, connecting = yellow, searching = red.
-    final color = _readinessColor(readiness, scheme);
+    final color = readinessColor(readiness, Theme.of(context).colorScheme);
     final label = switch (readiness) {
       kReadinessReady => locale.get('readiness_ready'),
       kReadinessConnecting => locale.get('readiness_connecting'),
       _ => locale.get('readiness_searching'),
     };
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: Row(
@@ -581,16 +694,13 @@ class _HealthBadge extends StatelessWidget {
           Container(
             width: 12,
             height: 12,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-            ),
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
           ),
           const SizedBox(width: 8),
-          Text(
-            label,
-            style: TextStyle(color: color, fontWeight: FontWeight.bold),
-          ),
+          Text('${locale.get('stats_readiness')}: ',
+              style: Theme.of(context).textTheme.bodyMedium),
+          Text(label,
+              style: TextStyle(color: color, fontWeight: FontWeight.bold)),
         ],
       ),
     );
@@ -614,13 +724,8 @@ class _StatTile extends StatelessWidget {
   final String value;
   final Color? color;
 
-  /// A subordinate line under the label — for numbers whose meaning
-  /// does NOT follow from the name.
-  ///
-  /// First case: the relay volume is a SUBSET of "Sent",
-  /// not an additional quantity. Without the hint the reader adds
-  /// the same bytes twice — and the neighbouring numbers have been right since S357,
-  /// so the confusion would be new and would be due to this change.
+  /// A subordinate line under the label — for numbers whose meaning does
+  /// NOT follow from the name.
   final String? note;
 
   const _StatTile({
@@ -647,13 +752,9 @@ class _StatTile extends StatelessWidget {
               fontSize: 11,
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ));
-    // S451 A-1: a value as the `trailing` of a ListTile is laid out on ONE
-    // line with at most the tile width; a value as wide as the tile trips
-    // the ListTile assertion "Trailing widget consumes the entire tile
-    // width" (debug build = beta APK → "crash detected"), and a merely long
-    // one squeezes the label to a letter per line. So a value that takes
-    // more than [_kTrailingShare] of the row on one line goes UNDER the
-    // label, where it has the full text width and wraps.
+    // S451 A-1: a value wider than [_kTrailingShare] of the row goes UNDER
+    // the label — a trailing as wide as the tile trips the ListTile
+    // assertion, and a long one squeezes the label.
     return LayoutBuilder(builder: (context, constraints) {
       final painter = TextPainter(
         text: TextSpan(
@@ -700,21 +801,57 @@ class _StatTile extends StatelessWidget {
 /// as `trailing`; a wider value goes under the label (S451 A-1).
 const double _kTrailingShare = 0.45;
 
-/// The LOAD-BEARING metric of a section — set large, with a
-/// subordinate line below that says why exactly it carries.
-///
-/// ── WHY A SEPARATE WIDGET AND NOT A FLAG ON [_StatTile] ───────────
-///
-/// [_StatTile] is a ROW: same height, same rhythm, thirty
-/// of them one below another. An `isLead: true` on it would have let the same class
-/// be two different things and made every future change to the
-/// row height a change to the lead metric. The two
-/// have different jobs, so they are two widgets.
-///
-/// **The colour comes from outside and is not decided here.** §25.4
-/// binds the colouring of this section to the READINESS; a
-/// threshold logic on the partner count itself would be exactly what §22.7.3
-/// forbids.
+/// A sub-budget of §25.8 on a desktop: the figure, a bar against its bound
+/// (§25.3 "Holdings chart": the capacity comes from the bounds of §21.3)
+/// and the overflow line.
+class _BudgetTile extends StatelessWidget {
+  final String label;
+  final String value;
+  final double fraction;
+  final String note;
+  final bool warn;
+
+  const _BudgetTile({
+    required this.label,
+    required this.value,
+    required this.fraction,
+    required this.note,
+    required this.warn,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(child: Text(label)),
+            SelectableText(value,
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, fontFamily: 'monospace')),
+          ]),
+          const SizedBox(height: 4),
+          LinearProgressIndicator(
+            value: fraction.clamp(0.0, 1.0),
+            color: warn ? Colors.orange : cs.primary,
+            backgroundColor: cs.surfaceContainerHighest,
+          ),
+          const SizedBox(height: 2),
+          Text(note,
+              style: TextStyle(
+                  fontSize: 11,
+                  color: warn ? Colors.orange : cs.onSurfaceVariant)),
+        ],
+      ),
+    );
+  }
+}
+
+/// The LOAD-BEARING metric of a section — set large, with a subordinate
+/// line below. The colour comes from outside (§25.4: the readiness).
 class _LeadStatTile extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -759,11 +896,10 @@ class _LeadStatTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
-            // Plain Text as in a tappable [_StatTile]: a SelectableText
-            // would swallow the tap.
+            // Plain Text: a SelectableText would swallow the tap.
             Text(
               value,
-              style: text.headlineMedium?.copyWith(
+              style: text.titleLarge?.copyWith(
                 fontWeight: FontWeight.bold,
                 fontFamily: 'monospace',
                 color: color,
@@ -776,6 +912,22 @@ class _LeadStatTile extends StatelessWidget {
       ),
     );
   }
+}
+
+class _Legend extends StatelessWidget {
+  final Color color;
+  final String text;
+  const _Legend({required this.color, required this.text});
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(width: 12, height: 4, color: color),
+          const SizedBox(width: 6),
+          Text(text, style: Theme.of(context).textTheme.bodySmall),
+        ],
+      );
 }
 
 class _SectionHeader extends StatelessWidget {
@@ -794,4 +946,15 @@ class _SectionHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SubHeader extends StatelessWidget {
+  final String title;
+  const _SubHeader(this.title);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+        child: Text(title, style: Theme.of(context).textTheme.labelLarge),
+      );
 }

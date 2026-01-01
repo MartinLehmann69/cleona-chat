@@ -25,14 +25,17 @@ Future<ContactIssueDialogResult> showContactIssueDialog({
   // handler-side read, not a build-time watch.
   final locale = AppLocale.read(context);
   // §16.7 dual path: the export always, the deposit "only an option once
-  // holders are known" (SK-3 finding B-3) — asked at the transport, not
-  // derived from the readiness; an unanswerable question offers only the
-  // export.
-  bool canPost;
-  try {
-    canPost = await service.systemChannelApi.holdersKnown();
-  } catch (_) {
-    canPost = false;
+  // holders are known" (SK-3 finding B-3, asked at the transport) — and,
+  // §22.7.2, posting to the system channels only from `ready` on, through
+  // the one getter `ReadinessGate.isReady` the service layer asks too. Both
+  // conditions hold; an unanswerable question offers only the export.
+  bool canPost = service.isReady;
+  if (canPost) {
+    try {
+      canPost = await service.systemChannelApi.holdersKnown();
+    } catch (_) {
+      canPost = false;
+    }
   }
   if (!context.mounted) return ContactIssueDialogResult.cancelled;
 
@@ -130,6 +133,7 @@ Future<ContactIssueDialogResult> showContactIssueDialog({
     // privacy notice, contact line) like every other report.
     final sent = await showSystemDepositFlow(
       context: context,
+      service: service,
       api: service.systemChannelApi,
       draft: SystemDraft.contactIssue(report),
       titleKey: 'contact_issue_dialog_title',

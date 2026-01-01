@@ -83,7 +83,7 @@ extension CleonaServiceStream on CleonaService {
           messageIdBytes: messageIdBytes,
           record: record);
     } finally {
-      _transfersRunning.remove(msg.id);
+      _transferEnded(msg.id);
     }
   }
 
@@ -225,6 +225,12 @@ extension CleonaServiceStream on CleonaService {
       'to': [recipientHex],
       'at': DateTime.now().millisecondsSinceEpoch,
       'net': false,
+      // §9.3 "This holds also for a file streamed to the end": what a request
+      // for its stripes needs outlives the record, as on lane 3.
+      'kt': r['kt'],
+      'object': r['object'],
+      'own': r['own'],
+      'sha': r['sha'],
     });
     settle();
 
@@ -418,9 +424,21 @@ extension CleonaServiceStream on CleonaService {
     if (payload.length <= kTagLength || p == null) return;
     final tag = bytesToHex(Uint8List.sublistView(payload, 0, kTagLength));
     final e = _bulkIncoming[tag];
-    if (e == null || e['from'] != from) {
+    // Only a device that asked for the stream joins it (§9.4), also where a
+    // twin asked as well: the sender offers one stream.
+    final asked = e != null && e['requested'] == true;
+    if (!asked && _handOn(event)) {
+      // §9.4: "an offer it collects goes to the other own devices as it
+      // arrived" — the one that asked for the stream joins it.
       _log.info('[E2E media-stream-offer] from=${from.substring(0, 8)} '
-          'tag ${tag.substring(0, 8)}: no announcement of this sender');
+          'tag ${tag.substring(0, 8)}: not asked for here — handed to the '
+          'other own devices (§14.2)');
+      return;
+    }
+    if (e == null || e['from'] != from || !asked) {
+      _log.info('[E2E media-stream-offer] from=${from.substring(0, 8)} '
+          'tag ${tag.substring(0, 8)}: no announcement of this sender, or '
+          'not asked for here');
       return;
     }
     final a = bulkAnnounceUnpack(hexToBytes(e['announce'] as String));
@@ -445,6 +463,15 @@ extension CleonaServiceStream on CleonaService {
       _log.warn('[E2E media-stream-offer] msgId=${msgId.substring(0, 8)}: '
           'offer unreadable or no family in common — waiting for the holders');
       return;
+    }
+    e[kJoinedKey] = true;
+    _bulkIncomingPut(tag, e);
+    // Not loaded since a twin's mirror came ([_twinHoldsToo]): it loads now.
+    final shown = _bulkMessage(conversationId, msgId);
+    if (shown != null && shown.mediaState == MediaDownloadState.announced) {
+      shown.mediaState = MediaDownloadState.downloading;
+      persistMessage(conversationId, shown);
+      onStateChanged?.call();
     }
     _transferProgress(conversationId, msgId, TransferPhase.collecting, 0,
         total: mycelium.stripeNumber(a.length));
@@ -488,14 +515,12 @@ extension CleonaServiceStream on CleonaService {
       return;
     }
     final key = tagHex(bulkTag(a.transferKey));
+    final own = _isOwnHolderList(event);
     final e = _bulkIncoming[key];
     if (e == null) {
       // The announcement is still to come (both in one post box run), or
       // the object is stored already; kept briefly either way.
-      _streamHoldersEarly[key] = payload;
-      while (_streamHoldersEarly.length > _kStreamHoldersEarlyAtMost) {
-        _streamHoldersEarly.remove(_streamHoldersEarly.keys.first);
-      }
+      _holdersEarlyKeep(key, from, payload, a, own: own);
       return;
     }
     final was = bulkAnnounceUnpack(hexToBytes(e['announce'] as String));
@@ -511,13 +536,26 @@ extension CleonaServiceStream on CleonaService {
     // the asked stripes; the earlier ones still hold the rest. A list this
     // side did not ask for (an older sender hands it to every member)
     // merges too, its own holders first. After a fallen-back stream there
-    // were no holders yet: the list is taken as it is.
+    // were no holders yet: the list is taken as it is. The list of another
+    // own device names the stripes the earlier holders lack, like an answer.
     e['announce'] = bytesToHex(was.holders.isEmpty
         ? payload
-        : _fileHoldersMerged(was, a, asked: askedCount(e) > 0));
+        : _fileHoldersMerged(was, a, asked: own || askedCount(e) > 0));
+    if (own) e[kOwnListKey] = true;
+    // The request is answered, and the file waits for no tap any more: a
+    // restart takes the collection up again.
+    e
+      ..remove(kAskOpenUntilKey)
+      ..remove(kAskManualKey);
+    // Asked before the list makes a twin the recipient: until now nothing was
+    // on its way here, so its own download rule decides (§9.4).
+    final collects = e['started'] == true && _copyMayCollect(key, e);
+    _sendersListHere(e, event);
     _bulkIncomingPut(key, e);
     _log.info('[E2E media-stream-holders] msgId=${(e['msg'] as String).substring(0, 8)} '
-        'holders=${a.holders.length} started=${e['started'] == true}');
-    if (e['started'] == true) _bulkCollectStart(key);
+        'holders=${a.holders.length} started=${e['started'] == true}'
+        '${own ? ' from an own device' : ''}');
+    _fileOfferedAgain(e);
+    if (collects) _bulkCollectStart(key);
   }
 }

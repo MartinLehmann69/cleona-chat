@@ -1,36 +1,23 @@
 /// Source 4 (V4.2 §11.8, §11.9): the external address entries — when
 /// read, when written, when nothing.
 ///
-/// ── WHEN READING HAPPENS — NEW SINCE S391 ────────────────────────────────────
+/// ── WHEN READING HAPPENS (S457 E-17, B-F2 a) ────────────────────────────────
 ///
-/// §11.9: "A node reads the records while it is below 32 answering
-/// neighbours, and only at the edges of §11.8". A ROUND begins at start
-/// and at every network change; sources 1–3 are done in it when the call
-/// series is over — the query is out by then, not waited for (§11.8). After that, and
-/// BEFORE the entries, the board is asked ONCE (§11.8a,
-/// `board.dart`); then reading happens as long as fewer than
-/// [Neighbourhood.atMost] neighbours answer. Until S390 only a node that had
-/// no answering or reported neighbour at all read.
+/// A ROUND begins at start and at every network change; sources 1–3 are done
+/// in it when the call series is over (§11.8). Then the board is asked ONCE
+/// (§11.8a), then the slice directory ([sliceRound]) — and the relays are read
+/// only when after all that NO neighbour answers that can point further
+/// ([outsideReadWanted], S462 E-3: one whose `0x25` says "not evidenced" keeps
+/// no board, `responding_with_way.dart`). Until S457: fewer than 32 answered.
 ///
-/// ── WHEN WRITING HAPPENS — NEW SINCE S390 ────────────────────────────────
+/// ── WHEN WRITING HAPPENS (S390, B-F3 a: unchanged) ──────────────────────────
 ///
-/// §11.9 (version 16.09.2026): "Reading and publishing are SEPARATE
-/// decisions. […] Publishing follows reachability, not need: every node that
-/// has an address through which it can be reached — a global IPv6, or a
-/// public IPv4 — publishes its record, whether or not it ever needed the
-/// relay itself. A node behind CGNAT has no such address and publishes
-/// nothing."
-///
-/// Until S390 writing depended on `_gebraucht` — only a node that had itself read source 4
-/// in this run entered itself. That turned the relay
-/// on its head: entered was whoever found NOBODY, i.e. precisely the one whose
-/// address helps a newcomer least. The condition is gone without replacement;
-/// in its place stands the one question "is there a reachable address"
-/// (`outside_address.dart`), and it decides BOTH branches — the
-/// confirmed public address as well as that of an own interface
-/// (D2-7). S410 A: the confirmed (seen) one counts only with its family
-/// evidenced open ([familyEvidenced]) — the jurors behind NAT wrote theirs and
-/// pushed the one reachable node's record out of the newest 32.
+/// §11.9: "Publishing follows reachability, not need" — every node with an
+/// address through which it can be reached publishes, whether or not it ever
+/// needed the relay itself; the one question is "is there a reachable
+/// address" (`outside_address.dart`, D2-7). S410 A: the seen one counts only
+/// with its family evidenced open ([familyEvidenced]). The same record goes
+/// to up to three stable neighbours as well ([onRecord], stage 2a).
 ///
 /// ── THE REFRESH, AND WHY IT MOSTLY DOES NOTHING ─────────────────────
 ///
@@ -50,12 +37,9 @@
 ///
 /// ── DELETION ─────────────────────────────────────────────────────────────
 ///
-/// §11.9: "a node leaving for good may additionally delete its record,
-/// because it still holds the key." Orderly leaving here means: the
-/// user switches the source off ([Host.outsideSourceOn]) or the application
-/// calls [entryDelete]. NOT on ordinary stopping — a node
-/// that goes off overnight is back tomorrow under the same address,
-/// and its entry is still valid.
+/// §11.9: "a node leaving for good may additionally delete its record, because it still holds
+/// the key." Orderly leaving: the user switches the source off ([Host.outsideSourceOn]) or the
+/// application calls [entryDelete]. NOT on ordinary stopping — its entry stays valid.
 ///
 /// ── WHICH RELAYS ────────────────────────────────────────────────────────
 ///
@@ -78,26 +62,27 @@ import 'package:mycelium/outside_entry.dart';
 import 'package:mycelium/outside_relay.dart';
 import 'package:mycelium/outside_state.dart';
 import 'package:mycelium/device_records.dart' show DeviceRecords;
-import 'package:mycelium/card.dart' show CardAddress, CardAddressType;
+import 'package:mycelium/card.dart' show CardAddress;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_outside.dart';
 import 'package:mycelium/node_invitation.dart';
+import 'package:mycelium/public_address_ask.dart';
 import 'package:mycelium/node_helpers.dart' show cardChannel, interfaces;
 import 'package:mycelium/node_call.dart';
 import 'package:mycelium/board.dart';
 import 'package:mycelium/neighbourhood.dart';
+import 'package:mycelium/one_at_a_time.dart';
+import 'package:mycelium/responding_with_way.dart';
 
 /// §11.9 „relays written and read: 2–3" — the upper limit.
 const int kOutsideRelayAtMost = 3;
 
-/// At most how many found addresses are asked for the own public
-/// address — as many as a deposit addresses neighbours
-/// (§8.2 "three"). Every question is a round trip.
-const int kOutsideAskAtMost = 3;
-
-/// §5.4: "checked hourly, written at most once per ~19 h". The interval of the
-/// check, not of writing — the check mostly does nothing.
+/// §5.4 "checked hourly, written at most once per ~19 h": the check's interval.
 const Duration kRefreshCheck = Duration(hours: 1);
+
+/// S457 B-F2 a, S462 E-3: after sources 1–3, the board and the slice directory
+/// the relays are read only when no neighbour answers that can point further.
+bool outsideReadWanted(int respondingWithWay) => respondingWithWay == 0;
 
 class OutsideSource {
   final Node _k;
@@ -105,11 +90,14 @@ class OutsideSource {
   final void Function(List<int> ip, int port, {DateTime? confirmedAt}) _neighbourRemember;
   final void Function(String)? _report;
   final Duration _checkInterval;
-  final int Function() _responding;
+  final int Function() _responding, _withWay; // the second decides the read
+  final PublicAsk _publicLearn; // §7.3 address question
 
-  /// §11.8a: asked once per round after sources 1–3; `null` =
-  /// not attached yet (the wiring sets it).
+  /// §11.8a: asked once per round after sources 1–3; `null` = not attached yet.
   Board? answer;
+
+  /// S457 A: the door at the end of every round (`host_door.dart`) — it decides itself.
+  Future<void> Function()? doorRound;
 
   /// §11.9: on, or switched off by the user.
   bool to;
@@ -119,18 +107,23 @@ class OutsideSource {
   /// `HostNetwork`; unset nothing is evidenced.
   bool Function(InternetAddressType family) familyEvidenced = (_) => false;
 
+  /// Stage 2a: a record to publish (`null`: the check found the published one
+  /// current) — the host leaves it with its stable neighbours.
+  Future<void> Function(Map<String, dynamic>? event)? onRecord;
+
+  /// Stage 2b: the slice directory, after the board, before the relays.
+  Future<void> Function()? sliceRound;
+
   Timer? _clock;
   DateTime _roundsStart;
   CardAddress? _publicBeforeRound;
 
-  /// What the last round decided — the probes check with it that
-  /// what stands on the wire is what was decided here.
+  /// What the last round decided — the probes check the wire against it.
   ({int responding, int reported, int answerAsk, bool read})?
       lastRound;
 
-  /// What the last write check decided, and why. `grund` is
-  /// for humans and for the probes — a gate that only lets "at most
-  /// one" be counted would be a proxy.
+  /// What the last write check decided, and why — `reason` is for humans and
+  /// the probes (a gate that only counts "at most one" would be a proxy).
   ({bool written, String reason})? lastSpelling;
 
   /// [records] say where the stable key lies (in the app the device
@@ -149,6 +142,7 @@ class OutsideSource {
       DeviceRecords? records,
       Duration checkInterval = kRefreshCheck,
       int Function()? responding,
+      PublicAsk? publicAsk,
       void Function(String)? report})
       : _roundsStart = roundsStart,
         _state = records == null
@@ -156,6 +150,8 @@ class OutsideSource {
             : OutsideState.open(records),
         _checkInterval = checkInterval,
         _responding = responding ?? (() => _k.readiness.respondingCount),
+        _withWay = responding ?? (() => _k.respondingWithWayCount),
+        _publicLearn = publicAsk ?? ((ip, port) => _k.publicAddressLearn(ip, port)),
         _neighbourRemember = neighbourRemember,
         _report = report {
     if (_checkInterval > Duration.zero) {
@@ -200,48 +196,59 @@ class OutsideSource {
     answer?.networkChanged();
   }
 
-  /// The edge "sources 1–3 done": [settled] ends with the call series
-  /// (§11.8), never with a holder's answer. Does not throw.
+  /// The edge "sources 1–3 done" — [settled] ends with the call series, never
+  /// a holder's answer (§11.8). No throw. Its part up to the own public
+  /// address is `NodeOutside.publicAddressPass` (S459 L3-ENR-1).
   Future<void> afterSources(Future<void> settled) async {
+    final go = await (_k.publicAddressPass = _toAddress(settled));
+    if (go == null) return; // aborted, reported
+    if (go) await write();
+    await doorRound?.call(); // S457 A: after sources 1–4 and the board
+  }
+
+  /// Board, own public address, slice directory, relays when read. `true`:
+  /// write the own entry; `false`: source 4 off; `null`: aborted. No throw.
+  Future<bool?> _toAddress(Future<void> settled) async {
     try {
       await settled;
       // §11.8a: after 1–3, before the entries — and independent of the switch
       // of source 4, which only concerns the relays.
       final ask = await answer?.toTheEdge() ?? 0;
-      if (!to) return;
+      // §7.3 (S459 L2-19): the own public address from answering neighbours —
+      // not tied to reading the relays (D-170) nor to the switch of source 4.
+      await _publicAsk(answeringOutside(_k.neighbourhood.all));
+      if (!to) return false; // the door does not hang on source 4
+      if (_responding() < Neighbourhood.atMost) await sliceRound?.call();
       final responding = _responding();
       final reported = _k.neighbourhood.all
           .where((n) =>
               !n.last.isBefore(_roundsStart) &&
               _k.readiness.knows(n.address, n.port))
           .length;
-      final read = responding < Neighbourhood.atMost;
-      lastRound = (
-        responding: responding,
-        reported: reported,
-        answerAsk: ask,
-        read: read
-      );
+      final way = _withWay(); // S462 E-3: "not evidenced" does not count
+      final read = outsideReadWanted(way);
+      lastRound = (responding: responding, reported: reported,
+          answerAsk: ask, read: read);
       if (read) {
         await _read();
       } else {
-        _report?.call('Source 4 not read: $responding responding '
-            'neighbours (target ${Neighbourhood.atMost})');
+        _report?.call('Source 4 not read: $responding responding, $way '
+            'can point further — read only when none can (S462 E-3)');
       }
-      await write();
+      return true;
     } on Object catch (e) {
       _report?.call('Source 4: round aborted: $e');
+      return null;
     }
   }
 
-  /// Writes the own entry — if there is a reachable address
-  /// AND the gate of §11.9 does not suppress it. Does not throw.
-  ///
-  /// Never from a clock on the data port: at the end of a round
-  /// ([afterSources]), at the edges "own public address learned"
-  /// (`Host.addressLearned`), "mapping granted", "family evidenced open"
-  /// (`HostNetwork`) and from the clock of §5.4.
-  Future<void> write() async {
+  /// Writes the own entry if there is a reachable address and §11.9 does not
+  /// suppress it; one at a time (S459 OC-1, `one_at_a_time.dart`). No throw.
+  /// Never from a clock on the data port: round end ([afterSources]), edges
+  /// "address learned", "mapping granted", "family evidenced", clock §5.4.
+  Future<void> write() => _oneWrite.run();
+  late final OneAtATime _oneWrite = OneAtATime(_writeOnce);
+  Future<void> _writeOnce() async {
     if (!to) return;
     try {
       final addresses = _addresses();
@@ -252,12 +259,8 @@ class OutsideSource {
       final now = nowSeconds();
       final inhibit = _state.refreshInhibit(addresses, now);
       if (inhibit != null) {
+        await onRecord?.call(null); // 2a: a new stable neighbour may lack it
         _say(false, inhibit);
-        return;
-      }
-      final relay = _relay;
-      if (relay.isEmpty) {
-        _say(false, 'no relay known');
         return;
       }
       final event = entryEvent(
@@ -268,6 +271,12 @@ class OutsideSource {
               expiry: now + kEntryLifetime),
           secret: _state.secret,
           now: now);
+      await onRecord?.call(event); // 2a: with or without a relay
+      final relay = _relay;
+      if (relay.isEmpty) {
+        _say(false, 'no relay known');
+        return;
+      }
       final ok = await Future.wait([
         for (final r in relay) entryDeposit(r, event, report: _report)
       ]);
@@ -380,20 +389,12 @@ class OutsideSource {
     for (final (a, c) in taken) {
       _neighbourRemember(a.address, a.port, confirmedAt: c); // S406, §11.8
     }
-    // The own public address can only be named by a counterpart outside the
-    // segment — and a node that needs source 4 has nobody else to ask.
-    final o = _k.publicAddress;
-    if (o != null && !identical(o, _publicBeforeRound)) return;
-    var asked = 0;
-    for (final (a, _) in taken) {
-      // ONLY IPv4: `OutsideRoute._onWhatIsMyAddress` rejects a packet from an
-      // IPv6 address (`outside_route.dart`, "Karte kennt nur IPv4"). Asking via
-      // IPv6 would cost a round trip that is never answered.
-      if (a.kind != CardAddressType.ipv4) continue;
-      final ip = InternetAddress.fromRawAddress(a.address);
-      if (!fromOutsideReachable(ip)) continue;
-      if (asked++ >= kOutsideAskAtMost) break;
-      if (await _k.publicAddressLearn(ip, a.port) != null) break;
-    }
+    // A node that read the relays had no answering neighbour to ask (§7.3).
+    await _publicAsk([
+      for (final (a, _) in taken) (InternetAddress.fromRawAddress(a.address), a.port)
+    ]);
   }
+
+  Future<int> _publicAsk(List<(InternetAddress, int)> targets) =>
+      publicAddressAsk(_k, targets, before: _publicBeforeRound, ask: _publicLearn);
 }

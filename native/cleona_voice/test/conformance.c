@@ -82,12 +82,19 @@
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
   static int64_t now_ms(void) { return (int64_t)GetTickCount64(); }
+  static void pause_ms(int32_t ms) { Sleep((DWORD)ms); }
 #else
   #include <time.h>
   static int64_t now_ms(void) {
       struct timespec ts;
       clock_gettime(CLOCK_MONOTONIC, &ts);
       return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+  }
+  static void pause_ms(int32_t ms) {
+      struct timespec ts;
+      ts.tv_sec  = ms / 1000;
+      ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+      nanosleep(&ts, NULL);
   }
 #endif
 
@@ -684,6 +691,42 @@ int main(int argc, char** argv) {
              (rpoll == CLEONA_VOICE_CAPTURE_FRAME ||
               rpoll == CLEONA_VOICE_CAPTURE_TIMEOUT) && rpoll_ms < 50,
              "rc=%d elapsed=%lldms", rpoll, (long long)rpoll_ms);
+
+    /* S14 (S469 WT-1) — a reader that pauses loses nothing (I4: the platform
+     * layer buffers internally). The reader in the product is an event loop
+     * that now and then does not run for some 100 ms. The Windows backend used
+     * to empty the device only inside capture_read() and lost two thirds of
+     * the microphone under exactly this load, while C3 was green: C3 reads
+     * without a pause. */
+    {
+        const int32_t CYCLES = 10, PAUSE_MS = 100;
+        /* Every backend buffers at least 160 ms. A pause that the scheduler
+         * stretched towards that proves nothing about the backend. */
+        const int64_t PAUSE_LIMIT_MS = 140;
+        while (CV.capture_read(s, buf, 0) == CLEONA_VOICE_CAPTURE_FRAME) { }
+        int32_t frames = 0;
+        int64_t worst = 0;
+        int64_t tp = now_ms();
+        for (int32_t i = 0; i < CYCLES; i++) {
+            int64_t tc = now_ms();
+            pause_ms(PAUSE_MS);
+            int64_t paused = now_ms() - tc;
+            if (paused > worst) worst = paused;
+            while (CV.capture_read(s, buf, 0) == CLEONA_VOICE_CAPTURE_FRAME) frames++;
+        }
+        int64_t el = now_ms() - tp;
+        int32_t due = (int32_t)(el * CLEONA_VOICE_FRAME_HZ / 1000);
+        if (worst <= PAUSE_LIMIT_MS) {
+            ch_check("S14", "a reader that pauses 100 ms loses no frames (I4)",
+                     frames >= due * 9 / 10,
+                     "%d frames in %lldms with %d pauses, %d due, longest pause %lldms",
+                     frames, (long long)el, CYCLES, due, (long long)worst);
+        } else {
+            ch_note("S14", "reader pause check not conclusive",
+                    "the machine stretched a 100 ms pause to %lldms (limit %lldms)",
+                    (long long)worst, (long long)PAUSE_LIMIT_MS);
+        }
+    }
 
     ch_check("S4", "set_route rejects ROUTE_UNKNOWN and out-of-range values",
              CV.set_route(s, CLEONA_VOICE_ROUTE_UNKNOWN) == CLEONA_VOICE_ERR_INVALID_ARG &&

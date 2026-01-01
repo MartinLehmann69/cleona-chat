@@ -628,7 +628,7 @@ class ContactSeedBuilder {
   /// measured by `Partition.independentCount` by NETWORK BLOCK (`/24`, `/48`).
   /// Two people in the same Wi-Fi share a `/24` and are thus ONE
   /// relay — measured on 09.09.2026 on two nodes in
-  /// `192.168.10.0/24`: "Partner 2 (aus 0, ein 2, unabhaengig 1)".
+  /// `192.0.2.0/24`: "Partner 2 (aus 0, ein 2, unabhaengig 1)".
   /// They never reached `ready`, therefore never saw a QR, therefore
   /// could not make a contact and never get to a second block
   /// — which `ready` requires.

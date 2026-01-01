@@ -12,31 +12,30 @@
 /// again after a restart (`bulk_collect.dart`).
 ///
 /// The holder's side is NOT one file like `post_box_disk.dart`: the bulk
-/// cache is up to 1 GB (§21.3.3), and rewriting all of it for every
-/// transfer would cost more than the transfer. Instead there is one small
-/// index and one file per identifier; a transfer writes only its own file,
-/// once, when its pieces have come to rest. Eviction rewrites only the file
-/// it shortens.
+/// cache is up to 1 GB (§21.3.3). It is one small index and, per
+/// identifier, segments in the order of arrival. Each rest of an intake
+/// writes what is new: into the last segment while that holds fewer than
+/// [kSegmentPieces] pieces, else into a new one — never the whole transfer
+/// again. Eviction deletes whole segments and rewrites at most one.
 ///
-/// Encrypted and atomic like every other store of the tree
-/// ([FileEncryption], `.enc.tmp` + rename). The pieces are already sealed
-/// by their sender; the encryption at rest hides the identifiers and the
-/// file names are a hash of the identifier, not the identifier.
+/// Encrypted and atomic ([FileEncryption], `.enc.tmp` + rename). The pieces
+/// are already sealed by their sender; the encryption at rest hides the
+/// identifiers, and a file name carries only a hash of the identifier.
 ///
 /// ── FILE LAYOUTS (all integers big-endian unless named) ─────────────────
 /// ```
 /// bulk_index:  version 1 | n u32 | per identifier: tag 16 | inserted u64 ms
 ///              | allowed u16 | held u32
 /// h_<hash>:    version 1 | n u32 | per piece: stripe u16 | no u8 | sealed 1040
+/// h_<hash>_<i>: the same, segment i from 1 on; `h_<hash>` is segment 0
 /// o_<hash>_<i>: version 1 | n u32 | per stripe: stripe u32 | k u8
 ///              | per piece: no u8 | block 1024
 /// ```
+/// `allowed` is kept modulo 65,536; a restart needs a new open anyway.
 /// The `o_` chunks (S398-W1) are the recipient's OPENED blocks — plaintext
-/// of the object, hence encrypted like everything here. A collection
-/// appends a chunk when enough stripes completed (`bulk_collect.dart`); a
-/// restart reads them back and asks only from the first open stripe on. A
-/// fallen-back stream leaves its pieces here too, before its collection
-/// exists.
+/// of the object, hence encrypted like everything here. A restart reads
+/// them back and asks only for what is still open (`bulk_collect.dart`); a
+/// fallen-back stream leaves its pieces here before its collection exists.
 /// A file that does not read is dropped, not repaired: the holder's pieces
 /// are third-party data of the lowest priority (§21.3.3), and an opened
 /// block that is lost is asked from its holder again.
@@ -48,12 +47,20 @@ import 'dart:typed_data';
 import 'package:cleona/core/crypto/file_encryption.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/bulk_piece.dart';
+import 'package:mycelium/memory_invitation.dart' show Reader;
 
 typedef StoredPiece = ({int stripe, int no, Uint8List sealed});
 typedef HeldIndex = ({Uint8List tag, DateTime inserted, int allowed, int held});
 
 const int _version = 1;
 const String _index = 'bulk_index';
+
+/// A segment with fewer pieces is continued by the next rest, any other is
+/// closed: bounds the files of a transfer and what one rest rewrites.
+const int kSegmentPieces = 512;
+const int _storedPiece = 2 + 1 + kSealedLength; // stripe, no, sealed
+const int _sealedOverhead = 24 + 16 + 1 + 4; // nonce, MAC, version, count
+final _segmentName = RegExp(r'^(h_[0-9a-f]{32})(?:_(\d{1,9}))?\.enc$');
 
 class BulkDisk {
   final FileEncryption _enc;
@@ -97,8 +104,8 @@ class BulkDisk {
     final b = _read(path);
     if (b == null) return [];
     try {
-      final r = _Reader(b);
-      if (r.u8() != _version) throw const FormatException('version');
+      final r = Reader(b);
+      if (r.byte() != _version) throw const FormatException('version');
       final out = <HeldIndex>[
         for (var i = r.u32(); i > 0; i--)
           (
@@ -131,27 +138,56 @@ class BulkDisk {
     _enc.writeBinaryFile(_path(_index), b.toBytes());
   }
 
-  List<StoredPiece> piecesLoad(Uint8List tag) {
-    final path = _pieceFile(tag);
-    final b = _read(path);
-    if (b == null) return [];
-    try {
-      final r = _Reader(b);
-      if (r.u8() != _version) throw const FormatException('version');
-      final out = <StoredPiece>[
-        for (var i = r.u32(); i > 0; i--)
-          (stripe: r.u16(), no: r.u8(), sealed: r.bytes(kSealedLength))
-      ];
-      r.done();
-      return out;
-    } on Object catch (e) {
-      _drop(path, '$e');
-      return [];
+  /// Segment numbers per transfer (`h_` + 32 hex), from ONE listing of a
+  /// folder of thousands of files; each write and removal keeps them in step.
+  Map<String, List<int>>? _segmentsOf;
+
+  String _pieceStem(Uint8List tag) =>
+      'h_${tagHex(SodiumFFI().sha256(tag)).substring(0, 32)}_';
+
+  String _segmentPath(Uint8List tag, int i) =>
+      i == 0 ? _pieceFile(tag) : _path('${_pieceStem(tag)}$i');
+
+  /// The segments of [tag], oldest first; 0 is `h_<hash>`, the only file up
+  /// to 4.2.10.
+  List<int> _segments(Uint8List tag) {
+    var all = _segmentsOf;
+    if (all == null) {
+      all = _segmentsOf = {};
+      for (final f in directory.listSync().whereType<File>()) {
+        final m = _segmentName.firstMatch(f.uri.pathSegments.last);
+        if (m != null) (all[m[1]!] ??= []).add(int.parse(m[2] ?? '0'));
+      }
     }
+    return (all[_pieceStem(tag).substring(0, 34)] ??= [])..sort();
   }
 
-  void piecesSave(Uint8List tag, List<StoredPiece> pieces) {
-    if (pieces.isEmpty) return piecesDrop(tag);
+  int _segmentCount(Uint8List tag, int i) =>
+      (File('${_segmentPath(tag, i)}.enc').lengthSync() - _sealedOverhead) ~/
+      _storedPiece;
+
+  List<StoredPiece> _segmentLoad(Uint8List tag, int i) {
+    final path = _segmentPath(tag, i);
+    final b = _read(path);
+    try {
+      if (b != null) {
+        final r = Reader(b);
+        if (r.byte() != _version) throw const FormatException('version');
+        final out = <StoredPiece>[
+          for (var n = r.u32(); n > 0; n--)
+            (stripe: r.u16(), no: r.byte(), sealed: r.bytes(kSealedLength))
+        ];
+        r.done();
+        return out;
+      }
+    } on Object catch (e) {
+      _drop(path, '$e');
+    }
+    _segments(tag).remove(i); // dropped: no segment any more
+    return [];
+  }
+
+  void _segmentSave(Uint8List tag, int i, List<StoredPiece> pieces) {
     final b = BytesBuilder(copy: false)
       ..addByte(_version)
       ..add(_u(pieces.length, 4));
@@ -161,24 +197,69 @@ class BulkDisk {
         ..addByte(p.no)
         ..add(p.sealed);
     }
-    _enc.writeBinaryFile(_pieceFile(tag), b.toBytes());
+    // ONE call: the register of sealed files counts the writers of a name
+    // (`smoke_key_rotation_list`), and `rest` is a runtime part to it.
+    final hash = tagHex(SodiumFFI().sha256(tag)).substring(0, 32);
+    final rest = i == 0 ? hash : '${hash}_$i';
+    _enc.writeBinaryFile(_path('h_$rest'), b.toBytes());
+    final at = _segments(tag);
+    if (!at.contains(i)) at.add(i);
   }
 
-  void piecesDrop(Uint8List tag) => _enc.deleteFile(_pieceFile(tag));
+  void _segmentDrop(Uint8List tag, int i) {
+    _enc.deleteFile(_segmentPath(tag, i));
+    _segments(tag).remove(i);
+  }
+
+  List<StoredPiece> piecesLoad(Uint8List tag) =>
+      [for (final i in [..._segments(tag)]) ..._segmentLoad(tag, i)];
+
+  /// Adds [pieces], none of them stored yet — on disk when it returns.
+  void piecesAppend(Uint8List tag, List<StoredPiece> pieces) {
+    final at = _segments(tag);
+    if (at.isEmpty) return _segmentSave(tag, 0, pieces);
+    final last = at.last;
+    if (_segmentCount(tag, last) >= kSegmentPieces) {
+      return _segmentSave(tag, last + 1, pieces);
+    }
+    _segmentSave(tag, last, [..._segmentLoad(tag, last), ...pieces]);
+  }
+
+  /// Drops the [n] oldest pieces; the number left.
+  int piecesShorten(Uint8List tag, int n) {
+    var left = 0;
+    for (final i in [..._segments(tag)]) {
+      final has = _segmentCount(tag, i);
+      if (n >= has) {
+        _segmentDrop(tag, i);
+      } else if (n > 0) {
+        final rest = _segmentLoad(tag, i).skip(n).toList();
+        if (rest.isNotEmpty) _segmentSave(tag, i, rest);
+        left += rest.length;
+      } else {
+        left += has;
+      }
+      n = n > has ? n - has : 0;
+    }
+    return left;
+  }
+
+  void piecesDrop(Uint8List tag) {
+    piecesShorten(tag, 1 << 40);
+    _segmentsOf?.remove(_pieceStem(tag).substring(0, 34));
+  }
 
   /// Piece files no index entry names — left by a crash between writing a
-  /// piece file and the index. Removed at start.
+  /// piece file and the index — and what an interrupted write left. At start.
   void orphansDrop(Iterable<Uint8List> known) {
-    final keep = {for (final t in known) '${_pieceFile(t)}.enc'};
+    final keep = {for (final t in known) _pieceStem(t).substring(0, 34)};
     for (final f in directory.listSync().whereType<File>()) {
       final name = f.uri.pathSegments.last;
-      if (!name.startsWith('h_') || keep.contains(f.path)) continue;
-      try {
-        f.deleteSync();
-      } on Object catch (_) {
-        // a side file vanished in between — nothing to do
-      }
+      if (!name.startsWith('h_')) continue;
+      if (keep.contains(_segmentName.firstMatch(name)?[1])) continue;
+      _remove(f);
     }
+    _segmentsOf = null; // listed anew at the next use
   }
 
   /// The enforcer for what an earlier build left in the HOST's folder
@@ -264,12 +345,12 @@ class BulkDisk {
       final b = _read(path);
       if (b == null) continue;
       try {
-        final r = _Reader(b);
-        if (r.u8() != _version) throw const FormatException('version');
+        final r = Reader(b);
+        if (r.byte() != _version) throw const FormatException('version');
         for (var i = r.u32(); i > 0; i--) {
           final m = out[r.u32()] ??= {};
-          for (var k = r.u8(); k > 0; k--) {
-            final no = r.u8();
+          for (var k = r.byte(); k > 0; k--) {
+            final no = r.byte();
             m[no] = r.bytes(1024);
           }
         }
@@ -313,29 +394,4 @@ Uint8List _u(int v, int n) {
     v >>= 8;
   }
   return b;
-}
-
-/// A byte reader that throws past the end — the same handwriting as the
-/// readers of `post_box_disk.dart` and `memory.dart`, file-private there.
-class _Reader {
-  final Uint8List _b;
-  int _i = 0;
-  _Reader(this._b);
-
-  Uint8List bytes(int n) {
-    if (n < 0 || _b.length - _i < n) {
-      throw FormatException('needs $n B, ${_b.length - _i} B left');
-    }
-    return Uint8List.fromList(_b.sublist(_i, _i += n));
-  }
-
-  int _int(int n) => bytes(n).fold(0, (v, x) => (v << 8) | x);
-  int u8() => _int(1);
-  int u16() => _int(2);
-  int u32() => _int(4);
-  int u64() => _int(8);
-
-  void done() {
-    if (_i != _b.length) throw FormatException('${_b.length - _i} surplus B');
-  }
 }

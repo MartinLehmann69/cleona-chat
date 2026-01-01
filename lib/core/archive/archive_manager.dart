@@ -486,7 +486,17 @@ class ArchiveManager {
     _identityDetail = probe.detail;
     switch (state) {
       case ShareIdentityState.confirmed:
-        transport.bindIdentity(pinned);
+        // A pin in an earlier notation of the same identity (SFTP until
+        // S457) is replaced by the one presented now.
+        final superseded = probe.supersedes != null && probe.supersedes == pinned;
+        final pin = superseded ? probe.presented! : pinned;
+        if (superseded) {
+          _updateConfig((c) => c.withShareIdentity(
+              ShareIdentityPin(target: c.shareTarget, value: pin!)));
+          _log.info('Archive share pin rewritten to the current notation: '
+              '${shortShareIdentity(pin!)} (${config.shareTarget})');
+        }
+        transport.bindIdentity(pin);
       case ShareIdentityState.newlyPinned:
         final pin = probe.presented!;
         _updateConfig((c) => c.withShareIdentity(

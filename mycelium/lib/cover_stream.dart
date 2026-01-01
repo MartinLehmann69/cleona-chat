@@ -8,8 +8,8 @@ import 'package:mycelium/address_entries.dart'
 import 'package:mycelium/wire.dart' show PacketRoute;
 import 'package:mycelium/shell_start.dart' show kShellSize;
 import 'package:mycelium/cover_stream_content.dart';
+import 'package:mycelium/door_entry.dart' show DoorEntry;
 import 'package:mycelium/durable_id.dart' show DurableId, kIdentifiersPerCover;
-
 /// The cover stream (§5).
 ///
 /// Principle (§3.1): delivery works on its own, cover runs
@@ -41,14 +41,13 @@ import 'package:mycelium/durable_id.dart' show DurableId, kIdentifiersPerCover;
 ///
 /// ── TARGETS (§5.2) ─────────────────────────────────────────────────────────
 ///
-/// From the open set — at most [kOpenSetAtMost] neighbours,
-/// drawn uniformly. The set is delivered by [targets]; as long as nobody sets it,
-/// the list from [neighboursSet] applies (fallback until the
-/// wiring, capped to the same maximum).
+/// From the open set — at most [kOpenSetAtMost] neighbours, drawn uniformly. The set is delivered
+/// by [targets]; unset, the list from [neighboursSet] applies (capped to the same maximum).
 ///
 /// ── CONTENT (§5.5, W4) ────────────────────────────────────────────────────
 ///
-/// A drawn packet carries, in this order of checking:
+/// A drawn packet carries, in this order of checking: door entries `0x07` when
+/// [doorContent] has a list new to this target (S457 A);
 /// address entries, if the addresses have changed since the last packet to
 /// THIS target; otherwise an update piece, if
 /// [nextPiece] yields one — or young durable-object identifiers, the
@@ -145,12 +144,21 @@ class CoverStream {
   void Function(Uint8List content, InternetAddress from, int fromPort)?
       onKeepAlive;
 
-  /// Whole moderation objects (§5.5 `0x06`, `cover_moderation.dart`): given
-  /// the other content and whether the link is [reduced], the payload.
-  Uint8List? Function(Uint8List? Function() other, bool reduced)? wholeContent;
+  /// Whole moderation objects (§5.5 `0x06`, `cover_moderation.dart`): given the
+  /// other content, whether the link is [reduced] and the drawn target (D-206), the payload.
+  Uint8List? Function(Uint8List? Function() other, bool reduced, Neighbour target)? wholeContent;
 
   /// A received whole moderation object (§16.5 "Feed-in" (1)).
   void Function(Uint8List object, InternetAddress from, int fromPort)? onWhole;
+
+  /// S457 A (`host_door.dart`): a `0x07` payload for a target the door list is new to; received ones.
+  Uint8List? Function(Neighbour target)? doorContent;
+  void Function(List<DoorEntry> l, InternetAddress from, int fromPort)? onDoors;
+  /// S461 (`host_door_webrtc.dart`): a received `0x08` (its payload is built through [doorContent]).
+  void Function(CoverContent c, InternetAddress from, int fromPort)? onWebrtcDoors;
+
+  /// A drawn packet to [target], [went] out or not — diagnosis only (`cover_trace.dart`).
+  void Function(Uint8List payload, Neighbour target, bool went)? onSent;
 
   /// Counters for probes and the network statistics (§5.6, §25) — read only.
   int sent = 0;
@@ -240,16 +248,16 @@ class CoverStream {
     final t = coverPayloadRead(payload);
     if (t == null) return;
     receive++;
-    final e = t.entries;
-    if (e != null && !e.isEmpty) onEntries?.call(e, from, fromPort);
-    final s = t.piece;
-    if (s != null && s.isNotEmpty) onPiece?.call(s, from, fromPort);
+    if (t.entries case final e? when !e.isEmpty) onEntries?.call(e, from, fromPort);
+    if (t.piece case final s? when s.isNotEmpty) onPiece?.call(s, from, fromPort);
     final o = t.keepAlive;
     if (o != null) onKeepAlive?.call(o, from, fromPort);
     final ids = t.identifiers;
     if (ids != null && ids.isNotEmpty) onIdentifiers?.call(ids, from, fromPort);
     final w = t.whole;
     if (w != null) onWhole?.call(w, from, fromPort);
+    if (t.doors case final d?) onDoors?.call(d, from, fromPort);
+    if (t.webrtcDoors != null) onWebrtcDoors?.call(t, from, fromPort);
   }
 
   void _newPlan() {
@@ -267,33 +275,34 @@ class CoverStream {
   }
 
   /// The open set as it applies NOW.
-  List<Neighbour> get openSet {
-    final m = targets?.call() ?? _neighbours;
-    return m.length <= kOpenSetAtMost
-        ? m
-        : m.sublist(0, kOpenSetAtMost);
-  }
+  List<Neighbour> get openSet =>
+      (targets?.call() ?? _neighbours).take(kOpenSetAtMost).toList();
+
+  /// Picks the target of a drawn moment (§11.8.8, `open_set_ask.dart`); `null`: no cover now.
+  Neighbour? Function(List<Neighbour> set, Random random)? choose;
 
   /// ONE drawn point in time: choose target, choose content, send or
   /// (only with [reduced]) skip. Public so that probes can check the
-  /// selection without real time. `true` if something was sent.
+  /// selection without real time. `true` if a cover packet was sent.
   bool draw() {
     final currentSet = openSet;
     if (currentSet.isEmpty) return false;
-    final target = currentSet[_random.nextInt(currentSet.length)];
+    final target = choose == null ? currentSet[_random.nextInt(currentSet.length)] : choose!(currentSet, _random);
+    if (target == null) return false;
     final open = {for (final n in currentSet) _who(n)};
     _entriesTo.removeWhere((k, _) => !open.contains(k));
 
-    Uint8List? payload;
+    Uint8List? payload = doorContent?.call(target); // S457 A: `0x07`, rare
     final list = _entriesNow(target);
     final fingerprint = _fingerprint(list);
     var entriesIncluded = false;
-    if (!list.isEmpty && _entriesTo[_who(target)] != fingerprint) {
+    if (payload != null) {
+    } else if (!list.isEmpty && _entriesTo[_who(target)] != fingerprint) {
       payload = coverPayloadBuild(kContentEntries, _random, entries: list);
       entriesIncluded = true;
     } else {
       final w = wholeContent;
-      payload = w == null ? _objectContent() : w(_objectContent, reduced);
+      payload = w == null ? _objectContent() : w(_objectContent, reduced, target);
     }
     if (payload == null) {
       if (reduced) {
@@ -303,10 +312,11 @@ class CoverStream {
       payload = coverPayloadBuild(kContentFill, _random);
       sentFill++;
     }
-    // The shell never lifts cover (E3): if the packet did not go out,
-    // the fingerprint stays open and the entries travel with the next
-    // packet to this target.
-    if (!_send(payload, target)) return false;
+    // The shell never lifts cover (E3): not gone out, the fingerprint stays
+    // open and the entries travel with the next packet to this target.
+    final went = _send(payload, target);
+    onSent?.call(payload, target, went);
+    if (!went) return false;
     _lastTo[_who(target)] = DateTime.now();
     if (entriesIncluded) {
       _entriesTo[_who(target)] = fingerprint;

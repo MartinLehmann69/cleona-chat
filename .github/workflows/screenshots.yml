@@ -176,16 +176,31 @@ jobs:
             done
           fi
 
+      # K23-2, v4_2 §23.5 (S461 E-12): the iOS app is built as in
+      # ios-build.yml — plugins through CocoaPods, not Swift Package Manager,
+      # so that `Pod::PICKER_MEDIA = false` (ios/Podfile) leaves file_picker's
+      # media part and with it CoreLocation out. "Flutter dependencies" above
+      # ran with Swift Package Manager on for the macOS build (macOS keeps
+      # it); `flutter pub get` here rewrites .flutter-plugins-dependencies
+      # with it off before `pod install` reads that file.
       - name: Install CocoaPods
         continue-on-error: true
-        run: cd ios && pod install --repo-update
+        env:
+          FLUTTER_SWIFT_PACKAGE_MANAGER: 'false'
+        run: |
+          flutter pub get
+          cd ios && pod install --repo-update
 
       - name: Generate Flutter iOS framework
         continue-on-error: true
+        env:
+          FLUTTER_SWIFT_PACKAGE_MANAGER: 'false'
         run: flutter build ios --debug --no-codesign
 
       - name: Build iOS Simulator app
         continue-on-error: true
+        env:
+          FLUTTER_SWIFT_PACKAGE_MANAGER: 'false'
         run: |
           xcodebuild build \
             -workspace ios/Runner.xcworkspace \

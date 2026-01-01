@@ -59,9 +59,9 @@ import 'package:mycelium/first_contact_given.dart';
 export 'package:mycelium/first_contact_given.dart';
 
 /// Sends [packet] under [code] to the neighbour [neighbour] (step 3 of
-/// proposal M — built in part M2).
+/// proposal M — built in part M2); [firstContact]: also to it at once (§8.1).
 typedef CodeSend = void Function(
-    Uint8List code, CardAddress neighbour, Uint8List packet);
+    Uint8List code, CardAddress neighbour, Uint8List packet, {bool firstContact});
 
 /// The connection from first contact to the mailbox of an identity.
 class PairHook {
@@ -109,8 +109,9 @@ class PairHook {
   /// carry, and that [who] has completed its own request.
   final void Function(Address who, Uint8List content)? crossingReceipt;
 
-  /// Whether a receipt from [who] is still awaited for a doubling (§15.5) —
-  /// also after a restart, when no invitation in memory has accepted [who].
+  /// Whether a receipt from [who] is still awaited for a doubling (§15.5), or
+  /// by the open messages of a former group pair (§9.3) — also after a
+  /// restart, when no invitation in memory has accepted [who].
   final bool Function(Address who)? crossingWaits;
 
   PairHook({

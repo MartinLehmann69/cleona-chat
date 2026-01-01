@@ -594,8 +594,10 @@ it returns to individual sending.
 
 ### Images in groups and channels
 
-In the settings of a group or a channel, you use "Always load images"
-to set whether images are loaded immediately or only when you tap one.
+In the settings of every chat, group and channel you find, under
+"Auto-Download Limits", the same rows as in the "Download Settings". Each row
+first follows the device; if you change it, your choice applies in this chat
+only. If you set "Images" to "Off" there, images load only when you tap one.
 
 ### Invite members
 
@@ -659,6 +661,15 @@ profile that you are over 18.
 
 For public channels you can set whether the content is classified as
 "Not safe for minors".
+
+**Waiting time before your first public channel:** To create a public channel,
+report content or help decide in a jury, Cleona needs an anonymous
+registration. It is created as soon as you switch on "I am over 18" in the
+settings, and only takes effect once other devices in the network have
+confirmed it. This usually takes a few minutes, sometimes up to half an hour.
+So it is best to switch the setting on early. As long as the registration has
+not taken effect yet, the settings show the note "Registered, the age is not
+confirmed yet" under "Registration for reporting and jury".
 
 ### Report content
 
@@ -1120,9 +1131,12 @@ device; the language (automatic or fixed) per identity.
 
 ### Auto-download
 
-You can set from which size media should be downloaded automatically.
-This way you can, for example, have images load automatically but
-decide manually on large videos.
+In the "Download Settings" you set per type -- images, videos, files, voice
+messages -- up to which size Cleona loads by itself. Larger media load only
+when you tap them. "Images without size limit" lifts the limit for images
+only. On the mobile network only small images below 256 KB load by themselves,
+unless you switch on "Mobile Data". If "Images" is set to "Off", no image
+loads by itself. You can deviate from this in every chat.
 
 ### Devices
 

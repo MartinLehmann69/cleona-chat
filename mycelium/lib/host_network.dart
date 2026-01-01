@@ -27,6 +27,7 @@ import 'package:mycelium/address_entries.dart';
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_call.dart' show NodeCall;
+import 'package:mycelium/neighbour_by_answer.dart';
 import 'package:mycelium/neighbour_found_by.dart';
 import 'package:mycelium/neighbour_hints.dart';
 import 'package:mycelium/node_roam.dart' show kPathChecksAtMost;
@@ -51,6 +52,9 @@ import 'package:mycelium/own_entries.dart';
 import 'package:mycelium/node_invitation.dart' show namedByStandingCard;
 import 'package:mycelium/invitation_way_in.dart' show wayInEdge;
 import 'package:mycelium/trace.dart' show traceOn;
+import 'package:mycelium/open_set_ask.dart' show OpenSetAsk;
+import 'package:mycelium/open_set_trace.dart' show openSetTraced; // HR-2 M-2 (S457)
+import 'package:mycelium/cover_trace.dart' show coverTraceSent; // HR-2 M-3a/b (S457)
 import 'package:mycelium/trace_first_contact.dart' show seatsOf;
 
 /// One own address with its port (§17.3 candidates, [HostNetwork.ownLocal]).
@@ -63,6 +67,7 @@ class HostNetwork {
 
   /// The admission of learned addresses (§11.8.3).
   final NeighbourHints hints;
+  late final FoundByAnswer byAnswer; // new by its OWN answer (§8.2)
 
   /// Sets the current pass of source 4 (`Host.outsideRun`).
   final void Function(Future<void> run) _run;
@@ -86,8 +91,7 @@ class HostNetwork {
   late final OpenCheck openCheck = OpenCheck(_k);
   late final OpenCheckAnswer openAnswer = OpenCheckAnswer(_k);
 
-  /// The edge "network change" decided in one place (§11.8.2, S407-LB-P14):
-  /// the platform hands in its events, this says whether they are one.
+  /// The edge "network change" decided in one place (§11.8.2): is a platform event one?
   late final NetworkWatch watch = NetworkWatch(
       () => keepAlive.intervalV4 < keepAlive.intervalV6
           ? keepAlive.intervalV4
@@ -98,7 +102,7 @@ class HostNetwork {
   List<Neighbour> _fixedList = const [];
 
   HostNetwork(this._k, this._outside, this._memory,
-      void Function(List<(InternetAddress, int)> fresh) newNeighbour,
+      void Function(List<(InternetAddress, int)> fresh, {bool byAnswer}) newNeighbour,
       this._run, this._report)
       : hints = NeighbourHints(_k, newNeighbour, _report) {
     final n = _k.neighbourhood;
@@ -114,8 +118,10 @@ class HostNetwork {
     _fixedList = n.fixedNeighbours;
     _fixed = _key(_fixedList);
     _k.coverStream
-      ..targets = (() => [for (final x in n.openSet()) (x.address, x.port)])
+      ..targets = (() => [for (final x in openSetTraced(n, n.openSet(), _report)) (n.open.target(x).address, n.open.target(x).port)])
+      ..choose = OpenSetAsk(_k, _report).choose // §11.8.8, D-208
       ..entries = _entries
+      ..onSent = ((p, t, went) => coverTraceSent(_k.coverStream, p, t, went, _report))
       ..onEntries = hints.addressList;
     _outside.answer = _k.answerAttach(
         confirmed: n.confirmed,
@@ -133,6 +139,7 @@ class HostNetwork {
       if (n.holding(a, p) != null) n.confirm(a, p, DateTime.now());
     };
     n.onUnderTarget = refill;
+    byAnswer = FoundByAnswer(_k, (l) => newNeighbour(l, byAnswer: true)); // §8.2
     // V6: a standing invitation keeps the fixed seat where its card points.
     n.namedByCards = (x) => namedByStandingCard(_k, x);
     // The fixed neighbour stands in every issued card: if it changes,
@@ -165,6 +172,7 @@ class HostNetwork {
       keepAlive.edgeNow();
       _run(_outside.write()); // §11.9: the seen address is now publishable
       wayInEdge(_k); // §12.4: an open family can be an invitation's way in
+      _k.ownKeeperEdge(); // S459 E-11, FS-1 a: this node keeps now (§16.2.5)
     };
     // §11.9 (S410 A): a seen address is published only with its family
     // evidenced open; each evidence's first arrival is an edge to publish.
@@ -224,6 +232,7 @@ class HostNetwork {
     }
     _run(_outside.write());
     wayInEdge(_k);
+    _k.ownKeeperEdge(); // S459 E-11, FS-1 a: this node keeps now (§16.2.5)
   }
 
   /// On stopping the host: the keep-alive clock and its measurement stop.
@@ -330,7 +339,11 @@ class HostNetwork {
       ..clear()
       ..addAll(_k.neighbourhood.toRemember); // what waits, too (C-7)
     _memory.save();
+    onSaved?.call(_memory.rememberedNeighbours); // S457: the standing stamps
   }
+
+  /// After every [save]: the first-confirmation stamps (`standing_store.dart`).
+  void Function(List<Neighbour> remembered)? onSaved;
 
   /// The edge "the fixed neighbours may have changed" — from the
   /// neighbourhood's listeners, and from the host for a contact edge.

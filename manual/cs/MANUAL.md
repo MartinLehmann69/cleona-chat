@@ -556,8 +556,10 @@ zpět k odesílání jednotlivě.
 
 ### Obrázky ve skupinách a kanálech
 
-V nastavení skupiny nebo kanálu určuješ pomocí „Vždy načítat obrázky", zda se
-obrázky načítají hned, nebo až když na jeden klepneš.
+V nastavení každého chatu, skupiny a kanálu najdeš pod „Limity automatického
+stahování" stejné řádky jako v „Nastavení stahování". Každý řádek se nejprve
+řídí zařízením; když ho změníš, platí tvá volba jen v tomto chatu. Nastavíš-li
+tam „Obrázky" na „Vypnuto", obrázky se načtou, až když na jeden klepneš.
 
 ### Pozvat členy
 
@@ -618,6 +620,14 @@ pro mládež" -- ty jsou viditelné jen tehdy, když jsi ve svém profilu potvrd
 
 U veřejných kanálů můžeš určit, zda má být obsah klasifikován jako „Nevhodné pro
 mládež".
+
+**Čekání před prvním veřejným kanálem:** Abys mohl vytvořit veřejný kanál,
+nahlásit obsah nebo spolurozhodovat v porotě, potřebuje Cleona anonymní
+registraci. Ta vznikne, jakmile v nastavení zapneš „Je mi přes 18", a platnou se
+stane teprve tehdy, když ji potvrdí jiná zařízení v síti. To obvykle trvá několik
+minut, někdy až půl hodiny. Nastavení proto raději zapni včas. Dokud registrace
+ještě neplatí, zobrazuje nastavení v části „Registrace pro nahlašování a porotu"
+upozornění „Zaregistrováno, věk zatím není potvrzen".
 
 ### Nahlásit obsah
 
@@ -1040,9 +1050,12 @@ Který model (tiny, base, small) se stáhne, nastavuješ jednou pro zařízení;
 
 ### Automatické stahování
 
-Můžeš nastavit, od jaké velikosti se mají média automaticky stahovat. Tak můžeš
-například nechat obrázky stahovat automaticky, ale u velkých videí rozhodnout
-ručně.
+V „Nastavení stahování" určíš pro každý druh -- obrázky, videa, soubory,
+hlasové zprávy --, do jaké velikosti Cleona načítá sama. Větší média se
+načtou, až když na ně klepneš. „Obrázky bez omezení velikosti" ruší limit jen
+pro obrázky. V mobilní síti se samy načtou jen malé obrázky pod 256 KB, pokud
+nezapneš „Mobilní data". Je-li „Obrázky" na „Vypnuto", nenačte se sám žádný
+obrázek. V každém chatu se od toho můžeš odchýlit.
 
 ### Zařízení
 

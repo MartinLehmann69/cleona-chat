@@ -248,8 +248,10 @@ class CalendarEventCard extends StatelessWidget {
         if (!event.cancelled)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: 8, vertical: vPad),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            // S459 E-7 (sibling of the poll card): the actions wrap instead
+            // of overflowing on a narrow phone or in a long language.
+            child: Wrap(
+              alignment: WrapAlignment.spaceEvenly,
               children: [
                 // Accept
                 _ActionButton(

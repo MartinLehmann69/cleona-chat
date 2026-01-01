@@ -72,6 +72,11 @@ class ContactIssueReporter {
       peerSeenInDht: peerSeenInDht,
       logTail: logLines,
       uptimeSeconds: uptime,
+      // v4_2 §25.10: the same metrics as the other two snapshots, from the
+      // ONE serialization point.
+      metrics: stats.reportMetrics(
+          readiness: _service.readinessState,
+          answering: _service.independentSyncPartners),
     );
   }
 

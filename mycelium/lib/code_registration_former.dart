@@ -80,6 +80,7 @@ extension CodeRouteFormer on CodeRoute {
   }
 
   /// Whether [n] stands for a former fixed neighbour ([formerTargets]).
-  bool isFormerTarget(Neighbour n) =>
-      _targets[this]?.values.any((t) => t.id == n.id) ?? false;
+  bool isFormerTarget(Neighbour n) => isFormerId(n.id);
+  bool isFormerId(int id) =>
+      _targets[this]?.values.any((t) => t.id == id) ?? false;
 }

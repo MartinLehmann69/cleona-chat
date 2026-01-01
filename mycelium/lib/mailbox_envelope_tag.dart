@@ -37,6 +37,7 @@ import 'package:mycelium/mailbox_inbound.dart' show MailboxInbound;
 import 'package:mycelium/mailbox_crossing.dart';
 import 'package:mycelium/mailbox_group_pair.dart';
 import 'package:mycelium/mailbox_group_pair_heard.dart';
+import 'package:mycelium/mailbox_pair_contact.dart';
 import 'package:mycelium/mailbox_pair_renewal.dart';
 import 'package:mycelium/mailbox_recovery_pairs.dart';
 import 'package:mycelium/neighbour_keys.dart';
@@ -171,14 +172,15 @@ class _Pairs
   }
 
   /// The seed of the held `K_AB` is one the group pair carries (§4.3,
-  /// S431 D-131); for a contact it may end the switch of §15.5.
+  /// S431 D-131); for a contact it may end the switch of §15.5 and show that
+  /// a former group pair holds the contact's `s_AB` (§9.3, D-221).
   @override
   void tagHeld(Address from, Uint8List kAB) {
     m.pairTagHeld(from, kAB); // §4.3: the part is shown, the switch ends
     final id = identifierFrom(from);
-    m.contactOrNull(id) == null
-        ? m.groupPairHeard(id, kAB)
-        : m.crossingHeard(from, kAB);
+    if (m.contactOrNull(id) == null) return m.groupPairHeard(id, kAB);
+    m.crossingHeard(from, kAB);
+    m.pairContactHeard(from, kAB);
   }
 
   /// A SIGNED envelope from [from] held: the code it came under may show a

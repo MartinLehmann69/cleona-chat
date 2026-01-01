@@ -69,6 +69,15 @@ class BundleReach {
   bool _startReachable = false;
   Set<int> _startShown = const {};
   Set<int> _lastShown = const {};
+  bool _open = false;
+  bool _placedReachable = false;
+
+  /// The last placed deposit had a holder with evidenced reachability and no
+  /// deposit started since (§13.3.4, D-167): what a device outside the
+  /// segment can find. False while a deposit runs — also the renewal for
+  /// D-167 — and after one that ended NOT placed, until the next placed one.
+  /// Read only (state for the UI and the tests); it decides nothing.
+  bool get placedReachable => _placedReachable && !_open;
 
   /// [f] is called at every edge "a fixed neighbour shows evidenced
   /// reachability" of [node] (`NeighbourEvidence.onReachableShown`).
@@ -76,6 +85,7 @@ class BundleReach {
 
   /// A deposit naming [named] first starts now.
   void starts(List<CardAddress> named) {
+    _open = true;
     _startShown = _shown();
     _startReachable = node
         .holdersNamedFirst(named)
@@ -85,6 +95,8 @@ class BundleReach {
 
   /// The deposit of the last [starts] was placed (§8.2). Returns [lacking].
   bool placed() {
+    _open = false;
+    _placedReachable = _startReachable;
     lacking = !_startReachable;
     _lastShown = _startShown;
     return lacking;

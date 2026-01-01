@@ -2,7 +2,8 @@
 # CleonaNative — prebuilt native C libraries for Cleona Chat.
 #
 # All native libs (libsodium, liboqs, libzstd, liberasurecode, libopus,
-# whisper.cpp, libcleona_voice, libcleona_video) are merged into a single
+# whisper.cpp, libcleona_link, libcleona_webrtc, libcleona_voice,
+# libcleona_video) are merged into a single
 # static archive by scripts/build-ios-libs.sh. The merged archive is
 # force-loaded so that dart:ffi can find symbols via
 # DynamicLibrary.process().
@@ -39,7 +40,13 @@ Pod::Spec.new do |s|
                  # pixel buffer. None of the three needs a privacy key -- the
                  # camera/microphone keys hang on AVFoundation, which is
                  # listed here anyway.
-                 'VideoToolbox', 'CoreMedia', 'CoreVideo'
+                 'VideoToolbox', 'CoreMedia', 'CoreVideo',
+                 # libcleona_webrtc (S462 stage 3, WebRTC door, caller side):
+                 # the libwebrtc members its prelinked object carries refer
+                 # to NSObject/NSThread (ObjC runtime of rtc_base) and to
+                 # CFString*/CFTimeZone* (CoreFoundation, listed above);
+                 # libc++abi comes with 'c++' below.
+                 'Foundation'
 
   s.libraries = 'c++', 'z'
 

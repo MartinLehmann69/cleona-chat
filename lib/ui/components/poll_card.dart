@@ -292,15 +292,32 @@ class _PollCardState extends State<PollCard> {
   Widget _anonymityNotice(Poll poll, ColorScheme colorScheme, AppLocale locale) {
     final group = _estimatedRingSize(poll);
     final warn = group < 7;
+    final hint = TextStyle(fontSize: 11, color: colorScheme.outline);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(warn ? Icons.warning_amber : Icons.shield_outlined,
-              size: 14, color: warn ? colorScheme.tertiary : colorScheme.primary),
-          const SizedBox(width: 4),
-          Text(locale.tr('poll_anonymity_set', {'count': '$group'}),
-              style: TextStyle(fontSize: 11, color: colorScheme.outline)),
+          Row(
+            children: [
+              Icon(warn ? Icons.warning_amber : Icons.shield_outlined,
+                  size: 14,
+                  color: warn ? colorScheme.tertiary : colorScheme.primary),
+              const SizedBox(width: 4),
+              Text(locale.tr('poll_anonymity_set', {'count': '$group'}),
+                  style: hint),
+            ],
+          ),
+          // §18.4.2: which anonymity this poll has — option B (vote box) or
+          // option A (result only); V-1 b: the own vote went directly.
+          Text(
+              locale.get(poll.voteBoxSeedHex != null
+                  ? 'poll_vote_box_hint'
+                  : 'poll_vote_box_fallback_hint'),
+              style: hint),
+          if (poll.voteBoxSeedHex != null && poll.voteBoxDirect)
+            Text(locale.get('poll_vote_box_direct_hint'),
+                style: hint.copyWith(color: colorScheme.tertiary)),
         ],
       ),
     );
@@ -332,20 +349,26 @@ class _PollCardState extends State<PollCard> {
     final appState = context.read<CleonaAppState>();
     final service = appState.service!;
     final isCreator = poll.createdByHex == service.nodeIdHex;
+    // §16.3, §18.3.3: no votes in a public channel (S459 KS-3) — a poll an
+    // older 4.2 owner created there is shown, not voted on.
+    final mayVote = !(service.channels[poll.groupId]?.isPublic ?? false);
 
+    // S459 E-7: up to five actions did not fit one row on a phone — the
+    // owner's channel poll (vote, close, delete) on the Android phone showed
+    // "RIGHT OVERFLOWED BY 31 PIXELS" and cut "Löschen". They wrap now.
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      child: Wrap(
+        alignment: WrapAlignment.spaceEvenly,
         children: [
-          if (!poll.closed)
+          if (!poll.closed && mayVote)
             TextButton.icon(
               icon: const Icon(Icons.how_to_vote, size: 16),
               label: Text(locale.get('poll_vote'),
                   style: const TextStyle(fontSize: 12)),
               onPressed: () => _openVoteSheet(context, poll),
             ),
-          if (poll.settings.anonymous && !poll.closed)
+          if (poll.settings.anonymous && !poll.closed && mayVote)
             TextButton.icon(
               icon: const Icon(Icons.undo, size: 16),
               label: Text(locale.get('poll_revoke'),

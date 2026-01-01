@@ -226,6 +226,21 @@ class CLogger {
     _sinkStates.remove(profileDir);
   }
 
+  /// The appends of [_appendToSink] under way, per profile directory. Each
+  /// completes when its file is closed, also after an error.
+  static final Map<String, Set<Future<void>>> _appendsUnderWay = {};
+
+  /// [retireProfile], and then waits until no append of this isolate holds a
+  /// file of [profileDir] open any more. For a host that is about to delete
+  /// the directory: Windows refuses to delete an open file, and the deletion
+  /// is synchronous — an append between its open and its close could not end
+  /// before it (S469 00W12-B). No new append can start meanwhile, the
+  /// profile is retired first.
+  static Future<void> retireProfileSettled(String profileDir) async {
+    retireProfile(profileDir);
+    await Future.wait([...?_appendsUnderWay[profileDir]]);
+  }
+
   /// [profileDir] is (re)created — identity numbers are reused.
   static void reviveProfile(String profileDir) => _retired.remove(profileDir);
 
@@ -241,6 +256,17 @@ class CLogger {
         for (final p in _appendingNow)
           if (p.startsWith(dir)) p.substring(dir.length)
       ];
+
+  /// S470 L5-12 measurement, read only: whether the not yet written buffer
+  /// of [profileDir] holds [text], and how many appends of [_appendToSink]
+  /// are under way for it (a timer flush that already took the buffer).
+  /// Changes nothing — `StringBuffer.toString` leaves the buffer as it is.
+  static ({bool buffered, int appendsUnderWay}) pendingFor(
+          String profileDir, String text) =>
+      (
+        buffered: _buffers[profileDir]?.toString().contains(text) ?? false,
+        appendsUnderWay: _appendsUnderWay[profileDir]?.length ?? 0,
+      );
 
   CLogger(this.module, {this.profileDir}) {
     if (profileDir != null &&
@@ -412,7 +438,7 @@ class CLogger {
   /// SIGTERM is often ended before its shutdown completes — on a session
   /// logout the X server goes away at the same moment and the process does
   /// not live to the [flushAll] at the end of `shutdownAll`. Measured on
-  /// node1 09.10.2026 12:01:45: `SIGTERM received` … `Plane D: deregistered`
+  /// a test node 09.10.2026 12:01:45: `SIGTERM received` … `Plane D: deregistered`
   /// existed only in the console copy; the day log ends at 12:01:42. Since
   /// S395-2 the console copy is no longer kept on Linux (it repeated the
   /// whole log), so the buffered lines would be gone everywhere.
@@ -424,9 +450,8 @@ class CLogger {
   /// no way back, the process is ending. Idempotent.
   ///
   /// A timer flush already under way when this is called has taken its
-  /// content out of the buffer and finishes asynchronously; its lines are
-  /// not lost but can land behind the first write-through lines (each line
-  /// carries its timestamp).
+  /// content out of the buffer and finishes asynchronously. The lines from
+  /// here on go to the next segment meanwhile ([_appendToSinkSync]).
   static void writeThrough() {
     if (_writeThrough) return;
     _writeThrough = true;
@@ -495,6 +520,10 @@ class CLogger {
         await _appendToSink(iosMirrorPath!, content);
       } catch (_) {}
     }
+
+    // A flush that began earlier took its lines out of the buffer already;
+    // whoever awaits this one ends the process next (S471 L5-12).
+    await Future.wait([for (final open in _appendsUnderWay.values) ...open]);
   }
 
   /// Append to the current segment of `$baseDir/logs`, rotating segments and
@@ -502,14 +531,34 @@ class CLogger {
   static Future<void> _appendToSink(String baseDir, String content) async {
     final target = _sinkTarget(baseDir);
     if (target == null) return;
-    await _lockedAppend(target.file, content);
+    final append = _lockedAppend(target.file, content);
+    // Never fails: who waits for the file to be closed does not care how
+    // the append ended.
+    final closed = append.then<void>((_) {}, onError: (Object _) {});
+    (_appendsUnderWay[baseDir] ??= {}).add(closed);
+    try {
+      await append;
+    } finally {
+      final open = _appendsUnderWay[baseDir];
+      open?.remove(closed);
+      if (open != null && open.isEmpty) _appendsUnderWay.remove(baseDir);
+    }
     _afterAppend(target, content.length);
   }
 
-  /// [_appendToSink] with synchronous I/O, for [writeThrough].
+  /// [_appendToSink] with synchronous I/O, for [writeThrough]. While an
+  /// append is under way for the segment, synchronous code cannot wait for
+  /// it and must not write into it, and [content] must not wait either — a
+  /// SIGKILL may be next (`smoke_daemon_sigterm_log` A2). It opens the next
+  /// segment instead: on disk at once, and behind the open append in order.
   static void _appendToSinkSync(String baseDir, String content) {
-    final target = _sinkTarget(baseDir);
+    var target = _sinkTarget(baseDir);
     if (target == null) return;
+    while (_appendTail.containsKey(target!.file.path)) {
+      _nextSegment(target);
+      target = _sinkTarget(baseDir);
+      if (target == null) return;
+    }
     _lockedAppendSync(target.file, content);
     _afterAppend(target, content.length);
   }
@@ -541,19 +590,20 @@ class CLogger {
     );
   }
 
+  static void _nextSegment(_SinkTarget t) {
+    t.state.segment++;
+    t.state.bytesInSegment = 0;
+    _enforceDayCap(t.logDir, t.date, t.state.segment);
+  }
+
   /// Segment rotation and retention after [length] characters were appended.
   static void _afterAppend(_SinkTarget t, int length) {
     final state = t.state;
     final logDir = t.logDir;
-    final date = t.date;
     final now = t.now;
     state.bytesInSegment += length;
 
-    if (state.bytesInSegment >= segmentBytes) {
-      state.segment++;
-      state.bytesInSegment = 0;
-      _enforceDayCap(logDir, date, state.segment);
-    }
+    if (state.bytesInSegment >= segmentBytes) _nextSegment(t);
 
     if (now.difference(state.lastCleanup) > _cleanupInterval) {
       state.lastCleanup = now;
@@ -612,8 +662,18 @@ class CLogger {
   ///
   /// The lock costs one operation per flush, i.e. at most one
   /// every 2 s per process (see [_ensureFlushTimer]).
+  ///
+  /// The lock keeps OTHER processes out. On POSIX it belongs to the process
+  /// (`fcntl`), so a second append of this one would pass it, read the same
+  /// end and overwrite the first (S471 L5-12: 61 of 105 lines gone where a
+  /// timer flush met an explicit one). Within the process the appends to a
+  /// file therefore run one after another, in the order they were asked for.
   static Future<void> _lockedAppend(File file, String content) async {
     final bytes = utf8.encode(content);
+    final before = _appendTail[file.path];
+    final done = Completer<void>();
+    _appendTail[file.path] = done.future;
+    if (before != null) await before;
     _appendingNow.add(file.path);
     try {
       final raf = await file.open(mode: FileMode.writeOnlyAppend);
@@ -634,10 +694,20 @@ class CLogger {
       }
     } finally {
       _appendingNow.remove(file.path);
+      if (identical(_appendTail[file.path], done.future)) {
+        _appendTail.remove(file.path);
+      }
+      done.complete();
     }
   }
 
+  /// The last append asked for per file, while one is under way or waiting
+  /// for its turn; completes when its file is closed, never with an error.
+  static final Map<String, Future<void>> _appendTail = {};
+
   /// [_lockedAppend] with synchronous I/O — same lock, same re-read end.
+  /// Only while no append of this process is under way for [file]
+  /// ([_appendToSinkSync]).
   static void _lockedAppendSync(File file, String content) {
     final bytes = utf8.encode(content);
     _appendingNow.add(file.path);

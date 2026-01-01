@@ -44,8 +44,14 @@ class CandidateRegistration {
   final int ageStartMinute;
   final int renewedAtMinute;
 
+  /// The minute from which the over-18 declaration counts for an object of
+  /// the given age ([RegistrationLineage.over18SinceAt]); without it only
+  /// [registration] itself decides ([over18SinceAt]).
+  final int? Function(int minute)? over18Since;
+
   CandidateRegistration(
-      this.registration, this.ageStartMinute, this.renewedAtMinute) {
+      this.registration, this.ageStartMinute, this.renewedAtMinute,
+      {this.over18Since}) {
     if (renewedAtMinute < ageStartMinute) {
       throw ArgumentError('renewedAtMinute lies before ageStartMinute');
     }
@@ -53,6 +59,12 @@ class CandidateRegistration {
 
   late final Uint8List recordId =
       registrationRecordId(registration.pseudonym);
+
+  /// The minute from which the over-18 declaration counts for an object of
+  /// age [minute], or `null` when it does not.
+  int? over18SinceAt(int minute) => over18Since == null
+      ? (registration.over18 ? ageStartMinute : null)
+      : over18Since!(minute);
 
   /// Effective at [at]: at least the minimum age and not lapsed — the
   /// state of B11 ([RegistrationStatus.attested]: whole UTC days live,

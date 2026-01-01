@@ -117,7 +117,11 @@ class EnrolWait {
       return 0;
     }
     final value = enrolRequestValue(daySeed, now());
-    final (done, n) = await node.depositNamed(sealed, value, named);
+    for (final c in named) {
+      _laidAt.add(_at(value, c));
+    }
+    final (done, n) = await node.depositNamed(sealed, value, named,
+        way: const BoxWay.own('enrolment request'));
     // S451 LG-2 measurement: the holders named first, to hold against the
     // living device's `collect: asks …` lines.
     _say('request ${sealed.length} B under the own day value '
@@ -126,6 +130,40 @@ class EnrolWait {
         '${named.isEmpty ? "none" : named.join(', ')}');
     return n;
   }
+
+  /// §14.6.1 step 1, §13.3.2 (S457 LG-2): the request lies "with the holders
+  /// the bundle names" — the copy that counts. A copy found later that counts
+  /// more may name other holders (the first copy found may be that of a
+  /// device locked out since, whose fixed neighbours no living device asks)
+  /// or carry newer keys (another day value). Lays the same sealed request
+  /// under today's day value of the keys that copy carries ([daySeed]),
+  /// named first at its holders ([named]) — only where it does not lie yet
+  /// under that value. No LAN call: the segment was called with the request
+  /// already. Only on such a find, never on a clock (§5.4). Returns the
+  /// acknowledgements; 0 when nothing was new. Does not throw.
+  Future<int> requestAgain(Uint8List sealed,
+      {required Uint8List daySeed, required List<CardAddress> named}) async {
+    final value = enrolRequestValue(daySeed, now());
+    final fresh = [
+      for (final c in named)
+        if (_laidAt.add(_at(value, c))) c,
+    ];
+    if (fresh.isEmpty) return 0;
+    final (done, n) = await node.depositNamed(sealed, value, fresh,
+        way: const BoxWay.own('enrolment request'));
+    _say('request ${sealed.length} B laid again for a later copy under the '
+        'own day value ${_hex4(value)} ${done ? "placed" : "NOT placed"} '
+        'with $n receipt(s); named first: ${fresh.join(', ')}');
+    return n;
+  }
+
+  /// "value@holder" of every deposit of the request so far ([request],
+  /// [requestAgain]): a later copy lays only where the request does not lie
+  /// yet under that value.
+  final Set<String> _laidAt = {};
+
+  static String _at(Uint8List value, CardAddress c) =>
+      '${value.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}@${_key(c)}';
 
   /// The enrolment call: `0x80` once to each of [to]; [heard] turns `true`
   /// when a device of the user answers.
@@ -191,7 +229,8 @@ class EnrolWait {
       for (final p in pairs) (value: dayValue(p.pk), pair: p),
     ];
     final to = withWhom ?? node.collectNeighbours;
-    final found = await node.compartmentCollect(q, withWhom: to, onPiece: (p) {
+    final found = await node.compartmentCollect(q,
+        way: const BoxWay.own('enrolment'), withWhom: to, onPiece: (p) { // §14.6
       onPieces([p]);
       return true;
     });

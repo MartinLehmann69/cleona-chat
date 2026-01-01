@@ -13,10 +13,14 @@
 /// this bridge via a `dynamic`-typed `_ipc` getter — duck-typed dispatch
 /// keeps the screen code unchanged.
 ///
-/// Local-CalDAV-server endpoints (`caldav_server_*`) and the loopback Google
-/// OAuth flow are deliberately stubbed out — they only make sense on
-/// long-running desktop daemons (server lifetime + open ports). The screen
-/// hides those sections when running on Android via `isOnAndroid`.
+/// The loopback Google OAuth flow is stubbed out; the screen hides its
+/// section whenever it talks to this bridge ([offersLoopbackOAuth]).
+///
+/// The local CalDAV server (`caldav_server_*`) runs in the app process on
+/// Android, READ-ONLY (S461, D-125 (5), v4_2 §18.2 "no two-way Android
+/// sync"): the app passes its [LocalCalDavHosting] in, and the screen shows
+/// the section when [offersLocalCalDavServer]. On iOS there is none — a
+/// suspended app does not listen — and the section stays hidden.
 library;
 
 import 'dart:async';
@@ -24,6 +28,7 @@ import 'dart:async';
 import 'package:cleona/core/calendar/sync/caldav_client.dart';
 import 'package:cleona/core/calendar/sync/calendar_sync_service.dart';
 import 'package:cleona/core/calendar/sync/ews_client.dart';
+import 'package:cleona/core/calendar/sync/local_caldav_hosting.dart';
 import 'package:cleona/core/calendar/sync/sync_types.dart';
 import 'package:cleona/core/service/cleona_service.dart';
 
@@ -31,9 +36,16 @@ class InProcessCalendarSyncBridge {
   final CleonaService _service;
   CalendarSyncService get _sync => _service.calendarSyncService;
 
-  /// True when the local CalDAV server section should be hidden in the UI.
-  /// On Android we don't run a long-running HTTP server.
-  bool get isOnAndroid => true;
+  /// The app process's local CalDAV server (Android only); null where the
+  /// app process runs none (iOS).
+  final LocalCalDavHosting? _caldavHosting;
+
+  /// The loopback OAuth sign-in (Google, Exchange) is not offered in the
+  /// app process (K-5 waits for a measurement, S461).
+  bool get offersLoopbackOAuth => false;
+
+  /// The local CalDAV server section is shown (Android, read-only).
+  bool get offersLocalCalDavServer => _caldavHosting != null;
 
   // ── Event callbacks (same names/types as IpcClient) ───────────────
   void Function(Map<String, dynamic>)? onCalendarSyncCompleted;
@@ -43,7 +55,9 @@ class InProcessCalendarSyncBridge {
 
   StreamSubscription<dynamic>? _sub;
 
-  InProcessCalendarSyncBridge(this._service) {
+  InProcessCalendarSyncBridge(this._service,
+      {LocalCalDavHosting? caldavHosting})
+      : _caldavHosting = caldavHosting { // ignore: prefer_initializing_formals
     // Wire the in-service pending-conflict callback through to the screen.
     // Note: the IpcServer multiplexes one global subscription across all
     // GUIs — we replace that here with the bridge's own callback.
@@ -226,23 +240,31 @@ class InProcessCalendarSyncBridge {
     return _sync.resolvePendingConflict(conflictId, keep);
   }
 
-  // ── Local CalDAV server (Desktop-only) ────────────────────────────
-  // Screen hides this section on Android.
+  // ── Local CalDAV server (Android: read-only; iOS: none) ───────────
+  // Same surface as the IpcClient; an empty state hides the section.
 
-  Future<Map<String, dynamic>> getCalDAVServerState() async => {};
+  static const String _noServer =
+      'The app process runs no local CalDAV server on this platform '
+      '(a suspended iOS app does not listen).';
+
+  Future<Map<String, dynamic>> getCalDAVServerState() async =>
+      _caldavHosting?.state() ?? {};
 
   Future<Map<String, dynamic>> setCalDAVServerEnabled(bool enabled) async {
-    throw UnsupportedError(
-        'Local CalDAV server is desktop-only (long-running listener).');
+    final hosting = _caldavHosting;
+    if (hosting == null) throw UnsupportedError(_noServer);
+    return hosting.setEnabled(enabled);
   }
 
   Future<Map<String, dynamic>> regenerateCalDAVServerToken() async {
-    throw UnsupportedError(
-        'Local CalDAV server is desktop-only.');
+    final hosting = _caldavHosting;
+    if (hosting == null) throw UnsupportedError(_noServer);
+    return hosting.regenerateToken();
   }
 
   Future<Map<String, dynamic>> setCalDAVServerPort(int port) async {
-    throw UnsupportedError(
-        'Local CalDAV server is desktop-only.');
+    final hosting = _caldavHosting;
+    if (hosting == null) throw UnsupportedError(_noServer);
+    return hosting.setPort(port);
   }
 }

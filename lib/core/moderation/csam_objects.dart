@@ -99,6 +99,8 @@ import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/moderation/case_file.dart'
     show CarriedReport, CaseDraw, CaseRound;
 import 'package:cleona/core/moderation/channel_report.dart';
+import 'package:cleona/core/moderation/channel_report_ledger.dart'
+    show ReporterStanding;
 import 'package:cleona/core/moderation/jury_vote.dart'
     show JuryCaseRef, JuryVote, VoteCheck, VoteChoice;
 import 'package:cleona/core/moderation/merkle.dart' show compareBytes;
@@ -301,7 +303,13 @@ class CsamReading {
   final int? Function(Uint8List report, List<Uint8List> attestations)
       ageMinute;
 
-  const CsamReading({required this.report, required this.ageMinute});
+  /// What this device can say about the reporter of [report] at the
+  /// report's age (§16.6: every node verifies "the qualification of their
+  /// reporters"). Required, so that no reading leaves it out unnoticed.
+  final ReporterStanding Function(ChannelReport report, int minute) standing;
+
+  const CsamReading(
+      {required this.report, required this.ageMinute, required this.standing});
 }
 
 enum CsamProofStatus {
@@ -312,6 +320,12 @@ enum CsamProofStatus {
   /// here; [CsamProofCheck.missing] names it, the checker fetches it
   /// (F-34 a). Not a refusal: the object may be valid.
   reportMissing,
+
+  /// Every named report held, aged and in order, but not every reporter is
+  /// qualified by the registrations held here
+  /// ([CsamProofCheck.unregistered], [CsamProofCheck.unqualified]). Not a
+  /// refusal: a registration or an earlier attestation may still arrive.
+  reportersUnproven,
 
   /// The object does not hold, whatever is fetched.
   refused,
@@ -329,7 +343,13 @@ class CsamProofCheck {
   /// order.
   final List<CarriedReport> reports;
 
-  const CsamProofCheck._(this.status, this.refusal, this.missing, this.reports);
+  /// [CsamProofStatus.reportersUnproven]: the pseudonyms whose registration
+  /// this device does not hold with an age, and those it holds as not
+  /// qualified at the report's age.
+  final List<Uint8List> unregistered, unqualified;
+
+  const CsamProofCheck._(this.status, this.refusal, this.missing, this.reports,
+      {this.unregistered = const [], this.unqualified = const []});
 
   const CsamProofCheck._refused(String why)
       : this._(CsamProofStatus.refused, why, const [], const []);
@@ -360,18 +380,23 @@ String? _quorumObjectShape(CsamQuorumObject o) {
 /// A report that is held and does not hold refuses the object — its hash
 /// binds its content. A report that is not held, or held without an age,
 /// is [CsamProofStatus.reportMissing] (F-34 a: the checker fetches it).
-/// The order is checked only once every report is read.
+/// The order is checked only once every report is read, and only after it
+/// whether every reporter is qualified
+/// ([CsamProofStatus.reportersUnproven]).
 CsamProofCheck checkCsamQuorumObject(CsamQuorumObject o,
         {required CsamReading reading}) =>
-    _checkQuorumObject(o, reading.report, reading.ageMinute);
+    _checkQuorumObject(o, reading.report,
+        full: (ageMinute: reading.ageMinute, standing: reading.standing));
 
-/// [ageMinute] `null`: the holder's admission — the held reports only, no
-/// age, no order (see [csamCheck]).
+/// [full] `null`: the holder's admission — the held reports only, no age,
+/// no order, no registration (see [csamCheck]).
 CsamProofCheck _checkQuorumObject(
     CsamQuorumObject o,
     CarriedReport? Function(Uint8List reportHash) report,
-    int? Function(Uint8List report, List<Uint8List> attestations)?
-        ageMinute) {
+    {({
+      int? Function(Uint8List report, List<Uint8List> attestations) ageMinute,
+      ReporterStanding Function(ChannelReport report, int minute) standing,
+    })? full}) {
   final shape = _quorumObjectShape(o);
   if (shape != null) return CsamProofCheck._refused(shape);
   final ch = bytesToHex(o.channelId);
@@ -379,6 +404,7 @@ CsamProofCheck _checkQuorumObject(
   final missing = <Uint8List>[];
   final held = <CarriedReport>[];
   final minutes = <int>[];
+  final unregistered = <Uint8List>[], unqualified = <Uint8List>[];
   for (final h in o.reportHashes) {
     final c = report(h);
     if (c == null || bytesToHex(c.hash) != bytesToHex(h)) {
@@ -401,16 +427,24 @@ CsamProofCheck _checkQuorumObject(
     if (!pseudonyms.add(bytesToHex(r.pseudonym))) {
       return const CsamProofCheck._refused('one pseudonym twice');
     }
-    if (ageMinute == null) continue;
-    final m = ageMinute(c.object, c.attestations);
+    if (full == null) continue;
+    final m = full.ageMinute(c.object, c.attestations);
     if (m == null) {
       missing.add(h);
       continue;
     }
     held.add(c);
     minutes.add(m);
+    switch (full.standing(r, m)) {
+      case ReporterStanding.qualified:
+        break;
+      case ReporterStanding.unknown:
+        unregistered.add(r.pseudonym);
+      case ReporterStanding.notQualified:
+        unqualified.add(r.pseudonym);
+    }
   }
-  if (ageMinute == null) {
+  if (full == null) {
     return CsamProofCheck._(
         CsamProofStatus.valid, null, List.unmodifiable(missing), const []);
   }
@@ -425,6 +459,12 @@ CsamProofCheck _checkQuorumObject(
       return const CsamProofCheck._refused(
           'reports not in the order of their age');
     }
+  }
+  if (unregistered.isNotEmpty || unqualified.isNotEmpty) {
+    return CsamProofCheck._(
+        CsamProofStatus.reportersUnproven, null, const [], const [],
+        unregistered: List.unmodifiable(unregistered),
+        unqualified: List.unmodifiable(unqualified));
   }
   return CsamProofCheck._(
       CsamProofStatus.valid, null, const [], List.unmodifiable(held));
@@ -948,17 +988,21 @@ CsamObjectType? csamTypeOf(Uint8List body) =>
 /// "Rejected identifiers"), as B7/B8 decide for the vote and the verdict:
 /// - temp-hide object and quorum proof: the shape, and every named report
 ///   this device holds ([reading]); a missing report is no refusal (F-34
-///   a), and neither is the order by age, which rests on the attestations
-///   this holder has (the full check, [checkCsamQuorumObject], decides
-///   whether the object counts);
-/// - plausibility case: structurally; its draw is checked by
-///   `checkPlausibilityCase` (`csam_procedure.dart`) when the appeal it
-///   names is held;
+///   a), and neither are the order by age and the qualification of the
+///   reporters, which rest on the attestations and registrations this
+///   holder has (the full check, [checkCsamQuorumObject], decides whether
+///   the object counts);
+/// - plausibility case: structurally, and by [caseRefusal] what its bytes
+///   alone decide — size, carried directory entry, draw
+///   (`plausibilityDrawRefusal`, `csam_procedure.dart`, which this file
+///   cannot import); against the appeal it names it is checked by
+///   `checkPlausibilityCase` when that appeal is held;
 /// - plausibility verdict: whole when [caseLookup] gives the case it names
 ///   (by its round-0 hash) and that case records every round a carried
 ///   vote names; structurally otherwise.
 ModerationCheck csamCheck({
   CsamReading? reading,
+  String? Function(PlausibilityCase c)? caseRefusal,
   ({PlausibilityCase c, JuryCaseRef ref})? Function(Uint8List caseId)?
       caseLookup,
 }) =>
@@ -973,7 +1017,7 @@ ModerationCheck csamCheck({
           final shape = _quorumObjectShape(o);
           if (shape != null) return ModerationCheckResult.refused(shape);
           if (reading != null) {
-            final r = _checkQuorumObject(o, reading.report, null);
+            final r = _checkQuorumObject(o, reading.report);
             if (r.status == CsamProofStatus.refused) {
               return ModerationCheckResult.refused(r.refusal!);
             }
@@ -1007,6 +1051,10 @@ ModerationCheck csamCheck({
               p.rounds.first.drawn.length != p.jurySize) {
             return const ModerationCheckResult.refused(
                 'plausibility case not valid');
+          }
+          final why = caseRefusal?.call(p);
+          if (why != null) {
+            return ModerationCheckResult.refused('plausibility case: $why');
           }
           return ModerationCheckResult.valid(languages: [p.language]);
         case null:

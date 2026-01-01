@@ -41,19 +41,26 @@
  *
  * I4 (frame size guaranteed here): WASAPI delivers capture data in
  * variable-sized packets tied to the engine's scheduling period (~10 ms by
- * default, not the ABI's fixed 20 ms frame). capture_read() accumulates
- * packets into an internal ring and only ever hands the caller exactly
- * `frame_samples` — the same technique the mock uses, applied to a real
- * variable-size source instead of a synthetic one.
+ * default, not the ABI's fixed 20 ms frame). A dedicated internal capture
+ * thread waits on WASAPI's capture event and moves every packet into a bounded
+ * ring (wv_capture_ring.h); capture_read() only takes from that ring, exactly
+ * `frame_samples` at a time.
+ * S469 WT-1: until then capture_read() itself was the only place that emptied
+ * WASAPI. The caller is the Dart event loop; whenever it paused for more than
+ * about 20 ms Windows threw the microphone away (measured on the build VM:
+ * pause 30 ms -> 358, 60 ms -> 163 of 500 frames in 10 s). Linux, Android and
+ * Apple always filled their rings from a callback or a thread of their own.
  *
  * I5 (pacing is the output device's job): a dedicated internal render thread
  * waits on WASAPI's render event (signalled by the engine on its own
  * schedule) and only then pulls from the ring cleona_voice_playback_write()
  * fills. Nothing in the write path waits or sleeps.
  *
- * I6 (mute keeps streams open): mic mute zeroes samples as they are copied
- * out of the capture ring, at the same cadence as before; the underlying
- * WASAPI capture stream is never stopped. Output mute renders silence from
+ * I6 (mute keeps streams open): mic mute zeroes samples twice, at the same
+ * cadence as before. On the way INTO the capture ring, so that nothing spoken
+ * while muted can go out after the unmute; on the way OUT, so that the mute
+ * takes effect on the very next frame and not after the ring has drained. The
+ * underlying WASAPI capture stream is never stopped. Output mute renders silence from
  * the render thread while continuing to drain (and thus keep moving) the
  * internal playback ring, so an unmute does not replay a backlog.
  *
@@ -99,13 +106,16 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <ksmedia.h>
 #include <propidl.h>
+#include <avrt.h>
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
 #include "../cleona_voice.h"
+#include "wv_capture_ring.h"
 
 /* ==========================================================================
  * GUID storage
@@ -163,8 +173,11 @@ DEFINE_GUID(AUDIO_EFFECT_TYPE_AUTOMATIC_GAIN_CONTROL,     0x6f64adc0, 0x8211, 0x
  * ========================================================================== */
 
 #define WV_EVENT_QUEUE      16
-#define WV_CAPTURE_ACCUM_FRAMES 8   /* headroom before capture overrun, mirrors mock/cleona_voice_mock.c */
 #define WV_PLAYBACK_RING_FRAMES 8
+/* The capture thread is event driven. The timeout is only the way it finds out
+ * that the endpoint died without signalling its event any more. */
+#define WV_CAPTURE_WAIT_MS  1000
+#define WV_THREAD_JOIN_MS   2000
 
 static int rate_is_valid(int32_t rate) {
     return rate >= CLEONA_VOICE_RATE_MIN
@@ -190,10 +203,10 @@ static void fail_open(cleona_voice_format_t* out_format, int32_t err) {
 
 /* COM must be initialised on every thread that touches an interface pointer
  * (open()/start()/control calls, the caller's own capture thread via
- * capture_read(), and our internal render thread). Idempotent per thread via
- * TLS; deliberately never paired with CoUninitialize() here — the thread's
- * lifetime is owned by the caller (or, for the render thread, by us and torn
- * down once at thread exit), and premature uninitialisation while another
+ * capture_read(), and our internal capture and render threads). Idempotent per
+ * thread via TLS; deliberately never paired with CoUninitialize() here — the
+ * thread's lifetime is owned by the caller (or, for the two internal threads,
+ * by us and torn down once at thread exit), and premature uninitialisation while another
  * call on the same thread might still be in flight is the greater risk. */
 static __declspec(thread) int g_com_inited = 0;
 static void wv_com_ensure(void) {
@@ -521,6 +534,25 @@ struct cleona_voice_session {
     IAudioCaptureClient*  cap_capture;
     HANDLE                cap_event;
     int32_t               chain_origin; /* resolved once at open(), I11 */
+    HANDLE                cap_thread;
+    HANDLE                cap_stop_event;
+
+    /* What the capture thread and capture_read() share. Its own lock, not
+     * `lock`: route changes enumerate the endpoints while holding `lock`, and
+     * a capture thread waiting for that would lose the very audio it exists to
+     * save. Order where both are needed: `lock` first, `cap_lock` inside. The
+     * capture thread and capture_read() take `cap_lock` only. The capture
+     * client itself (cap_client, cap_capture, cap_event) is set in open(),
+     * never replaced — set_route() rebuilds the render side only — and
+     * released in close() after the thread has ended; it needs no lock. */
+    CRITICAL_SECTION      cap_lock;
+    CONDITION_VARIABLE    cap_cond;       /* a whole frame is queued, or stop */
+    wv_capture_ring_t     cap_ring;
+    int32_t               cap_running;
+    int32_t               cap_first_packet; /* none seen since start() */
+    int32_t               mic_muted;
+    int64_t               cap_overruns;   /* the ring was full: the reader paused too long */
+    int64_t               cap_gaps;       /* WASAPI reported a discontinuity: lost before us */
 
     /* render side (rebuildable by set_route without touching capture) */
     IMMDevice*            rnd_device;
@@ -532,18 +564,13 @@ struct cleona_voice_session {
     HANDLE                rnd_stop_event;
 
     int32_t running;
-    int32_t mic_muted;
     int32_t output_muted;
 
     int32_t routes_mask;
     int32_t route_in, route_out;
 
-    int64_t underruns, overruns;
-
-    /* capture accumulation ring (I4) */
-    int16_t* cap_accum;
-    int32_t  cap_accum_len;
-    int32_t  cap_accum_cap;
+    int64_t underruns;
+    int64_t pb_overruns;    /* playback ring full; the capture side counts above */
 
     /* playback ring (I5 — filled by playback_write, drained by the render thread) */
     int16_t* pb_ring;
@@ -694,6 +721,86 @@ static HRESULT wv_activate_and_init(IMMDevice* device, int32_t* io_rate,
     *out_client = client;
     *out_event = ev;
     return S_OK;
+}
+
+/* ==========================================================================
+ * Capture thread — the ONLY place that empties the capture device (I4).
+ * ========================================================================== */
+
+/* 1 when `hr` says that this client will never deliver again. Everything else
+ * is a hiccup of one call; the next event tries again. */
+static int wv_capture_is_lost(HRESULT hr) {
+    return hr == AUDCLNT_E_DEVICE_INVALIDATED
+        || hr == AUDCLNT_E_RESOURCES_INVALIDATED
+        || hr == AUDCLNT_E_SERVICE_NOT_RUNNING;
+}
+
+/* Moves every packet WASAPI has ready into the ring. Returns the failure that
+ * ended it, or S_OK. `cap_lock` is held only for the copy, never across a
+ * WASAPI call. */
+static HRESULT wv_capture_drain(cleona_voice_session_t* s) {
+    IAudioCaptureClient* cap = s->cap_capture;
+    for (;;) {
+        UINT32 packet = 0;
+        HRESULT hr = IAudioCaptureClient_GetNextPacketSize(cap, &packet);
+        if (FAILED(hr)) return hr;
+        if (packet == 0) return S_OK;
+
+        BYTE* data = NULL; UINT32 frames = 0; DWORD flags = 0;
+        hr = IAudioCaptureClient_GetBuffer(cap, &data, &frames, &flags, NULL, NULL);
+        if (FAILED(hr)) return hr;
+        if (hr != S_OK) return S_OK; /* AUDCLNT_S_BUFFER_EMPTY: nothing is held */
+
+        EnterCriticalSection(&s->cap_lock);
+        /* I6: muted samples never enter the ring, see the file head. */
+        const int silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || s->mic_muted || !data;
+        if (wv_capture_ring_push(&s->cap_ring, silent ? NULL : (const int16_t*)data,
+                                 (int32_t)frames) > 0) {
+            s->cap_overruns++;
+        }
+        /* The first packet after Start() carries the flag for the state change
+         * of the stream, not for lost audio. */
+        if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) && !s->cap_first_packet) {
+            s->cap_gaps++;
+        }
+        s->cap_first_packet = 0;
+        const int frame_ready = s->cap_ring.len >= s->fmt.frame_samples;
+        LeaveCriticalSection(&s->cap_lock);
+        if (frame_ready) WakeConditionVariable(&s->cap_cond);
+
+        IAudioCaptureClient_ReleaseBuffer(cap, frames);
+    }
+}
+
+static DWORD WINAPI wv_capture_thread_proc(LPVOID arg) {
+    cleona_voice_session_t* s = (cleona_voice_session_t*)arg;
+    wv_com_ensure();
+
+    /* MMCSS: WASAPI holds about 20 ms, so this thread must run within that
+     * time on a busy machine too. It concerns this thread only — unlike
+     * timeBeginPeriod, which would change the timer of the whole system. */
+    DWORD task_index = 0;
+    HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Audio", &task_index);
+    if (!mmcss) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+
+    HANDLE waits[2] = { s->cap_stop_event, s->cap_event };
+    for (;;) {
+        DWORD w = WaitForMultipleObjects(2, waits, FALSE, WV_CAPTURE_WAIT_MS);
+        if (w == WAIT_OBJECT_0 || w == WAIT_FAILED) break;
+
+        HRESULT hr = wv_capture_drain(s);
+        if (wv_capture_is_lost(hr)) {
+            /* The session stays open and capture_read() answers TIMEOUT, as
+             * before: the caller sends silence and names the state. */
+            fprintf(stderr, "cleona_voice: capture stream lost (hr=0x%08lx)\n",
+                    (unsigned long)hr);
+            break;
+        }
+    }
+
+    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+    wv_com_thread_exit();
+    return 0;
 }
 
 /* ==========================================================================
@@ -849,6 +956,8 @@ CLEONA_VOICE_API cleona_voice_session_t* cleona_voice_open(
     }
 
     InitializeCriticalSection(&s->lock);
+    InitializeCriticalSection(&s->cap_lock);
+    InitializeConditionVariable(&s->cap_cond);
     format_from_rate(&s->fmt, cap_rate);
 
     s->enumerator = en;
@@ -858,12 +967,13 @@ CLEONA_VOICE_API cleona_voice_session_t* cleona_voice_open(
 
     s->chain_origin = wv_detect_chain_origin(cap_dev);
 
-    s->cap_accum_cap = s->fmt.frame_samples * WV_CAPTURE_ACCUM_FRAMES;
-    s->cap_accum = (int16_t*)calloc((size_t)s->cap_accum_cap, sizeof(int16_t));
+    s->cap_ring.cap = s->fmt.frame_samples * WV_CAPTURE_RING_FRAMES;
+    s->cap_ring.buf = (int16_t*)calloc((size_t)s->cap_ring.cap, sizeof(int16_t));
     s->pb_ring_cap = s->fmt.frame_samples * WV_PLAYBACK_RING_FRAMES;
     s->pb_ring = (int16_t*)calloc((size_t)s->pb_ring_cap, sizeof(int16_t));
-    if (!s->cap_accum || !s->pb_ring) {
-        free(s->cap_accum); free(s->pb_ring);
+    if (!s->cap_ring.buf || !s->pb_ring) {
+        free(s->cap_ring.buf); free(s->pb_ring);
+        DeleteCriticalSection(&s->cap_lock);
         DeleteCriticalSection(&s->lock);
         IAudioRenderClient_Release(rnd_render); IAudioCaptureClient_Release(cap_capture);
         CloseHandle(rnd_event); IAudioClient2_Release(rnd_client);
@@ -902,9 +1012,17 @@ CLEONA_VOICE_API int32_t cleona_voice_start(cleona_voice_session_t* s) {
         LeaveCriticalSection(&s->lock);
         return CLEONA_VOICE_ERR_ALREADY_STARTED;
     }
+    if (s->cap_thread) {
+        /* A previous stop() could not end the capture thread (see there). */
+        LeaveCriticalSection(&s->lock);
+        return CLEONA_VOICE_ERR_BACKEND;
+    }
 
     s->rnd_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!s->rnd_stop_event) {
+    s->cap_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!s->rnd_stop_event || !s->cap_stop_event) {
+        if (s->rnd_stop_event) { CloseHandle(s->rnd_stop_event); s->rnd_stop_event = NULL; }
+        if (s->cap_stop_event) { CloseHandle(s->cap_stop_event); s->cap_stop_event = NULL; }
         LeaveCriticalSection(&s->lock);
         return CLEONA_VOICE_ERR_BACKEND;
     }
@@ -916,15 +1034,27 @@ CLEONA_VOICE_API int32_t cleona_voice_start(cleona_voice_session_t* s) {
         IAudioClient2_Stop(s->cap_client);
         CloseHandle(s->rnd_stop_event);
         s->rnd_stop_event = NULL;
+        CloseHandle(s->cap_stop_event);
+        s->cap_stop_event = NULL;
         LeaveCriticalSection(&s->lock);
         return CLEONA_VOICE_ERR_BACKEND;
     }
 
     s->running = 1;
-    s->cap_accum_len = 0;
     s->pb_ring_head = s->pb_ring_len = 0;
+    EnterCriticalSection(&s->cap_lock);
+    wv_capture_ring_clear(&s->cap_ring);
+    s->cap_first_packet = 1;
+    s->cap_running = 1;
+    LeaveCriticalSection(&s->cap_lock);
     LeaveCriticalSection(&s->lock);
 
+    s->cap_thread = CreateThread(NULL, 0, wv_capture_thread_proc, s, 0, NULL);
+    if (!s->cap_thread) {
+        /* Without this thread the session would never deliver a frame. */
+        cleona_voice_stop(s);
+        return CLEONA_VOICE_ERR_BACKEND;
+    }
     s->rnd_thread = CreateThread(NULL, 0, wv_render_thread_proc, s, 0, NULL);
     return CLEONA_VOICE_OK;
 }
@@ -935,11 +1065,28 @@ CLEONA_VOICE_API void cleona_voice_stop(cleona_voice_session_t* s) {
     if (!s->running) { LeaveCriticalSection(&s->lock); return; }
     s->running = 0;
     HANDLE stop_event = s->rnd_stop_event;
+    EnterCriticalSection(&s->cap_lock);
+    s->cap_running = 0;
+    LeaveCriticalSection(&s->cap_lock);
     LeaveCriticalSection(&s->lock);
 
+    /* A capture_read() still waiting learns of the end at once. */
+    WakeAllConditionVariable(&s->cap_cond);
+
+    if (s->cap_stop_event) SetEvent(s->cap_stop_event);
     if (stop_event) SetEvent(stop_event);
+    if (s->cap_thread) {
+        if (WaitForSingleObject(s->cap_thread, WV_THREAD_JOIN_MS) == WAIT_OBJECT_0) {
+            CloseHandle(s->cap_thread);
+            s->cap_thread = NULL;
+        } else {
+            /* It hangs inside a WASAPI call. The handle stays set: close() must
+             * not free what that thread still uses. */
+            fprintf(stderr, "cleona_voice: the capture thread did not end\n");
+        }
+    }
     if (s->rnd_thread) {
-        WaitForSingleObject(s->rnd_thread, 2000);
+        WaitForSingleObject(s->rnd_thread, WV_THREAD_JOIN_MS);
         CloseHandle(s->rnd_thread);
         s->rnd_thread = NULL;
     }
@@ -948,9 +1095,29 @@ CLEONA_VOICE_API void cleona_voice_stop(cleona_voice_session_t* s) {
     IAudioClient2_Stop(s->cap_client);
     IAudioClient2_Stop(s->rnd_client);
     if (s->rnd_stop_event) { CloseHandle(s->rnd_stop_event); s->rnd_stop_event = NULL; }
-    s->cap_accum_len = 0;
+    if (!s->cap_thread) {
+        /* What WASAPI still holds belongs to the call that just ended; a
+         * restart must not begin with it. */
+        IAudioClient2_Reset(s->cap_client);
+        if (s->cap_stop_event) { CloseHandle(s->cap_stop_event); s->cap_stop_event = NULL; }
+    }
     s->pb_ring_head = s->pb_ring_len = 0;
+    int64_t pb_overruns = s->pb_overruns;
+    int64_t underruns = s->underruns;
+    EnterCriticalSection(&s->cap_lock);
+    wv_capture_ring_clear(&s->cap_ring);
+    int64_t cap_overruns = s->cap_overruns;
+    int64_t cap_gaps = s->cap_gaps;
+    LeaveCriticalSection(&s->cap_lock);
     LeaveCriticalSection(&s->lock);
+
+    /* The report has one `overruns` for both directions (cleona_voice.h). This
+     * line splits it: which side lost audio, and on which side of the ring. */
+    fprintf(stderr, "cleona_voice: session end, counters since open: "
+            "capture ring overruns %lld, capture gaps reported by WASAPI %lld, "
+            "playback ring overruns %lld, playback underruns %lld\n",
+            (long long)cap_overruns, (long long)cap_gaps,
+            (long long)pb_overruns, (long long)underruns);
 }
 
 CLEONA_VOICE_API void cleona_voice_close(cleona_voice_session_t* s) {
@@ -965,6 +1132,11 @@ CLEONA_VOICE_API void cleona_voice_close(cleona_voice_session_t* s) {
         IMMNotificationClient_Release((IMMNotificationClient*)s->notify);
     }
 
+    /* stop() could not end the capture thread: it may still touch the client,
+     * the ring and the lock. Leaving the session allocated is the lesser harm
+     * than freeing memory under a running thread. */
+    if (s->cap_thread) return;
+
     if (s->rnd_render) IAudioRenderClient_Release(s->rnd_render);
     if (s->cap_capture) IAudioCaptureClient_Release(s->cap_capture);
     if (s->rnd_event) CloseHandle(s->rnd_event);
@@ -975,8 +1147,9 @@ CLEONA_VOICE_API void cleona_voice_close(cleona_voice_session_t* s) {
     if (s->cap_device) IMMDevice_Release(s->cap_device);
     if (s->enumerator) IMMDeviceEnumerator_Release(s->enumerator);
 
-    free(s->cap_accum);
+    free(s->cap_ring.buf);
     free(s->pb_ring);
+    DeleteCriticalSection(&s->cap_lock);
     DeleteCriticalSection(&s->lock);
     free(s);
 }
@@ -990,83 +1163,33 @@ CLEONA_VOICE_API int32_t cleona_voice_capture_read(cleona_voice_session_t* s,
     if (timeout_ms < 0) timeout_ms = 0;
     wv_com_ensure();
 
-    DWORD start_tick = GetTickCount();
+    /* Takes from the ring only; the capture thread alone touches WASAPI. */
+    const ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
 
+    EnterCriticalSection(&s->cap_lock);
     for (;;) {
-        EnterCriticalSection(&s->lock);
-        if (!s->running) { LeaveCriticalSection(&s->lock); return CLEONA_VOICE_CAPTURE_CLOSED; }
-
-        if (s->cap_accum_len >= s->fmt.frame_samples) {
-            memcpy(out, s->cap_accum, (size_t)s->fmt.frame_bytes);
-            s->cap_accum_len -= s->fmt.frame_samples;
-            if (s->cap_accum_len > 0) {
-                memmove(s->cap_accum, s->cap_accum + s->fmt.frame_samples,
-                        (size_t)s->cap_accum_len * sizeof(int16_t));
-            }
-            LeaveCriticalSection(&s->lock);
+        if (!s->cap_running) {
+            LeaveCriticalSection(&s->cap_lock);
+            return CLEONA_VOICE_CAPTURE_CLOSED;
+        }
+        if (wv_capture_ring_pop(&s->cap_ring, out, s->fmt.frame_samples)) {
+            if (s->mic_muted) memset(out, 0, (size_t)s->fmt.frame_bytes); /* I6 */
+            LeaveCriticalSection(&s->cap_lock);
             return CLEONA_VOICE_CAPTURE_FRAME;
         }
 
-        HANDLE ev = s->cap_event;
-        IAudioCaptureClient* cap = s->cap_capture;
-        LeaveCriticalSection(&s->lock);
-
-        DWORD elapsed = GetTickCount() - start_tick;
-        DWORD remaining = (elapsed >= (DWORD)timeout_ms) ? 0 : (DWORD)timeout_ms - elapsed;
-        if (remaining == 0 && elapsed > 0) return CLEONA_VOICE_CAPTURE_TIMEOUT;
-
-        DWORD w = WaitForSingleObject(ev, remaining == 0 ? 0 : remaining);
-        if (w == WAIT_TIMEOUT) {
-            if (timeout_ms == 0) {
-                /* Non-blocking poll: still drain whatever is already queued
-                 * once before giving up, matching S2's "poll instead of
-                 * block" semantics without missing already-ready data. */
-            } else {
-                return CLEONA_VOICE_CAPTURE_TIMEOUT;
-            }
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            LeaveCriticalSection(&s->cap_lock);
+            return CLEONA_VOICE_CAPTURE_TIMEOUT;
         }
-
-        /* Drain every packet currently available (I4: buffer, never drop a
-         * "wrong sized" chunk — cleona_voice.h's defect #7 for the superseded
-         * stack). */
-        EnterCriticalSection(&s->lock);
-        for (;;) {
-            UINT32 packetFrames = 0;
-            if (FAILED(IAudioCaptureClient_GetNextPacketSize(cap, &packetFrames)) || packetFrames == 0) break;
-
-            BYTE* data = NULL; UINT32 numFrames = 0; DWORD flags = 0;
-            if (FAILED(IAudioCaptureClient_GetBuffer(cap, &data, &numFrames, &flags, NULL, NULL))) break;
-
-            if (s->cap_accum_len + (int32_t)numFrames > s->cap_accum_cap) {
-                /* Consumer not keeping up -- drop and count, never silently
-                 * overwrite (cleona_voice_mock.c's defect #1 rationale). */
-                s->overruns++;
-            } else {
-                int16_t* dst = s->cap_accum + s->cap_accum_len;
-                if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                    memset(dst, 0, (size_t)numFrames * sizeof(int16_t));
-                } else if (s->mic_muted) {
-                    memset(dst, 0, (size_t)numFrames * sizeof(int16_t)); /* I6: stream stays open, samples zeroed */
-                } else {
-                    memcpy(dst, data, (size_t)numFrames * sizeof(int16_t));
-                }
-                s->cap_accum_len += (int32_t)numFrames;
-                if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) s->overruns++;
-            }
-            IAudioCaptureClient_ReleaseBuffer(cap, numFrames);
+        if (!SleepConditionVariableCS(&s->cap_cond, &s->cap_lock, (DWORD)(deadline - now))
+            && GetLastError() != ERROR_TIMEOUT) {
+            /* A wait that cannot wait would spin until the deadline. */
+            LeaveCriticalSection(&s->cap_lock);
+            return CLEONA_VOICE_CAPTURE_TIMEOUT;
         }
-        LeaveCriticalSection(&s->lock);
-
-        if (timeout_ms == 0 && w == WAIT_TIMEOUT) {
-            /* One drain pass done for the non-blocking poll; re-check the
-             * accumulator once more at the top of the loop, then return
-             * TIMEOUT if still short (loop condition re-evaluates running +
-             * accum_len). Force the exit here to honour "do not block". */
-            EnterCriticalSection(&s->lock);
-            int32_t have = s->cap_accum_len;
-            LeaveCriticalSection(&s->lock);
-            if (have < s->fmt.frame_samples) return CLEONA_VOICE_CAPTURE_TIMEOUT;
-        }
+        /* Once more even after a timeout: the frame may have come with it. */
     }
 }
 
@@ -1089,7 +1212,7 @@ CLEONA_VOICE_API int32_t cleona_voice_playback_write(cleona_voice_session_t* s,
         int32_t drop = s->pb_ring_len + frame_samples - s->pb_ring_cap;
         s->pb_ring_head = (s->pb_ring_head + drop) % s->pb_ring_cap;
         s->pb_ring_len -= drop;
-        s->overruns++;
+        s->pb_overruns++;
     }
     int32_t tail = (s->pb_ring_head + s->pb_ring_len) % s->pb_ring_cap;
     for (int32_t i = 0; i < frame_samples; i++) {
@@ -1105,9 +1228,9 @@ CLEONA_VOICE_API int32_t cleona_voice_playback_write(cleona_voice_session_t* s,
  * ========================================================================== */
 CLEONA_VOICE_API void cleona_voice_set_mic_muted(cleona_voice_session_t* s, int32_t muted) {
     if (!s) return;
-    EnterCriticalSection(&s->lock);
+    EnterCriticalSection(&s->cap_lock);
     s->mic_muted = muted ? 1 : 0;
-    LeaveCriticalSection(&s->lock);
+    LeaveCriticalSection(&s->cap_lock);
 }
 
 CLEONA_VOICE_API void cleona_voice_set_output_muted(cleona_voice_session_t* s, int32_t muted) {
@@ -1263,10 +1386,15 @@ CLEONA_VOICE_API void cleona_voice_get_report(cleona_voice_session_t* s, cleona_
      * field or resets either one, so both survive the render-side rebuild
      * set_route() performs (§10.4 "the mute states survive route changes",
      * S13) structurally, by construction -- not by a special case here. */
-    out->mic_muted    = s->mic_muted;
     out->output_muted = s->output_muted;
     out->underruns = s->underruns;
-    out->overruns = s->overruns;
+    out->overruns = s->pb_overruns;
+    EnterCriticalSection(&s->cap_lock);
+    out->mic_muted = s->mic_muted;
+    /* Both directions in one number, as the ABI defines it; stop() writes the
+     * split to stderr. */
+    out->overruns += s->cap_overruns + s->cap_gaps;
+    LeaveCriticalSection(&s->cap_lock);
     IAudioClient2* cap_client = s->cap_client;
     int32_t chain_origin = s->chain_origin;
     LeaveCriticalSection(&s->lock);

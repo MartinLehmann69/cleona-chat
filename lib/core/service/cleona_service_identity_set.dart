@@ -428,6 +428,7 @@ extension CleonaServiceIdentitySet on CleonaService {
           lastSeen: now,
           identitySet: r.identitySet,
           nodeOfDeviceHex: r.nodeOfDeviceHex,
+          nameAtMs: r.nameAtMs, // one name per device (D-99), S457 SF-1
         );
         added.add(u);
       }
@@ -455,9 +456,11 @@ extension CleonaServiceIdentitySet on CleonaService {
 
   /// The name [newName] for [device] in every set of this host that names
   /// the same device (§14.9.1, D-99). Returns per service the DeviceID that
-  /// device has there.
+  /// device has there. [atMs] is when the name changed (§14.7, S457 SF-1):
+  /// the time of a received Type 10, otherwise now (a rename on this device).
   Map<CleonaService, String> identitySetRenameEverywhere(
-      DeviceRecord device, String newName) {
+      DeviceRecord device, String newName, {int? atMs}) {
+    final at = atMs ?? DateTime.now().millisecondsSinceEpoch;
     final out = <CleonaService, String>{};
     for (final s in _identitySetServices) {
       for (final r in s._devices.values) {
@@ -466,6 +469,7 @@ extension CleonaServiceIdentitySet on CleonaService {
             : deviceRecordsSame(r, device);
         if (!same) continue;
         r.deviceName = newName;
+        r.nameAtMs = at;
         out[s] = r.deviceId;
       }
       if (out.containsKey(s)) {

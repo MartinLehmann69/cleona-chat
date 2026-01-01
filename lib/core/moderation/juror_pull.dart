@@ -37,6 +37,11 @@
 ///     in its ring ([CaseFile.ringOf]), a [JurorTemplate] is formed once per
 ///     case round and identity, handed to `onTemplate` and written as the
 ///     event line "request drawn" of §28.8 ([jurorEventLine]).
+///   * ONE PLACEMENT PER PROCEDURE — of two checked cases of the same
+///     channel, category and report set one holds ([CaseFile.holdsAgainst]);
+///     "the other is not drawn for" (§16.4 "The case"): it forms no
+///     template, and one formed before is taken back ([JurorPull
+///     .onWithdrawn]). A case not checked yet displaces nothing.
 ///   * AFTER A START — pulled identifiers, fetched cases, holders and
 ///     templates live in memory only; [JurorPull.restore] derives them again
 ///     from what the store holds (B6 question 5, owner S444 E-15 B: no new
@@ -81,6 +86,7 @@ import 'package:cleona/core/moderation/csam_procedure.dart'
     show checkPlausibilityCase, plausibilityDrawRefusal;
 import 'package:cleona/core/moderation/directory_entry.dart';
 import 'package:cleona/core/moderation/jury_selection.dart';
+import 'package:cleona/core/moderation/jury_vote.dart' show compareBytes;
 import 'package:cleona/core/moderation/moderation_config.dart'
     show ReportCategory;
 import 'package:cleona/core/moderation/moderation_events.dart';
@@ -197,6 +203,10 @@ enum JurorCaseOutcome {
   /// A plausibility case whose draw does not check, or that does not check
   /// against the held appeal it names — no template.
   invalid,
+
+  /// Another placement of the same procedure holds (§16.4 "The case") — no
+  /// template.
+  yields,
 }
 
 class _Pulled {
@@ -229,12 +239,26 @@ class JurorPull {
 
   final CaseNaming naming;
   final void Function(JurorTemplate t)? onTemplate;
+
+  /// The case with this [JurorTemplate.caseId] yields to another placement
+  /// of its procedure: a request formed for it before is not to be asked any
+  /// more. Repeated at every [restore].
+  final void Function(Uint8List caseId)? onWithdrawn;
+
+  /// The reports an appeal is about, `null` while one is not held here
+  /// (`appealedReports`): a juror is not asked about descriptions the
+  /// reports do not state.
+  final List<CarriedReport>? Function(CsamAppeal appeal)? appealedReportsOf;
   final int Function() _nowMinute;
   final CLogger _log;
 
   /// Pulled identifiers (16 B hash, hex) → the head that drew this device.
   final Map<String, _Pulled> _pulled = {};
   final Map<String, JurorTemplate> _templates = {};
+
+  /// Procedure (channel, category, report set) → the checked placement that
+  /// holds among those seen (§16.4 "The case").
+  final Map<String, CaseFile> _holding = {};
 
   /// Plausibility cases (16 B hash, hex) a phone holds that draw this
   /// device, while fewer than [holdersAtLeast] holders are known.
@@ -253,6 +277,8 @@ class JurorPull {
     required this.candidates,
     this.naming = CaseNaming.standard,
     this.onTemplate,
+    this.onWithdrawn,
+    this.appealedReportsOf,
     int Function()? nowMinute,
     String? profileDir,
   })  : _nowMinute = nowMinute ??
@@ -292,8 +318,10 @@ class JurorPull {
   /// question 5, owner S444 E-15 B — no new storage area): attaches to
   /// [store]; on a phone every held case head pulls again ([headHeld]);
   /// every held case is decided again ([caseHeld]) with the holders its
-  /// attestations name. Templates formed again reach `onTemplate` without a
-  /// second §28.8 event line. Returns the number of templates held after it.
+  /// attestations name, the earlier placement of a procedure first — so one
+  /// that yields forms no template on the way. Templates formed again reach
+  /// `onTemplate` without a second §28.8 event line. Returns the number of
+  /// templates held after it.
   int restore(ModerationStore store) {
     attach(store);
     _restoring = true;
@@ -304,8 +332,16 @@ class JurorPull {
           if (head != null) headHeld(head);
         }
       }
-      for (final o in store.heldOf(ModerationKind.caseFile)) {
-        caseHeld(o.bytes);
+      final cases = [
+        for (final o in store.heldOf(ModerationKind.caseFile))
+          if (CaseFile.parse(o.body) case final c?) (c, o.bytes),
+      ]..sort((a, b) {
+          if (a.$1.day != b.$1.day) return a.$1.day.compareTo(b.$1.day);
+          final h = compareBytes(a.$1.roundZeroHash, b.$1.roundZeroHash);
+          return h != 0 ? h : a.$1.juryRound.compareTo(b.$1.juryRound);
+        });
+      for (final (_, bytes) in cases) {
+        caseHeld(bytes);
       }
       for (final o in store.heldOf(ModerationKind.csam)) {
         if (csamTypeOf(o.body) == CsamObjectType.plausibilityCase) {
@@ -424,7 +460,8 @@ class JurorPull {
     if (appeal == null || bytesToHex(appeal.hash) != bytesToHex(c.appeal)) {
       return plausibilityDrawRefusal(c);
     }
-    return checkPlausibilityCase(c, appeal: appeal);
+    return checkPlausibilityCase(c,
+        appeal: appeal, targetReports: appealedReportsOf?.call(appeal));
   }
 
   JurorCaseOutcome _decidePlausibility(_HeldPlausibility p) {
@@ -539,6 +576,7 @@ class JurorPull {
           '$holders holder(s), waiting for $holdersAtLeast');
       return JurorCaseOutcome.awaitingHolders;
     }
+    if (_yields(c)) return JurorCaseOutcome.yields;
     final ring = {for (final pk in c.ringOf(c.juryRound)) bytesToHex(pk)};
     var outcome = JurorCaseOutcome.notDrawn;
     for (final s in selves()) {
@@ -547,6 +585,36 @@ class JurorPull {
       _form(c, s, holders);
     }
     return outcome;
+  }
+
+  /// §16.4 "The case": whether another placement of [c]'s procedure holds
+  /// against it. The one that yields — [c] or the one that held so far — is
+  /// taken back.
+  bool _yields(CaseFile c) {
+    final reports = c.reportHashes.toList()..sort();
+    final key = '${bytesToHex(c.channelId)}|${c.category}|${reports.join()}';
+    final prior = _holding[key];
+    if (prior != null && !c.holdsAgainst(prior)) {
+      _withdraw(c); // a request may be stored from an earlier version
+      return true;
+    }
+    _holding[key] = c;
+    if (prior != null &&
+        bytesToHex(prior.roundZeroHash) != bytesToHex(c.roundZeroHash)) {
+      _withdraw(prior);
+    }
+    return false;
+  }
+
+  void _withdraw(CaseFile c) {
+    final caseId = naming.caseId(c);
+    final idHex = bytesToHex(caseId);
+    _templates.removeWhere(
+        (_, t) => !t.plausibility && bytesToHex(t.caseId) == idHex);
+    final line = 'moderation: case ${idHex.substring(0, 16)} yields to '
+        'another placement of its procedure — no request';
+    _restoring ? _log.debug(line) : _log.info(line);
+    onWithdrawn?.call(caseId);
   }
 
   void _form(CaseFile c, JurorSelf s, int holders) {

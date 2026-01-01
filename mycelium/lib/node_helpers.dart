@@ -15,16 +15,22 @@ import 'package:mycelium/card.dart';
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/node_amendment.dart';
 import 'package:mycelium/node_enrolment.dart' show NodeEnrolment;
+import 'package:mycelium/node_hop.dart' show boxReceive, hopReceive;
 import 'package:mycelium/node_invitation.dart';
 import 'package:mycelium/node.dart';
 import 'package:mycelium/own_proven.dart' show ownProven;
+import 'package:mycelium/own_segment.dart' show onThisMachine;
+import 'package:mycelium/wire_target.dart' show asAddressKind;
 import 'package:mycelium/board_proof.dart';
 import 'package:mycelium/board_node.dart';
+import 'package:mycelium/door_route.dart' show DoorRoute, WebrtcDoorRoute, doorRoutes;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/durable_node.dart' show durableDispatch;
+import 'package:mycelium/stable_record_node.dart' show stableRecordDispatch;
 import 'package:mycelium/trace.dart';
 import 'package:mycelium/trace_first_contact.dart' show firstContactMatch;
 import 'package:mycelium/node_bundle_plea_signed.dart' show NodeBundlePleaSigned;
+import 'package:mycelium/own_door_port.dart' show ownDoorPort, ownPublicDoor;
 
 /// `ownLanAddress` and `ownIpv4` were in this file until S390. They
 /// are still offered here so that the callers remain unchanged;
@@ -202,7 +208,7 @@ bool _interfacesRead = false;
 /// instead of taking the empty list for "no address of any kind" (S427, §11.1).
 List<NetworkInterface>? get interfacesAsRead => _interfacesRead ? _immediateInterfaces : null;
 
-/// Whether [to] is [k] itself — the ONE rule "own address" for every layer
+/// Whether [named] is [k] itself — the ONE rule "own address" for every layer
 /// (the neighbourhood's admission, the channel keepers, lane 3; S407 B-19,
 /// B22-2, INTEGRATION3 N-1). A packet to it must not go to the wire: the
 /// shell cannot carry a packet to its own address (S407-B19) and declares
@@ -218,15 +224,12 @@ List<NetworkInterface>? get interfacesAsRead => _interfacesRead ? _immediateInte
 /// Further the confirmed public address (§7.3) under the port a neighbour
 /// outside saw, which a translator may have changed; another node behind
 /// the same public address has another port.
-bool ownTarget(Node k, CardAddress to) {
-  final a = InternetAddress.fromRawAddress(to.address);
-  if (to.port == k.port &&
-      (a.isLoopback ||
-          interfaces.any((s) => s.addresses.any((x) => x.address == a.address)))) {
-    return true;
-  }
+bool ownTarget(Node k, CardAddress named) {
+  final a = asAddressKind(InternetAddress.fromRawAddress(named.address));
+  final to = CardAddress(Uint8List.fromList(a.rawAddress), named.port);
+  if ((to.port == k.port || to.port == ownDoorPort(k)) && onThisMachine(a)) return true; // + own door (§11.6a)
   // And what the shell proved since the last network change (D-92 A.4).
-  return (k.publicAddress?.equal(to) ?? false) || ownProven(k, to);
+  return (k.publicAddress?.equal(to) ?? false) || ownProven(k, to) || ownPublicDoor(k, to);
 }
 
 /// Must be called once before the first card generation —
@@ -275,9 +278,12 @@ Future<(Wire, Shell, cover.CoverStream)> socketBuild(
   // first packet of a stranger visible before the own handshake answer.
   final proof = ReachabilityProof(wire);
   traceSinkSet(report); // S405 (proposal D): the sink of `traceNote`
-  final shell = Shell(proof, report: report);
+  // S457 A, S461: both doors' tunnels ABOVE the proof — no tunnel packet is evidence.
+  final door = DoorRoute(WebrtcDoorRoute(proof, report: report), report: report);
+  final shell = Shell(door, report: report);
   final coverStream =
       cover.CoverStream((p, z) => shell.sendCover(p, z.$1, z.$2));
+  doorRoutes[coverStream] = door; // read by `host_door.dart`
   proofAttach(coverStream, proof);
   return (wire, shell, coverStream);
 }
@@ -344,9 +350,9 @@ extension Assignment on Node {
       } else if (kinds.isAmendment(s)) {
         amendmentToOneIdentity(data, origin);
       } else if (kinds.isCollectRelay(s)) {
-        // §8.1 "Collecting through the own fixed neighbour": between a device
-        // and its fixed neighbour only, never forwarded (host_channel.dart).
-        groupsReception?.call(data, from, fromPort, withoutReturnRoute);
+        // §8.1 "Collecting through the own fixed neighbour", §8.2 "A holder
+        // does not learn the sender": between a device and its hop only.
+        hopReceive(this, data, from, fromPort, withoutReturnRoute);
       } else if (kinds.isForward(s)) {
         // A registration counts only from the device itself (§8.1): one
         // forwarded or collected would file codes under a stranger's address.
@@ -354,7 +360,7 @@ extension Assignment on Node {
           codeRoute.receive(data, from, fromPort);
         }
       } else if (kinds.isPostBox(s)) {
-        postBoxDeposit.receive(data, from, fromPort);
+        boxReceive(this, data, from, fromPort);
       } else if (kinds.isBoard(s)) {
         // Forwarded or collected: `von` is not the asker.
         if (!withoutReturnRoute) board?.receive(data, from, fromPort);
@@ -376,6 +382,8 @@ extension Assignment on Node {
       } else if (kinds.isDurable(s)) {
         // §16.0: without an attached stock dropped silently, as 4.2.3 does.
         if (!withoutReturnRoute) durableDispatch(this, data, from, fromPort);
+      } else if (kinds.isStableRecord(s)) { // S457 stages 2a/2b, direct only
+        if (!withoutReturnRoute) stableRecordDispatch(this, data, from, fromPort);
       } else {
         report('unknown kind $s discarded');
       }

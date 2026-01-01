@@ -38,6 +38,7 @@ import 'package:cleona/ui/components/channel_collect_notice.dart';
 import 'package:cleona/ui/components/leaves_protection_notice.dart';
 import 'package:cleona/ui/components/forward_picker.dart';
 import 'package:cleona/ui/components/media_consent_dialog.dart';
+import 'package:cleona/ui/components/pick_media.dart';
 import 'package:cleona/ui/components/message_bubble.dart';
 import 'package:cleona/ui/components/message_boundary_nav.dart';
 import 'package:cleona/ui/components/app_bar_scaffold.dart';
@@ -53,7 +54,11 @@ import 'package:cleona/core/media/link_preview_fetcher.dart';
 import 'package:cleona/core/archive/archive_placeholder.dart';
 import 'package:cleona/ui/components/archive_placeholder_tile.dart';
 import 'package:cleona/ui/components/archive_retrieval_state.dart';
+import 'package:cleona/ui/components/message_translation.dart';
+import 'package:cleona/core/translation/model_catalog.dart'
+    show catalogLanguageForAppLocale;
 import 'package:cleona/ui/components/archive_preview_cache.dart';
+import 'package:cleona/ui/components/auto_download_rows.dart';
 import 'package:cleona/ui/components/media_missing_tile.dart';
 import 'package:cleona/ui/components/transfer_progress_state.dart';
 import 'package:cleona/ui/components/poll_card.dart';
@@ -76,6 +81,7 @@ import 'package:cleona/ui/screens/poll_editor_screen.dart';
 import 'package:cleona/core/channels/system_channels.dart' as sys_ch;
 import 'package:cleona/ui/date_format.dart' as df;
 import 'package:cleona/core/contact/channel_uri.dart';
+import 'package:mycelium/durable_id.dart' show kChannelModeration;
 
 /// Defensive base64 decode for image fields persisted in conversations.
 /// Wraps base64Decode's FormatException — invalid input returns null and the
@@ -298,6 +304,12 @@ class _ChatScreenState extends State<ChatScreen> {
       (widget.isGroup || widget.isChannel) &&
       (service?.isRemovedFromGroup(widget.conversationId) ?? false);
 
+  /// §16.3: a public channel (system channels included, §16.7) offers no
+  /// polls and no reactions — its readers read and do not write (S459 KS-3).
+  bool _isPublicChannel(ICleonaService? service) =>
+      widget.isChannel &&
+      (service?.channels[widget.conversationId]?.isPublic ?? false);
+
 
   // Search state
   bool _isSearching = false;
@@ -412,6 +424,81 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _stickToBottom = true;
   double _lastSeenMaxExtent = 0;
 
+  // ── Translation of incoming posts (§21.7a, owner S457 E-17) ──────────
+  //
+  // Every post shows its original; its menu switches it to the translation
+  // into the app language and back — a switch per post, kept in the
+  // identity's store beside the message (`message_translations`).
+
+  /// The posts switched to their translation, by message id.
+  Map<String, MessageTranslationView> _translations = const {};
+
+  /// The posts whose "translate" is running.
+  final Set<String> _translating = {};
+
+  Future<void> _loadTranslations() async {
+    final service = _cachedService;
+    if (service == null) return;
+    final lang = AppLocale.read(context).currentLocale;
+    final shown = await service.shownTranslations(widget.conversationId, lang);
+    if (!mounted) return;
+    setState(() => _translations = shown);
+  }
+
+  /// The translation to draw at [m] — only one into the current app
+  /// language (the language may have changed since it was made).
+  MessageTranslationView? _translationOf(UiMessage m, AppLocale locale) {
+    final t = _translations[m.id];
+    if (t == null) return null;
+    return t.targetLanguage == catalogLanguageForAppLocale(locale.currentLocale)
+        ? t
+        : null;
+  }
+
+  Future<void> _translateMessage(UiMessage msg, ICleonaService service) async {
+    if (!_translating.add(msg.id)) return;
+    setState(() {});
+    final locale = AppLocale.read(context);
+    MessageTranslationResult r;
+    try {
+      r = await service.translateMessage(
+          widget.conversationId, msg.id, locale.currentLocale);
+    } finally {
+      _translating.remove(msg.id);
+    }
+    if (!mounted) return;
+    switch (r.outcome) {
+      case TranslationOutcome.translated:
+        setState(() => _translations = {
+              ..._translations,
+              msg.id: MessageTranslationView(
+                messageId: msg.id,
+                text: r.text ?? '',
+                sourceLanguage: r.sourceLanguage ?? '',
+                targetLanguage: r.targetLanguage ?? '',
+              ),
+            });
+      case TranslationOutcome.modelMissing:
+        setState(() {});
+        // Only on the user's click (§21.7a, §23.8); then once more.
+        if (await showTranslationModelDialog(context, service, r) && mounted) {
+          await _translateMessage(msg, service);
+        }
+      default:
+        setState(() {});
+        final text = translationOutcomeText(locale, r);
+        if (text != null) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(text)));
+        }
+    }
+  }
+
+  void _showOriginal(UiMessage msg, ICleonaService service) {
+    setState(() => _translations = {..._translations}..remove(msg.id));
+    unawaited(service.setMessageTranslationShown(msg.id, false));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -442,6 +529,8 @@ class _ChatScreenState extends State<ChatScreen> {
       _cachedService?.ensureLoaded(widget.conversationId);
       _cachedService?.markConversationRead(widget.conversationId);
       _cachedService?.setActiveConversationId(widget.conversationId);
+      // §21.7a: which posts the user switched to their translation.
+      unawaited(_loadTranslations());
       // S390: `checkExpiredMessages` stood here. §9.3 — "There is no timer
       // that expires messages"; opening a conversation otherwise gave a
       // message a final state merely by looking at it.
@@ -740,8 +829,12 @@ class _ChatScreenState extends State<ChatScreen> {
                               // this device was removed from.
                               readOnlyArchive: _isDeletedContactChat(service) ||
                                   _isRemovedFromGroup(service),
+                              // §16.3: no reactions in a public channel.
+                              reactionsOffered: !_isPublicChannel(service),
                               onMessageAction: (action, m) => _handleMessageAction(action, m, service),
                               ownIdHex: service?.nodeIdHex,
+                              translation: _translationOf(msg, locale),
+                              isTranslating: _translating.contains(msg.id),
                               isSearchHighlight: isHighlighted,
                               browserOpenMode: service?.linkPreviewSettings.browserOpenMode ?? BrowserOpenMode.normal,
                             );
@@ -959,9 +1052,11 @@ class _ChatScreenState extends State<ChatScreen> {
               ]),
             ),
             // §16.2.2 (S403, V2): a removed member starts no polls.
+            // §16.3: a public channel offers none (S459 KS-3).
             if (((widget.isGroup && _canPostInGroup(service)) ||
                     (!widget.isGroup && _canPostInChannel(service))) &&
-                !_isRemovedFromGroup(service))
+                !_isRemovedFromGroup(service) &&
+                !_isPublicChannel(service))
               PopupMenuItem(
                 value: 'poll',
                 child: Row(children: [
@@ -1063,6 +1158,13 @@ class _ChatScreenState extends State<ChatScreen> {
       case 'copy_media':
         _copyMediaToClipboard(msg);
         break;
+      // §21.7a: the switch per post (owner S457 E-17).
+      case 'translate':
+        unawaited(_translateMessage(msg, service));
+        break;
+      case 'show_original':
+        _showOriginal(msg, service);
+        break;
       case 'copy_text':
         Clipboard.setData(ClipboardData(text: msg.text));
         if (mounted) {
@@ -1092,16 +1194,30 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _saveMediaToDownloads(UiMessage msg) async {
-    if (msg.filePath == null) return;
+    // S469 A-2 measurement M-1 (`S469-RCA-ANDROID.md`): one line per way out
+    // of this method — message id prefix and byte counts only, never the
+    // content, the file name or the folder.
+    final log = CLogger.get('save_media', profileDir: AppPaths.dataDir);
+    final id = msg.id.length > 8 ? msg.id.substring(0, 8) : msg.id;
+    if (msg.filePath == null) {
+      log.info('save_media: $id has no file — nothing saved');
+      return;
+    }
     // §21.4.2 / D-49 (S432): the saved file lies unencrypted on the device —
     // said once per device, before the first save.
     await LeavesProtectionNotice.showOnce(context, LeavesProtectionKind.save);
-    if (!mounted) return;
+    if (!mounted) {
+      log.info('save_media: $id — the screen was left during the notice, nothing saved');
+      return;
+    }
     // S362: read decrypted. The TARGET stays plain text — the user
     // has explicitly chosen the folder and wants to open the file there with
     // foreign programs (S362 report section 5).
     final data = MediaStore.instance.readAll(msg.filePath!);
-    if (data == null) return;
+    if (data == null) {
+      log.info('save_media: no plaintext for $id (readAll null) — nothing saved, no message shown');
+      return;
+    }
 
     // Determine download directory (configurable per-identity, Architecture 15.6.3)
     final customDir = _cachedService?.mediaSettings.downloadDirectory;
@@ -1124,6 +1240,9 @@ class _ChatScreenState extends State<ChatScreen> {
     // no longer a file but a ciphertext under a different name.
     // Source and target can no longer be the same file.
     await File(destPath).writeAsBytes(data, flush: true);
+    log.info('save_media: wrote ${data.length} B for $id '
+        '(${customDir != null && customDir.isNotEmpty ? 'chosen folder' : 'default folder'})'
+        '${mounted ? ' — confirmation shown' : ' — the screen was left, no confirmation'}');
 
     if (mounted) {
       final locale = AppLocale.read(context);
@@ -1915,6 +2034,11 @@ class _ChatScreenState extends State<ChatScreen> {
           final myRole = currentChannel.members[service.nodeIdHex]?.role ?? 'subscriber';
           final canManage = myRole == 'owner' || myRole == 'admin';
           final isOwner = myRole == 'owner';
+          // One answer per build: the rating chip and the notices read it.
+          final Future<Map<String, dynamic>>? infoFuture =
+              currentChannel.isPublic && !isSysChannel
+                  ? service.getChannelModerationInfo(widget.conversationId)
+                  : null;
 
           return AlertDialog(
             title: Row(children: [
@@ -1936,6 +2060,9 @@ class _ChatScreenState extends State<ChatScreen> {
             ]),
             content: SizedBox(
               width: 320,
+              // Scrolls where the notices and the members do not fit a small
+              // screen; where they fit, nothing moves.
+              child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1945,17 +2072,27 @@ class _ChatScreenState extends State<ChatScreen> {
                     spacing: 8,
                     runSpacing: 4,
                     children: [
-                      Chip(
-                        avatar: Icon(
-                          currentChannel.isAdult ? Icons.eighteen_up_rating : Icons.check_circle,
-                          size: 16,
-                          color: currentChannel.isAdult ? Colors.red : Colors.green,
-                        ),
-                        label: Text(currentChannel.isAdult
-                            ? locale.get('channel_rating_badge_nsfw')
-                            : locale.get('channel_rating_badge_sfw')),
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        visualDensity: VisualDensity.compact,
+                      FutureBuilder<Map<String, dynamic>>(
+                        future: infoFuture,
+                        builder: (_, snap) {
+                          // §16.4: a verdict may have reclassified the
+                          // channel; until the answer is there the stored
+                          // rating stands.
+                          final adult = currentChannel.isAdult ||
+                              snap.data?['isAdultContent'] == true;
+                          return Chip(
+                            avatar: Icon(
+                              adult ? Icons.eighteen_up_rating : Icons.check_circle,
+                              size: 16,
+                              color: adult ? Colors.red : Colors.green,
+                            ),
+                            label: Text(locale.get(adult
+                                ? 'channel_rating_badge_nsfw'
+                                : 'channel_rating_badge_sfw')),
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                          );
+                        },
                       ),
                       if (currentChannel.isPublic)
                         Chip(
@@ -1974,25 +2111,20 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   const SizedBox(height: 8),
                   // Tombstone and bad badge (§16.4; B13 `moderation_notices.dart`)
-                  if (currentChannel.tombstoned) ...[
-                    const ChannelTombstoneNotice(),
-                    const SizedBox(height: 8),
-                  ],
-                  if (currentChannel.badBadgeLevel > 0) ...[
-                    ChannelBadgeNotice(level: currentChannel.badBadgeLevel),
-                    const SizedBox(height: 8),
-                  ],
+                  // follow from the verdicts alone and stand in the answer,
+                  // never in the stored channel (S472 H2).
                   // §16.6: the operator is informed of a CSAM hiding (without
                   // the category) and may appeal (B9 state, B13 panel).
                   // §16.4 "The objection": owner and admins object to a first
                   // tombstone verdict within its period; "Feedback to the
                   // reporter": every reporter sees the state of its own
                   // reports (S444 K5 info, K7).
-                  if (currentChannel.isPublic && !isSysChannel)
+                  if (infoFuture != null)
                     FutureBuilder<Map<String, dynamic>>(
-                      future: service.getChannelModerationInfo(widget.conversationId),
+                      future: infoFuture,
                       builder: (_, snap) {
                         if (!snap.hasData) return const SizedBox.shrink();
+                        final badgeStage = badgeStageOfInfo(snap.data!);
                         final csam = canManage
                             ? CsamAdminView.fromInfo(snap.data!)
                             : null;
@@ -2003,10 +2135,20 @@ class _ChatScreenState extends State<ChatScreen> {
                         final postReports = canManage
                             ? openPostReportsOf(snap.data!)
                             : const <OpenPostReport>[];
-                        String fmt(DateTime at) => formatModerationInstant(context, at);
+                        String fmt(DateTime at) => formatModerationInstant(at, locale);
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (snap.data!['tombstoned'] == true)
+                              const Padding(
+                                padding: EdgeInsets.only(bottom: 8),
+                                child: ChannelTombstoneNotice(),
+                              ),
+                            if (badgeStage > 0)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: ChannelBadgeNotice(level: badgeStage),
+                              ),
                             if (csam != null)
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 8),
@@ -2072,7 +2214,9 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                       onPressed: () {
                         Navigator.pop(ctx);
-                        _showReportChannelDialog(context, service, widget.conversationId);
+                        unawaited(_showReportChannelDialog(
+                            context, service, widget.conversationId,
+                            info: infoFuture));
                       },
                     ),
                   const Divider(),
@@ -2087,6 +2231,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       constraints: const BoxConstraints(maxHeight: 280),
                       child: ListView(
                         shrinkWrap: true,
+                        // A list that fits leaves the swipe to the dialog.
+                        physics: const ClampingScrollPhysics(),
                         children: currentChannel.members.values.map((m) {
                           final isSelf = m.nodeIdHex == service.nodeIdHex;
                           return ListTile(
@@ -2143,6 +2289,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ],
                 ],
+              ),
               ),
             ),
             actions: [
@@ -2261,14 +2408,52 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  void _showReportChannelDialog(BuildContext context, ICleonaService? service, String channelId) {
+  /// Opening "Report channel" is an edge of the moderation channel like the
+  /// channel search (§16.0 "The stock at an edge", owner S469 E-12): a report
+  /// names a channel whose directory entry this device holds (§16.3), and
+  /// the entry may lie at a neighbour only. Asked once per opening, never
+  /// repeated. A failed call (the daemon is gone) is logged: uncaught it
+  /// would open the crash popup.
+  Future<void> _reportDialogOpened(ICleonaService service) async {
+    try {
+      await service.systemChannelApi.channelOpened(kChannelModeration);
+    } catch (e) {
+      debugPrint('[chat] report dialog: moderation channel not asked: $e');
+    }
+  }
+
+  /// [info]: the answer the channel info has already asked for
+  /// (`getChannelModerationInfo`) — the click asks nothing anew.
+  Future<void> _showReportChannelDialog(
+      BuildContext context, ICleonaService? service, String channelId,
+      {Future<Map<String, dynamic>>? info}) async {
     if (service == null) return;
+    unawaited(_reportDialogOpened(service)); // the dialog does not wait
+    // §16.4 "Reports": only a post this device has a reference for can be
+    // named (S472 H6). Without the answer the list stays unfiltered and the
+    // service decides.
+    Set<String>? withReference;
+    try {
+      final answer =
+          await (info ?? service.getChannelModerationInfo(channelId));
+      final ids = answer['evidencePostIds'];
+      if (ids is List) {
+        withReference = {
+          for (final i in ids)
+            if (i is String) i.toLowerCase()
+        };
+      }
+    } catch (e) {
+      debugPrint('[chat] report dialog: evidence references not read: $e');
+    }
+    if (!context.mounted) return;
     final locale = AppLocale.read(context);
     int selectedCategory = 0;
     // §16.4 evidence: 3-10 posts of this channel (S440 F14-1). Whether the
     // chosen category needs them is asked of `channelReportNeedsEvidence`.
     final evidenceCandidates = reportEvidenceCandidates(
-        service.conversations[channelId]?.messages ?? const <UiMessage>[]);
+        service.conversations[channelId]?.messages ?? const <UiMessage>[],
+        withReference: withReference);
     final selectedEvidence = <String>{};
     final categories = [
       locale.get('report_cat_nsfw'),
@@ -2498,11 +2683,11 @@ class _ChatScreenState extends State<ChatScreen> {
     // Channels are absent by design — CHANNEL_POST is not ack-worthy, so no
     // delivery signal exists there to withhold.
     final showDeliveryDisclosure = !widget.isChannel;
-    // §9.4 "Loading images in a group or channel" (§24.4.5): local, at any
-    // time, not gated by `canEdit` — it concerns collecting, not sending.
-    final showLoadImages = widget.isGroup || widget.isChannel;
-    bool alwaysLoadImages =
-        group?.alwaysLoadImages ?? channel?.alwaysLoadImages ?? true;
+    // §9.4 "Automatic loading" (§24.4.5): local, at any time, not gated by
+    // `canEdit` — it concerns collecting, not sending. A copy, so that
+    // Cancel leaves the conversation as it is.
+    final autoLoad = ChatAutoLoad.fromJson(conv.autoLoad?.toJson() ?? {});
+    final autoLoadDeviates = !autoLoad.isEmpty;
     bool deliveryStatusVisible = !(widget.isGroup
         ? (group?.withholdDeliveryStatus ?? false)
         : (service.getContact(widget.conversationId)?.withholdDeliveryStatus ?? false));
@@ -2638,13 +2823,14 @@ class _ChatScreenState extends State<ChatScreen> {
                     // No `canEdit` guard — see §14.7.4 note above.
                     onChanged: (v) => setDialogState(() => deliveryStatusVisible = v),
                   ),
-                if (showLoadImages)
-                  SwitchListTile(
-                    title: Text(locale.get('always_load_images')),
-                    subtitle: Text(locale.get('always_load_images_subtitle')),
-                    value: alwaysLoadImages,
-                    onChanged: (v) => setDialogState(() => alwaysLoadImages = v),
-                  ),
+                ExpansionTile(
+                  title: Text(locale.get('media_auto_download')),
+                  initiallyExpanded: autoLoadDeviates,
+                  children: autoDownloadRows(locale,
+                      device: service.mediaSettings,
+                      chat: autoLoad,
+                      onChanged: () => setDialogState(() {})),
+                ),
                 const Divider(),
                 SwitchListTile(
                   title: Text(locale.get('chat_notifications')),
@@ -2710,9 +2896,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   service.setWithholdDeliveryStatus(
                       widget.conversationId, !deliveryStatusVisible);
                 }
-                if (showLoadImages) {
-                  service.setAlwaysLoadImages(
-                      widget.conversationId, alwaysLoadImages);
+                if (jsonEncode(autoLoad.toJson()) !=
+                    jsonEncode(conv.autoLoad?.toJson() ?? const {})) {
+                  service.setChatAutoLoad(widget.conversationId, autoLoad);
                 }
                 // ONLY ON A REAL CHANGE — and the reason is not
                 // economy (30.08.).
@@ -2843,9 +3029,20 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickMedia(ICleonaService service) async {
-    final result = await FilePicker.platform.pickFiles(type: FileType.media);
-    if (result == null || result.files.isEmpty) return;
-    final path = result.files.first.path;
+    final String? path;
+    try {
+      path = await pickMediaPath(PickMediaKind.imageOrVideo);
+    } on MediaExportFailed catch (e) {
+      // iOS: the video could not be brought into the form every platform
+      // plays (S462 E-3); nothing is sent, the user is told.
+      CLogger.get('pick_media', profileDir: AppPaths.dataDir)
+          .warn('media export failed: ${e.code}');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text(AppLocale.read(context).get('pick_video_convert_failed'))));
+      return;
+    }
     if (path == null) return;
     await _sendMedium(service, path);
     _scrollToBottom();
@@ -3913,10 +4110,25 @@ String? editLabelKeyFor(UiMessage m) {
 @visibleForTesting
 Widget reactionBubbleForTesting(UiMessage message,
         {String? ownIdHex,
+        bool reactionsOffered = true,
         void Function(String action, UiMessage message)? onMessageAction}) =>
     _MessageBubble(
         message: message,
         ownIdHex: ownIdHex,
+        reactionsOffered: reactionsOffered,
+        onMessageAction: onMessageAction);
+
+/// A message bubble with its translation switch (§21.7a), reachable for
+/// widget tests.
+@visibleForTesting
+Widget translationBubbleForTesting(UiMessage message,
+        {MessageTranslationView? translation,
+        bool isTranslating = false,
+        void Function(String action, UiMessage message)? onMessageAction}) =>
+    _MessageBubble(
+        message: message,
+        translation: translation,
+        isTranslating: isTranslating,
         onMessageAction: onMessageAction);
 
 /// The programs `record_linux` runs for a voice recording on Linux
@@ -4041,12 +4253,25 @@ class _MessageBubble extends StatefulWidget {
   /// stay available on purpose.
   final bool readOnlyArchive;
 
+  /// §16.3: `false` in a public channel — no "react" entry, and the
+  /// reaction chips are not tappable (S459 KS-3).
+  final bool reactionsOffered;
+
   /// The own user id, to mark and toggle the own reaction chip.
   final String? ownIdHex;
+
+  /// §21.7a: the translation switched on at this post, or `null` — the
+  /// original is shown (owner S457 E-17: a switch per post).
+  final MessageTranslationView? translation;
+
+  /// A "translate" for this post is running.
+  final bool isTranslating;
 
   const _MessageBubble({
     required this.message,
     this.ownIdHex,
+    this.translation,
+    this.isTranslating = false,
     this.isEditing = false,
     this.isGroup = false,
     this.senderDisplayName = '',
@@ -4055,6 +4280,7 @@ class _MessageBubble extends StatefulWidget {
     this.isSearchHighlight = false,
     this.browserOpenMode = BrowserOpenMode.normal,
     this.readOnlyArchive = false,
+    this.reactionsOffered = true,
   });
 
   @override
@@ -4158,7 +4384,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
 
   bool get _canReply => !readOnlyArchive;
 
-  bool get _canReact => !readOnlyArchive;
+  bool get _canReact => !readOnlyArchive && widget.reactionsOffered;
 
   /// §12.2: "retry" is the ONLY user action of the state table,
   /// and it stands at exactly one state — `failed`.
@@ -4174,12 +4400,26 @@ class _MessageBubbleState extends State<_MessageBubble> {
       message.isOutgoing &&
       !message.isMedia &&
       !_isMissedCall &&
+      // The own poll card takes the state of its post (S459 KS-2); the
+      // service sends text posts again only (`_resendFailedLegs`).
+      message.pollId == null &&
       message.status == MessageStatus.failed &&
       // A group or channel post: only when a member's leg failed — that
       // leg is what goes again (owner decision 30.10.2026, S410 "B").
       (message.fanoutLegs.isEmpty || message.legFailedBy.isNotEmpty);
 
-  bool get _hasMenu => _canEdit || _canDelete || _canForward || _canSaveMedia || _canCopyText || _canReply || _canReact || _canResend;
+  /// §21.7a, D-64: only an incoming text post is translated — never what
+  /// the user writes, never a medium's name or a missed call's key.
+  bool get _canTranslate => canTranslateMessage(message);
+
+  /// The menu entry of the switch per post (owner S457 E-17).
+  String get _translateAction =>
+      widget.translation != null ? 'show_original' : 'translate';
+  String get _translateLabelKey => widget.translation != null
+      ? 'translate_show_original'
+      : 'translate_post';
+
+  bool get _hasMenu => _canEdit || _canDelete || _canForward || _canSaveMedia || _canCopyText || _canReply || _canReact || _canResend || _canTranslate;
 
   void _showMessageActions(BuildContext context) {
     if (!_hasMenu) return;
@@ -4202,6 +4442,13 @@ class _MessageBubbleState extends State<_MessageBubble> {
                   leading: const Icon(Icons.add_reaction_outlined),
                   title: Text(locale.get('react')),
                   onTap: () { Navigator.pop(sheetCtx); onMessageAction?.call('react', message); },
+                ),
+              if (_canTranslate)
+                ListTile(
+                  key: const Key('message_action_translate'),
+                  leading: const Icon(Icons.translate),
+                  title: Text(locale.get(_translateLabelKey)),
+                  onTap: () { Navigator.pop(sheetCtx); onMessageAction?.call(_translateAction, message); },
                 ),
               if (_canCopyText)
                 ListTile(
@@ -4325,7 +4572,11 @@ class _MessageBubbleState extends State<_MessageBubble> {
     // `Text`, so a link in a 1:1 text without a preview card was not
     // tappable at all since d5fc4017 — `_buildTextWithLinks` below makes it
     // a link that opens by the chosen BrowserOpenMode.
+    // §21.7a: a post shown translated (or being translated) carries a
+    // caption under its text — the inline bubble below draws it.
     final isSimpleText = !message.isMedia &&
+        widget.translation == null &&
+        !widget.isTranslating &&
         message.pollId == null &&
         !message.hasLinkPreview &&
         !_urlRegex.hasMatch(message.text) &&
@@ -4349,7 +4600,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
           for (final e in message.reactions.entries)
             if (widget.ownIdHex != null && e.value.contains(widget.ownIdHex)) e.key,
         },
-        onReactionTap: readOnlyArchive || onMessageAction == null
+        onReactionTap: !_canReact || onMessageAction == null
             ? null
             : (e) => onMessageAction?.call('$kReactionChipAction$e', message),
         // gui-42: surface an active per-chat disappearing-message timer. Uses
@@ -4486,7 +4737,9 @@ class _MessageBubbleState extends State<_MessageBubble> {
                 _buildCalendarEventCardContent(context)
               else ...[
                 _buildTextWithLinks(
-                  message.text,
+                  // §21.7a: the switch per post — the translation while it
+                  // is on, the original otherwise.
+                  widget.translation?.text ?? message.text,
                   TextStyle(
                     // Photo-skin bubble fill is dark (50%-black neutral ±
                     // accent tint): white text + drop shadow there.
@@ -4519,6 +4772,41 @@ class _MessageBubbleState extends State<_MessageBubble> {
                   ),
                   context,
                 ),
+                if (widget.isTranslating)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 1.5, color: _captionColor(context)),
+                    ),
+                  )
+                else if (widget.translation != null)
+                  Padding(
+                    key: const Key('translation_caption'),
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.translate,
+                            size: 12, color: _captionColor(context)),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            locale.tr('translate_badge', {
+                              'lang': translationLanguageLabel(
+                                  widget.translation!.sourceLanguage),
+                            }),
+                            style: TextStyle(
+                                fontSize: 10,
+                                fontStyle: FontStyle.italic,
+                                color: _captionColor(context)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (message.hasLinkPreview)
                   _buildLinkPreviewCard(context),
                 if (ChannelUri.findInText(message.text) != null)
@@ -4578,7 +4866,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
                           style: const TextStyle(fontSize: 12),
                         ),
                       );
-                      if (readOnlyArchive || onMessageAction == null) {
+                      if (!_canReact || onMessageAction == null) {
                         return chip;
                       }
                       return InkWell(
@@ -4692,6 +4980,8 @@ class _MessageBubbleState extends State<_MessageBubble> {
                         PopupMenuItem(value: 'reply', child: Row(children: [const Icon(Icons.reply, size: 18), const SizedBox(width: 8), Text(locale.get('reply'))])),
                       if (_canReact)
                         PopupMenuItem(value: 'react', child: Row(children: [const Icon(Icons.add_reaction_outlined, size: 18), const SizedBox(width: 8), Text(locale.get('react'))])),
+                      if (_canTranslate)
+                        PopupMenuItem(value: _translateAction, child: Row(children: [const Icon(Icons.translate, size: 18), const SizedBox(width: 8), Text(locale.get(_translateLabelKey))])),
                       if (_canCopyText)
                         PopupMenuItem(value: 'copy_text', child: Row(children: [const Icon(Icons.copy, size: 18), const SizedBox(width: 8), Text(locale.get('copy_text'))])),
                       if (_canSaveMedia && !Platform.isIOS)

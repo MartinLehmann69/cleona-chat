@@ -24,6 +24,7 @@ import 'dart:typed_data';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/address_class.dart' show routesToContact;
 import 'package:mycelium/card_address.dart';
+import 'package:mycelium/host_channel.dart' show HostChannel;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/ladder.dart' show Target;
 import 'package:mycelium/mailbox.dart';
@@ -67,13 +68,15 @@ extension MailboxChannel on Mailbox {
     ]);
     // Steps 1 and 3 only (§16.2.5 step 3): no post box, no search call.
     final routes = k == null ? null : routesToContact(k);
-    node.ladder.send(
+    final sending = node.ladder.send(
         packet,
         Target.outDueTo(routes,
             lan: k?.lastSeen,
             neighbours: k?.neighbours ?? p!.neighbours,
             code: code,
             postBoxApplicable: false));
+    // S457 measurement M-2: one packet per step that started.
+    HostChannel.of(node).count.nudged(packet, sending.started.length);
     return true;
   }
 

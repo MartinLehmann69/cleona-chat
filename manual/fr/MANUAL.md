@@ -631,9 +631,12 @@ individuel.
 
 ### Images dans les groupes et les canaux
 
-Dans les paramètres d'un groupe ou d'un canal, tu définis avec « Toujours
-charger les images » si les images sont chargées immédiatement ou seulement
-quand tu appuies sur l'une d'elles.
+Dans les paramètres de chaque discussion, groupe et canal, tu trouves sous
+« Limites auto-téléchargement » les mêmes lignes que dans « Paramètres de
+téléchargement ». Chaque ligne suit d'abord l'appareil ; si tu la modifies,
+ton choix ne vaut que dans cette discussion. Si tu y mets « Images » sur
+« Désactivé », les images ne se chargent que quand tu appuies sur l'une
+d'elles.
 
 ### Inviter des membres
 
@@ -696,6 +699,16 @@ confirmé dans ton profil que tu as plus de 18 ans.
 
 Pour les canaux publics, tu peux définir si le contenu est classé comme
 « réservé aux adultes ».
+
+**Délai avant ton premier canal public :** Pour créer un canal public, signaler
+du contenu ou participer aux décisions d'un jury, Cleona a besoin d'une
+inscription anonyme. Elle est créée dès que tu actives « J'ai plus de 18 ans »
+dans les paramètres, et ne devient effective qu'une fois confirmée par d'autres
+appareils du réseau. Cela prend en général quelques minutes, parfois jusqu'à une
+demi-heure. Le mieux est donc d'activer ce réglage tôt. Tant que l'inscription
+n'est pas encore effective, les paramètres affichent sous « Inscription pour
+signaler et faire partie du jury » la mention « Inscrit, l'âge n'est pas encore
+confirmé ».
 
 ### Signaler du contenu
 
@@ -1184,9 +1197,14 @@ l'appareil ; la langue (automatique ou fixe), pour chaque identité.
 
 ### Téléchargement automatique
 
-Tu peux définir à partir de quelle taille les médias doivent être téléchargés
-automatiquement. Tu peux ainsi, par exemple, charger automatiquement les
-images mais décider manuellement pour les grandes vidéos.
+Dans « Paramètres de téléchargement », tu définis par type -- images, vidéos,
+fichiers, messages vocaux -- jusqu'à quelle taille Cleona charge de lui-même.
+Les médias plus grands ne se chargent que quand tu appuies dessus. « Images
+sans limite de taille » lève la limite pour les images seulement. Sur le
+réseau mobile, seules les petites images de moins de 256 KB se chargent
+d'elles-mêmes, sauf si tu actives « Données mobiles ». Si « Images » est sur
+« Désactivé », aucune image ne se charge d'elle-même. Tu peux choisir
+autrement dans chaque discussion.
 
 ### Appareils
 

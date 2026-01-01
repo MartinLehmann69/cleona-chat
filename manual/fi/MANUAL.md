@@ -589,8 +589,11 @@ Pudotessa ryhmä 12 jäseneen tai vähemmän, se palaa yksittäislähetykseen.
 
 ### Kuvat ryhmissä ja kanavissa
 
-Ryhmän tai kanavan asetuksissa säädät kohdalla "Lataa kuvat aina",
-ladataanko kuvat heti vai vasta, kun napautat yhtä.
+Jokaisen keskustelun, ryhmän ja kanavan asetuksissa on kohdassa "Automaattisen
+latauksen rajat" samat rivit kuin kohdassa "Latausasetukset". Jokainen rivi
+noudattaa ensin laitetta; jos muutat sitä, valintasi koskee vain kyseistä
+keskustelua. Jos asetat siellä kohdan "Kuvat" arvoon "Pois", kuvat latautuvat
+vasta, kun napautat yhtä.
 
 ### Jäsenten kutsuminen
 
@@ -653,6 +656,16 @@ että olet yli 18-vuotias.
 
 Julkisissa kanavissa voit määrittää, luokitellaanko sisältö kohdassa
 "Ei nuorille".
+
+**Odotusaika ennen ensimmäistä julkista kanavaa:** Jotta voit luoda julkisen
+kanavan, ilmoittaa sisällöstä tai osallistua valamiehistön päätöksiin, Cleona
+tarvitsee anonyymin rekisteröitymisen. Se syntyy heti, kun kytket asetuksista
+päälle "Olen yli 18", ja tulee voimaan vasta, kun verkon muut laitteet ovat
+vahvistaneet sen. Tämä kestää yleensä muutaman minuutin, joskus jopa puoli
+tuntia. Kytke asetus siksi mieluiten päälle ajoissa. Niin kauan kuin
+rekisteröityminen ei ole vielä voimassa, asetuksissa näkyy kohdassa
+"Rekisteröityminen ilmoittamista ja valamiehistöä varten" ilmoitus
+"Rekisteröitynyt, ikää ei ole vielä vahvistettu".
 
 ### Sisällön ilmoittaminen
 
@@ -1121,9 +1134,12 @@ kielen (automaattinen tai kiinteä) identiteettikohtaisesti.
 
 ### Automaattinen lataus
 
-Voit asettaa, mistä koosta alkaen mediat ladataan
-automaattisesti. Voit esimerkiksi antaa kuvien latautua
-automaattisesti, mutta päättää suurista videoista manuaalisesti.
+Kohdassa "Latausasetukset" määräät lajeittain -- kuvat, videot, tiedostot,
+ääniviestit --, mihin kokoon asti Cleona lataa itsestään. Suuremmat mediat
+latautuvat vasta, kun napautat niitä. "Kuvat ilman kokorajaa" poistaa rajan
+vain kuvilta. Mobiiliverkossa itsestään latautuvat vain pienet, alle 256 KB:n
+kuvat, ellet ota käyttöön kohtaa "Mobiilidata". Jos "Kuvat" on arvossa "Pois",
+mikään kuva ei lataudu itsestään. Jokaisessa keskustelussa voit valita toisin.
 
 ### Laitteet
 

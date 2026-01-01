@@ -3,20 +3,23 @@
 ///
 /// Two ways out, as §16.5 "Feed-in" (1) separates them:
 ///
-///   * FED IN — a registration, a report, a consumption object or a vote
-///     rides whole in the cover stream (`ModerationCover.feedIn`). Of these
+///   * FED IN — a report, a consumption object or a vote rides whole in the
+///     cover stream (`ModerationCover.feedIn`). Of these
 ///     only the REPORT is followed further: "The reporter's device keeps its
 ///     report and feeds it in again at the edges of §16.0 until it has heard
 ///     its identifier named by two other nodes" (§16.4 "Reports"). The
 ///     other kinds are not followed — the cover stream keeps its own entry
 ///     ("waiting" and 24 hours after the release, `cover_moderation.dart`).
-///   * DEPOSITED — every other kind built on this device (directory entry,
-///     resolution object, objection, appeal, case, case head, verdict,
-///     closure, tombstone, temp-hide object, quorum proof, plausibility case
-///     and verdict) goes to the transport at once (`0x90`), unbundled, and
+///   * DEPOSITED — every other kind built on this device (registration, its
+///     renewal or change included, D-212; directory entry, resolution
+///     object, objection, appeal, case, case head, verdict, closure,
+///     tombstone, temp-hide object, quorum proof, plausibility case and
+///     verdict) goes to the transport at once (`0x90`), unbundled, and
 ///     again at every edge until two holders acknowledged it — the pattern
 ///     of §16.7 (`SystemChannelHub`). The deposit itself (the transport's
 ///     repeats on silence, the `0x99` attestations) belongs to the transport.
+///     An edge met while a deposit runs is not lost: that run asked the
+///     holders known when it began, so ONE more follows it.
 ///
 /// One row per followed object in the device database
 /// ([DeviceStore.areaModerationOwn]), written when it changes; a row goes
@@ -94,6 +97,9 @@ class ModerationDeposits {
   final Map<String, OwnObject> _own = {};
   final Set<String> _depositing = {};
 
+  /// Asked for again while a deposit of the same object ran.
+  final Set<String> _again = {};
+
   ModerationDeposits(
       {this.db, DateTime Function()? clock, String? profileDir})
       : _now = clock ?? DateTime.now,
@@ -129,21 +135,34 @@ class ModerationDeposits {
     return o.through;
   }
 
-  /// Deposits [o] through [transport] unless it is through or already on
-  /// its way; the acknowledgements come back as events.
+  /// Deposits [o] through [transport] unless it is through; the
+  /// acknowledgements come back as events. Already on its way: one more run
+  /// follows when that one ends without two acknowledgements. Only a call
+  /// from outside (an edge) asks for it, never the end of a run, so a holder
+  /// that always refuses starts no loop.
   void deposit(OwnObject o, DurableTransport? transport, int channel) {
-    if (o.way != OwnWay.deposited || o.through) return;
-    if (transport == null || _depositing.contains(o.key)) return;
-    _depositing.add(o.key);
-    transport.deposit(channel, o.object.bytes).listen((e) {
+    if (o.way != OwnWay.deposited || o.through || transport == null) return;
+    if (!_depositing.add(o.key)) {
+      _again.add(o.key);
+      return;
+    }
+    var stopped = false;
+    // A second acknowledgement of the same holder would not count.
+    transport.deposit(channel, o.object.bytes, acknowledged: o.nodes).listen((e) {
+      if (e.ended && e.reason == kDepositStopped) stopped = true;
       final h = e.holder;
       if (!e.ended && h != null && o.nodes.add(h)) _persist(o);
     }, onDone: () {
+      final again = _again.remove(o.key);
       _depositing.remove(o.key);
       _log.info('moderation: deposit of own '
           '${ModerationKind.name(o.object.kind)} ${o.key.substring(0, 8)} '
           'ended — ${o.nodes.length} acknowledgement(s)');
-      if (o.through) _drop(o.key);
+      if (o.through) {
+        _drop(o.key);
+      } else if (again && !stopped && _own.containsKey(o.key)) {
+        deposit(o, transport, channel);
+      }
     });
   }
 
@@ -151,6 +170,7 @@ class ModerationDeposits {
   void forget(Uint8List hash) => _drop(bytesToHex(hash));
 
   void _drop(String key) {
+    _again.remove(key);
     if (_own.remove(key) == null) return;
     try {
       db?.removeEntry(DeviceStore.areaModerationOwn, key);

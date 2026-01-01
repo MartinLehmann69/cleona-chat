@@ -11,7 +11,7 @@
 // fail on a wrong key: FIPS 203 implicit rejection returns a pseudo-random
 // secret instead. The two sides derived different `call_key`s, every Plane D
 // frame failed the AEAD in silence, and the punch window ran out after 30 s
-// (field log 25.11.2026, `mycelium/berichte/S442-RCA-VIDEOANRUF-EIERPHONE-PIXEL.md`).
+// (field log 25.11.2026, S442).
 //
 // §4.5.4 ("Routine KEM rotation — retention of the previous keys") already
 // demands the remedy for every sealed unit: "the receiver first attempts

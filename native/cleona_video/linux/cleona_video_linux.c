@@ -11,9 +11,11 @@
  *       --> VAAPI EncSliceLP (VDEnc) --> Annex-B H.264 bitstream --> read_encoded
  *
  *   submit_encoded --> Annex-B parse (h264_bitstream.c) --> VAAPI VLD decode
- *       --> VASurface (I10: no pixels cross this file's own boundary either;
- *           get_texture_id is the only path out and it is honestly
- *           ERR_UNSUPPORTED here — see that function's comment)
+ *       --> VASurface --> RGBA --> the app's Flutter texture (S461 V-3; I10:
+ *           no pixel crosses the ABI -- the picture goes from this file to
+ *           the Runner's texture object, attached with
+ *           cleona_video_linux_attach_texture; without one, get_texture_id
+ *           answers ERR_UNSUPPORTED)
  *
  * ---------------------------------------------------------------------------
  * WHY EncSliceLP, NOT EncSlice, AND WHY CQP, NOT CBR
@@ -188,10 +190,41 @@ struct cleona_video_session {
     int32_t      awaiting_keyframe;
     int32_t      dec_last_frame_num;
 
+    /* ---- the Flutter texture of this run (S461 V-3) ----
+     * Registered by the app's Runner (linux/runner/video_texture.cc) and
+     * handed in with cleona_video_linux_attach_texture(); valid from that
+     * call until stop(). Every decoded picture is handed to frame_fn as one
+     * RGBA image (rgba, reused). */
+    int64_t texture_id;
+    int32_t texture_id_valid;
+    void  (*frame_fn)(void* ctx, const uint8_t* rgba, int32_t width,
+                      int32_t height, int32_t stride);
+    void*   frame_ctx;
+    uint8_t* rgba;
+    size_t   rgba_cap;
+
     /* ---- report counters (I11), monotonic for the session lifetime ---- */
     int64_t frames_captured, frames_encoded, frames_dropped_oversize;
     int64_t frames_decoded, decode_failures;
 };
+
+/* The Runner's frame callback (S461 V-3): one decoded picture as RGBA,
+ * `stride` bytes per row, valid only during the call -- the Runner copies. */
+typedef void (*cleona_video_linux_frame_fn)(void* ctx, const uint8_t* rgba,
+                                            int32_t width, int32_t height,
+                                            int32_t stride);
+
+/* Hands this run's Flutter texture to the session (S461 V-3; the Linux
+ * counterpart of cleona_video_apple_attach_texture). Not part of the ABI in
+ * cleona_video.h: only the app's Runner can register a texture, so only the
+ * app process calls it (lib/core/calls/video_pipeline.dart
+ * attachPlatformTexture). Returns OK, ERR_INVALID (NULL argument) or
+ * ERR_STATE (not running, or a texture is already attached for this run).
+ * After OK, cleona_video_get_texture_id() returns texture_id until stop(). */
+CLEONA_VIDEO_API int32_t cleona_video_linux_attach_texture(cleona_video_session_t* s,
+                                                           int64_t texture_id,
+                                                           cleona_video_linux_frame_fn on_frame,
+                                                           void* ctx);
 
 /* ==========================================================================
  * Small helpers
@@ -364,6 +397,94 @@ static int32_t cvl_create_enc_context_locked(cleona_video_session_t* s,
     s->frame_index = 0;
     s->force_keyframe = 1;
     return 0;
+}
+
+/* Converts the decoded picture of `surf` to RGBA and hands it to the
+ * Runner's frame callback (S461 V-3). This is the one place a decoded
+ * picture leaves the VA surface on Linux, and it stays below the ABI (I10):
+ * Dart never sees a pixel. The conversion runs on the CPU, like the
+ * Windows backend's NV12 -> BGRA upload (cleona_video_windows.c
+ * wv_nv12_to_bgra_upload): Flutter's Linux embedding draws through GDK's GL
+ * context, which on X11 is GLX, where an EGL image of the VA surface
+ * (vaExportSurfaceHandle + EGL_LINUX_DMA_BUF_EXT) cannot be bound; a pixel
+ * buffer works on X11 and Wayland alike. BT.601 limited range, the same
+ * coefficients as the Windows backend. Caller holds s->lock. */
+static void cvl_publish_frame_locked(cleona_video_session_t* s, VASurfaceID surf) {
+    if (!s->frame_fn) return;
+
+    VAImage img;
+    int32_t derived = vaDeriveImage(s->dpy, surf, &img) == VA_STATUS_SUCCESS;
+    if (!derived) {
+        /* Not every driver can map a decode surface directly; copy it into an
+         * NV12 image instead. */
+        VAImageFormat fmt;
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.fourcc = VA_FOURCC_NV12;
+        fmt.byte_order = VA_LSB_FIRST;
+        fmt.bits_per_pixel = 12;
+        /* frame_mbs_only_flag is 1 (h264_bitstream.h), so map units are
+         * macroblock rows. */
+        const int32_t w = s->active_sps.pic_width_in_mbs > 0
+            ? s->active_sps.pic_width_in_mbs * CVL_MB_SIZE : s->cfg.width;
+        const int32_t h = s->active_sps.pic_height_in_map_units > 0
+            ? s->active_sps.pic_height_in_map_units * CVL_MB_SIZE : s->cfg.height;
+        if (vaCreateImage(s->dpy, &fmt, w, h, &img) != VA_STATUS_SUCCESS) return;
+        if (vaGetImage(s->dpy, surf, 0, 0, (unsigned int)w, (unsigned int)h,
+                       img.image_id) != VA_STATUS_SUCCESS) {
+            vaDestroyImage(s->dpy, img.image_id);
+            return;
+        }
+    }
+    if (img.format.fourcc != VA_FOURCC_NV12) {
+        vaDestroyImage(s->dpy, img.image_id);
+        return;
+    }
+
+    uint8_t* base = NULL;
+    if (vaMapBuffer(s->dpy, img.buf, (void**)&base) != VA_STATUS_SUCCESS || !base) {
+        vaDestroyImage(s->dpy, img.image_id);
+        return;
+    }
+
+    const int32_t w = (int32_t)img.width;
+    const int32_t h = (int32_t)img.height;
+    const size_t need = (size_t)w * (size_t)h * 4u;
+    if (need > s->rgba_cap) {
+        uint8_t* grown = (uint8_t*)realloc(s->rgba, need);
+        if (!grown) {
+            vaUnmapBuffer(s->dpy, img.buf);
+            vaDestroyImage(s->dpy, img.image_id);
+            return;
+        }
+        s->rgba = grown;
+        s->rgba_cap = need;
+    }
+
+    const uint8_t* y_plane  = base + img.offsets[0];
+    const uint8_t* uv_plane = base + img.offsets[1];
+    const uint32_t y_pitch  = img.pitches[0];
+    const uint32_t uv_pitch = img.pitches[1];
+    for (int32_t y = 0; y < h; y++) {
+        const uint8_t* yrow  = y_plane + (size_t)y_pitch * (size_t)y;
+        const uint8_t* uvrow = uv_plane + (size_t)uv_pitch * (size_t)(y / 2);
+        uint8_t* out = s->rgba + (size_t)w * 4u * (size_t)y;
+        for (int32_t x = 0; x < w; x++) {
+            const int Y = yrow[x];
+            const int U = uvrow[(x / 2) * 2 + 0] - 128;
+            const int V = uvrow[(x / 2) * 2 + 1] - 128;
+            int r = Y + ((91881 * V) >> 16);
+            int g = Y - ((22554 * U + 46802 * V) >> 16);
+            int b = Y + ((116130 * U) >> 16);
+            out[x * 4 + 0] = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
+            out[x * 4 + 1] = (uint8_t)(g < 0 ? 0 : (g > 255 ? 255 : g));
+            out[x * 4 + 2] = (uint8_t)(b < 0 ? 0 : (b > 255 ? 255 : b));
+            out[x * 4 + 3] = 0xFF;
+        }
+    }
+    vaUnmapBuffer(s->dpy, img.buf);
+    vaDestroyImage(s->dpy, img.image_id);
+
+    s->frame_fn(s->frame_ctx, s->rgba, w, h, w * 4);
 }
 
 static void cvl_destroy_dec_context_locked(cleona_video_session_t* s) {
@@ -670,6 +791,11 @@ CLEONA_VIDEO_API void cleona_video_stop(cleona_video_session_t* s) {
     pthread_mutex_lock(&s->lock);
     if (s->state == ST_RUNNING) s->state = ST_OPEN;
     s->awaiting_keyframe = 1;
+    /* The texture belongs to one run (S461 V-3): after stop() the backend
+     * no longer calls the Runner, which may then drop it. */
+    s->texture_id_valid = 0;
+    s->frame_fn = NULL;
+    s->frame_ctx = NULL;
     pthread_mutex_unlock(&s->lock);
 }
 
@@ -688,6 +814,8 @@ CLEONA_VIDEO_API void cleona_video_close(cleona_video_session_t* s) {
     if (s->drm_fd) close(s->drm_fd);
     if (s->capture) v4l2_capture_close(s->capture);
     free(s->nv12_scratch);
+    free(s->rgba);
+    s->rgba = NULL;
     pthread_mutex_unlock(&s->lock);
 
     pthread_mutex_destroy(&s->lock);
@@ -1325,6 +1453,9 @@ CLEONA_VIDEO_API int32_t cleona_video_submit_encoded(cleona_video_session_t* s,
         }
     }
 
+    /* The picture to the app's texture (S461 V-3), when one is attached. */
+    cvl_publish_frame_locked(s, curr_dec);
+
     s->dec_next_surface++;
     s->dec_last_frame_num = sh.frame_num;
     s->awaiting_keyframe = 0;
@@ -1339,26 +1470,55 @@ dec_fail:
 }
 
 /* ==========================================================================
- * Texture (I10) -- honestly unsupported at this layer
+ * Texture (I10)
  * ==========================================================================
- * The decoded picture lives in a VASurface. Handing it to a Flutter Texture
- * widget needs a registered external texture (GL/EGL or a platform-specific
- * FlTexture implementation) that this package does not own: V2.3
- * ("Video-Integration", lib/main.dart Video-Factory) is where a Linux
- * Flutter GL context and texture registration are wired up, per this ABI's
- * own header ("the platform layer of §10.6 sits below this header and has no
- * such dependency" -- but registering into Flutter's texture registry is
- * ABOVE this header, in glue this package does not own). ERR_UNSUPPORTED is
- * the ABI-legitimate answer for exactly this case: "a shipping backend has
- * to render somewhere" eventually, but not yet, and not from here.
+ * The decoded picture lives in a VASurface. Registering a Flutter texture is
+ * ABOVE this header: only the app's Runner can (linux/runner/video_texture.cc,
+ * an FlPixelBufferTexture). The app hands the registered texture in with
+ * cleona_video_linux_attach_texture() (S461 V-3); from then on every decoded
+ * picture goes to it (cvl_publish_frame_locked). Before that -- and in every
+ * process without a Flutter engine (daemon, tests, the conformance harness)
+ * -- there is no texture path: ERR_UNSUPPORTED, as the ABI prescribes.
  */
 CLEONA_VIDEO_API int32_t cleona_video_get_texture_id(cleona_video_session_t* s, int64_t* out_id) {
     if (!s || !out_id) return CLEONA_VIDEO_ERR_INVALID;
     pthread_mutex_lock(&s->lock);
-    int32_t st = s->state;
+    if (s->state != ST_RUNNING) {
+        pthread_mutex_unlock(&s->lock);
+        return CLEONA_VIDEO_ERR_STATE;
+    }
+    if (!s->texture_id_valid) {
+        pthread_mutex_unlock(&s->lock);
+        return CLEONA_VIDEO_ERR_UNSUPPORTED;
+    }
+    *out_id = s->texture_id;
     pthread_mutex_unlock(&s->lock);
-    if (st != ST_RUNNING) return CLEONA_VIDEO_ERR_STATE;
-    return CLEONA_VIDEO_ERR_UNSUPPORTED;
+    return CLEONA_VIDEO_OK;
+}
+
+CLEONA_VIDEO_API int32_t cleona_video_linux_attach_texture(cleona_video_session_t* s,
+                                                           int64_t texture_id,
+                                                           cleona_video_linux_frame_fn on_frame,
+                                                           void* ctx) {
+    if (!s || !on_frame || !ctx) return CLEONA_VIDEO_ERR_INVALID;
+    pthread_mutex_lock(&s->lock);
+    /* One texture per run: the id is stable between start() and stop(). */
+    if (s->state != ST_RUNNING || s->texture_id_valid) {
+        pthread_mutex_unlock(&s->lock);
+        return CLEONA_VIDEO_ERR_STATE;
+    }
+    s->texture_id = texture_id;
+    s->texture_id_valid = 1;
+    s->frame_fn = on_frame;
+    s->frame_ctx = ctx;
+    /* A picture decoded before the texture existed is shown at once, not
+     * only with the next one (the peer may have paused its camera). */
+    if (s->dec_context_valid && s->dec_next_surface > 0) {
+        cvl_publish_frame_locked(
+            s, s->dec_surfaces[(s->dec_next_surface - 1) % CVL_N_DEC_SURFACES]);
+    }
+    pthread_mutex_unlock(&s->lock);
+    return CLEONA_VIDEO_OK;
 }
 
 /* ==========================================================================

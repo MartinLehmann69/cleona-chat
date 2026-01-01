@@ -150,7 +150,7 @@ extension CleonaServiceBulk on CleonaService {
     try {
       await _laneThree(msg, object, r);
     } finally {
-      _transfersRunning.remove(msg.id);
+      _transferEnded(msg.id);
     }
   }
 
@@ -185,8 +185,12 @@ extension CleonaServiceBulk on CleonaService {
           known['from'] == senderHex && was.length == a.length &&
           tagHex(was.sha256) == tagHex(a.sha256)) {
         known['announce'] = bytesToHex(Uint8List.fromList(event.payload));
+        // As for a holder list (`_streamHoldersReceived`): the rule first.
+        final collects =
+            known['started'] == true && _copyMayCollect(tag, known);
+        _sendersListHere(known, event);
         _bulkIncomingPut(tag, known);
-        if (known['started'] == true) _bulkCollectStart(tag);
+        if (collects) _bulkCollectStart(tag);
       }
       return;
     }
@@ -223,21 +227,34 @@ extension CleonaServiceBulk on CleonaService {
     // Lane 2: the holder list of a fallen-back stream may have overtaken
     // its announcement (both from the post box in one run).
     final early = a.stream ? _streamHoldersEarly.remove(tag) : null;
+    // §9.4 "A file on several own devices": the mirror of another own device.
+    // The identifier it carries is the one an acknowledgement names (§9.2).
+    final copy = identical(_roleOwnCopyEvent, event);
+    final mirroredId = copy ? event.deliveryId : null;
+    // Collected here while the mirror of another own device was already in.
+    // Only for an announcement without holders, as for a mirror that comes
+    // later: the note may be left over from a file that ended before it.
+    final twin = _twinEarly.remove(tag) &&
+        !copy &&
+        early == null &&
+        a.holders.isEmpty;
     _bulkIncomingPut(tag, {
       'conv': conversationId,
       'msg': msgId,
       'from': senderHex,
       if (event.groupId != null) 'group': event.groupId!.hex,
-      'announce': bytesToHex(early ?? Uint8List.fromList(event.payload)),
+      'announce': bytesToHex(early?.list ?? Uint8List.fromList(event.payload)),
       'mime': metadata.mimeType,
       'at': DateTime.now().millisecondsSinceEpoch,
-      'receipt': ?_bulkReceiptsHeld.remove(msgId),
+      if (copy) kCopyKey: true,
+      if (twin) kTwinKey: true,
+      if (early?.own ?? false) kOwnListKey: true,
+      'receipt': ?_bulkReceiptsHeld.remove(msgId) ??
+          (mirroredId == null ? null : bytesToHex(mirroredId)),
       if (streamRemainderForTesting != null)
         kStreamGaveUpKey: streamRemainderForTesting!.toList()..sort(),
     });
-    // Auto-download as for every file (§3.4.3 policy, per chat and global).
-    final allowed = conversations[conversationId]?.config.allowDownloads ?? true;
-    final auto = allowed && _mediaSettings.shouldAutoDownload(metadata.mimeType, size);
+    final auto = _loadsByItself(conversationId, metadata.mimeType, size);
     // Without the file name: it is the text of the notification posted
     // below, and that "is not written to a log" (§22.8). S436 F2-a: with the
     // auto-download decision — without it the bubble waits for a click and
@@ -247,7 +264,7 @@ extension CleonaServiceBulk on CleonaService {
         'size=${a.length} holders=${a.holders.length} stream=${a.stream} '
         'preview=${a.preview.length} B '
         'parts=${mycelium.stripeNumber(a.length)} '
-        'autoDownload=$auto (chat allows $allowed)');
+        'autoDownload=$auto (metered $_meteredNow)');
     if (isNew &&
         !_shouldSuppressNotification(conversationId)) {
       // The sound only, as before S422 — through the one helper, so the
@@ -262,6 +279,29 @@ extension CleonaServiceBulk on CleonaService {
     }
     if (auto) _bulkCollectStart(tag);
   }
+
+  /// Whether [mime] is an image of a group or channel.
+  bool _imageOfMany(String conv, String? mime) =>
+      (mime ?? '').startsWith('image/') &&
+      (_groups.containsKey(conv) || _channels.containsKey(conv));
+
+  /// What applies in [conv] for automatic loading (§9.4): the device's
+  /// settings, where the chat does not deviate.
+  MediaSettings _autoLoadOf(String conv) =>
+      _mediaSettings.forChat(conversations[conv]?.autoLoad);
+
+  /// Whether a file of [size] bytes announced in [conv] is fetched by itself
+  /// (§9.4 "Automatic loading"). The chat's `allow_downloads` (§21.5.4) stops
+  /// it too, except for an image of a group or channel.
+  bool _loadsByItself(String conv, String? mime, int size) =>
+      (_imageOfMany(conv, mime) ||
+          (conversations[conv]?.config.allowDownloads ?? true)) &&
+      _autoLoadOf(conv).shouldAutoDownload(mime, size, metered: _meteredNow);
+
+  /// The connection counts as metered (§5.3): what the node read at its last
+  /// edge; unread counts as metered on a phone, as for the cover stream.
+  bool get _meteredNow =>
+      NetworkKind.instance.metered ?? (Platform.isAndroid || Platform.isIOS);
 
   /// Starts (or restarts) collecting the object of [tag] from the holders
   /// its announcement names. `false` without an entry or a mailbox.
@@ -278,7 +318,9 @@ extension CleonaServiceBulk on CleonaService {
     if (a == null) return false;
     final conversationId = e['conv'] as String;
     final msgId = e['msg'] as String;
-    if (a.holders.isEmpty) return _streamAsk(tag, e, ask: ask);
+    if (a.holders.isEmpty) {
+      return _isCopy(e) ? _copyWait(tag, e) : _streamAsk(tag, e, ask: ask);
+    }
     final msg = _bulkMessage(conversationId, msgId);
     if (msg != null && msg.mediaState != MediaDownloadState.downloading) {
       msg.mediaState = MediaDownloadState.downloading;
@@ -297,6 +339,7 @@ extension CleonaServiceBulk on CleonaService {
       holders: a.holders,
       onObject: (t, o) => bulkObjectArrived(t, o),
       onFailure: (t, why) => bulkCollectionFailed(t, why),
+      onStalled: (t, why) => bulkCollectionStalled(t, why),
       // S437 N-05: [held] = the pieces kept, counted in stripes of seven
       // (`OnBulkProgress`), not the complete stripes only.
       progress: (t, held, stripes) => _transferProgress(conversationId,
@@ -378,6 +421,9 @@ extension CleonaServiceBulk on CleonaService {
         done: parts, total: parts);
     _transferProgressEnd(msgId);
     _bulkReceiptsSend(e);
+    // Before the entry goes: `K_T` and the holders stand only there (§9.4
+    // "A file on several own devices").
+    _ownCopyOwe(key, e, object, savePath, stored: identical(data, object));
     _bulkIncomingRemove(key);
     onStateChanged?.call();
     _log.info('[E2E media-mass-recv-done] msgId=${msgId.substring(0, 8)} '
@@ -415,23 +461,37 @@ extension CleonaServiceBulk on CleonaService {
   }
 
   /// Sends the receipts held back for entry [e]: the mycelium 0x11 (§9.2)
-  /// and the app's DELIVERY_RECEIPT — both only now, after decoding.
+  /// and the app's DELIVERY_RECEIPT — both only now, after decoding; to a peer
+  /// that reads the display mark the 0x11 alone says both (§21.5.5).
   void _bulkReceiptsSend(Map<String, dynamic> e) {
+    bool? mark;
     final from = e['from'] as String;
     final msgId = e['msg'] as String;
+    if (e[kOwnListKey] == true) {
+      // §9.4: the own device that wrote this list decoded the object first
+      // and has acknowledged it.
+      _log.info('[E2E media-copy-done] msgId=${msgId.substring(0, 8)}: '
+          'acknowledged by another own device, not here');
+      return;
+    }
     final group = e['group'] as String?;
     final receipt = e['receipt'] as String?;
     final p = myceliumMailbox;
     final contact = _contacts[from];
     // A co-member who is no contact is a group pair (D-36): its 0x11 goes to
-    // the pair's address, like every other packet of the pair.
-    final pair = contact == null ? p?.groupPairOrNull(from)?.address : null;
+    // the pair's address, like every other packet of the pair — also while its
+    // contact request waits for the decision here (§15.5; S477 R4).
+    final pair = contact == null || contact.status == 'pending'
+        ? p?.groupPairOrNull(from)?.address
+        : null;
     if (receipt != null && p != null && (contact != null || pair != null)) {
       try {
         final address = pair ??
             _myceliumKnownAddress(p, contact!) ??
             addressFrom(contact!);
-        p.identity.messages.receiptSend(hexToBytes(receipt), address);
+        final said = _displayMarkForFile(address, from, group);
+        _receiptHeldGo(p, hexToBytes(receipt), address, null, said);
+        mark = said; // it went
         _log.info('[E2E media-mass-receipt] msgId=${msgId.substring(0, 8)} '
             'receipt ${receipt.substring(0, 6)} sent after decoding (§9.4)');
       } on SeamError catch (x) {
@@ -442,6 +502,7 @@ extension CleonaServiceBulk on CleonaService {
           '(receipt ${receipt != null}, mailbox ${p != null}, contact '
           '${contact != null}, group pair ${pair != null})');
     }
+    if (mark != null) return;
     _sendDeliveryReceipt(
       recipientUserId: hexToBytes(from),
       messageId: hexToBytes(msgId),
@@ -465,6 +526,9 @@ extension CleonaServiceBulk on CleonaService {
     // the sender once by itself for the stripes not on disk; a failure
     // after a request is `failed` and waits for the user's tap.
     if (_fileAskAgain(key, e, why)) return true;
+    if (_fileAskPending(key, e, why)) return true;
+    // §9.4: a failed mirror shows its reason on its device only.
+    if (_isCopy(e)) return _copyFailed(key, e, why);
     final conversationId = e['conv'] as String;
     final msgId = e['msg'] as String;
     final (reason, complete, stripes) = _collectionFailureReason(why);
@@ -506,6 +570,8 @@ extension CleonaServiceBulk on CleonaService {
   bool? _bulkAcceptDownload(String messageId) {
     for (final e in _bulkIncoming.entries) {
       if (e.value['msg'] != messageId) continue;
+      if (_isCopy(e.value)) _copyTapped(e.key, e.value);
+      if (_copyTapAsks(e.value)) e.value[kAskManualKey] = true;
       if (e.value[kAskManualKey] == true) {
         return _fileAskAgain(e.key, e.value, '', tap: true);
       }
@@ -597,10 +663,14 @@ extension CleonaServiceBulk on CleonaService {
     // announcing when the last run ended goes on (§9.4 "The rest goes into
     // the network").
     _mediaSentLoad();
+    // S469 V-1: first what the last run stored but never handed to a lane —
+    // a file among it gets its sender record before the lines are judged.
+    _mediaPreparedResume();
     _transferResume();
     // S398-W5: the waiting lines of the last run move on (§9.4 "Nothing
     // overtakes a file").
     _fileOrderResume();
+    unawaited(_ownCopyRun()); // files owed to the other own devices (§9.4)
   }
 
   UiMessage? _bulkMessage(String conversationId, String msgId) {
@@ -659,7 +729,7 @@ extension CleonaServiceBulk on CleonaService {
       onStateChanged?.call();
     }
     final from = e['from'] as String?;
-    if (from != null) {
+    if (from != null && !_isCopy(e)) { // a mirror sends no abort (§9.4)
       _mediaAbortSend(from, tag, FailureReason.holdersGone,
           groupHex: e['group'] as String?);
     }

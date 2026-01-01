@@ -44,6 +44,14 @@
 /// the stamp and the part. 4.2.8 and 4.2.9 reject that count byte the same way,
 /// so a batch goes only to a peer that showed it reads one-time prekeys
 /// (`prekey_capability.dart`), and only [neighbourListReadPart] takes it.
+///
+/// In an acknowledgement the count byte also carries the display mark (§9.2,
+/// §21.5.5): [kDisplayFollows] "this acknowledgement speaks for the display",
+/// with [kDisplayWithheld] "the display is withheld" — no byte more. 4.2.8 to
+/// 4.2.10 take only 0x80, 0x40, 0x20 and 0x10 out of the count and refuse the
+/// list, so the mark goes only to a peer that showed the bit for it (§16.2.5),
+/// and only [neighbourListReadPart] takes it. [kDisplayWithheld] alone is no
+/// form: it stays in the count, which is then too large.
 library;
 
 import 'dart:typed_data';
@@ -68,6 +76,11 @@ const int kPartFollows = kinds.kBitNeighbourPartFollows;
 /// Bit in the count byte: a prekey batch follows (U-0, §4.6, §9.2).
 const int kBatchFollows = kinds.kBitNeighbourBatchFollows;
 
+/// Bits in the count byte of an acknowledgement: the display mark, and "the
+/// display is withheld" (§9.2, §21.5.5).
+const int kDisplayFollows = kinds.kBitNeighbourDisplayFollows;
+const int kDisplayWithheld = kinds.kBitNeighbourDisplayWithheld;
+
 /// Length of a renewal part (§4.3).
 const int kRenewalPartLength = 32;
 
@@ -78,9 +91,15 @@ typedef PairPart = ({int number, Uint8List value});
 /// Writes [list] as count + addresses. [least] is the smallest count the
 /// place allows (`0x22`: 1). [stamp]: the list stamp behind the list;
 /// [batch]: a prekey batch behind that; [part]: the renewal part behind that
-/// (only in the signed form).
+/// (only in the signed form); [withheld]: the display mark of an
+/// acknowledgement, `null` — none.
 void neighbourListWrite(BytesBuilder b, List<CardAddress> list,
-    {int least = 0, bool withKeys = false, int? stamp, Uint8List? batch, PairPart? part}) {
+    {int least = 0,
+    bool withKeys = false,
+    int? stamp,
+    Uint8List? batch,
+    PairPart? part,
+    bool? withheld}) {
   if (list.length < least || list.length > kNeighbourListAtMost) {
     throw ArgumentError('${list.length} neighbour(s), allowed '
         '$least..$kNeighbourListAtMost');
@@ -97,7 +116,9 @@ void neighbourListWrite(BytesBuilder b, List<CardAddress> list,
       (keys ? kKeysFollow : 0) |
       (stamp != null ? kStampFollows : 0) |
       (batch != null ? kBatchFollows : 0) |
-      (part != null ? kPartFollows : 0));
+      (part != null ? kPartFollows : 0) |
+      (withheld != null ? kDisplayFollows : 0) |
+      (withheld ?? false ? kDisplayWithheld : 0));
   for (final a in list) {
     addressWrite(b, a);
     if (!keys) continue;
@@ -117,11 +138,19 @@ void neighbourListWrite(BytesBuilder b, List<CardAddress> list,
 }
 
 /// [neighbourListReadStamped] that also takes a prekey batch and a renewal
-/// part behind the list (the sealed plaintext of a message or
-/// acknowledgement, `message_plaintext.dart`).
-({List<CardAddress> list, bool keyed, int? stamp, Uint8List? batch, PairPart? part})
-    neighbourListReadPart(Uint8List Function(int length) read, String fieldName) {
+/// part behind the list, and the display mark (`withheld`; `null`: none) —
+/// the sealed plaintext of a message or acknowledgement,
+/// `message_plaintext.dart`.
+({
+  List<CardAddress> list,
+  bool keyed,
+  int? stamp,
+  Uint8List? batch,
+  PairPart? part,
+  bool? withheld
+}) neighbourListReadPart(Uint8List Function(int length) read, String fieldName) {
   var withPart = false, withBatch = false;
+  bool? withheld;
   var first = true;
   Uint8List masked(int n) {
     final b = read(n);
@@ -129,7 +158,12 @@ void neighbourListWrite(BytesBuilder b, List<CardAddress> list,
     first = false;
     withPart = b[0] & kPartFollows != 0;
     withBatch = b[0] & kBatchFollows != 0;
-    return Uint8List.fromList([b[0] & ~kPartFollows & ~kBatchFollows, ...b.skip(1)]);
+    var rest = b[0] & ~kPartFollows & ~kBatchFollows;
+    if (rest & kDisplayFollows != 0) {
+      withheld = rest & kDisplayWithheld != 0;
+      rest &= ~kDisplayFollows & ~kDisplayWithheld;
+    }
+    return Uint8List.fromList([rest, ...b.skip(1)]);
   }
 
   final l = neighbourListReadStamped(masked, fieldName,
@@ -141,7 +175,14 @@ void neighbourListWrite(BytesBuilder b, List<CardAddress> list,
     if (number == 0) throw CardFormatError('$fieldName: renewal part with number 0');
     part = (number: number, value: Uint8List.fromList(read(kRenewalPartLength)));
   }
-  return (list: l.list, keyed: l.keyed, stamp: l.stamp, batch: batch, part: part);
+  return (
+    list: l.list,
+    keyed: l.keyed,
+    stamp: l.stamp,
+    batch: batch,
+    part: part,
+    withheld: withheld
+  );
 }
 
 /// Counterpart to [neighbourListWrite] without a stamp; throws

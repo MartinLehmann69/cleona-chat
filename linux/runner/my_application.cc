@@ -6,6 +6,7 @@
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+#include "video_texture.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -137,6 +138,8 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  // The remote picture of a call (S461 V-3): `chat.cleona/video_texture`.
+  cleona_video_texture_register(FL_PLUGIN_REGISTRY(view));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

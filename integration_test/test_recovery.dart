@@ -1,4 +1,4 @@
-// Integration tests: recovery & settings details — runs on Node1 (Alice)
+// Integration tests: recovery & settings details — runs on a test node (Alice)
 // All checks in a single testWidgets to avoid port conflicts.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

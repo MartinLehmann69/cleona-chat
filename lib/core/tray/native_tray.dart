@@ -6,6 +6,7 @@ import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/log/redacted_console.dart';
 import 'package:cleona/core/service/readiness_names.dart';
 import 'package:cleona/core/tray/gobject_signal.dart';
+import 'package:cleona/core/tray/native_tray_macos.dart';
 import 'package:cleona/core/tray/native_tray_windows.dart';
 import 'package:cleona/core/tray/tray_status.dart';
 
@@ -78,6 +79,7 @@ void _onNoop(Pointer widget, Pointer data) {}
 /// Native system tray icon for the daemon process.
 /// Linux: GTK3 + libappindicator3 via FFI.
 /// Windows: Win32 Shell_NotifyIcon via FFI.
+/// macOS: NSStatusBar via FFI (libcleona_mactray.dylib).
 class NativeTray {
   Pointer? _indicator;
   Pointer? _currentMenu;
@@ -89,6 +91,7 @@ class NativeTray {
   void Function(Pointer)? _gObjectUnref;
   void Function(Pointer)? _gtkWidgetDestroy;
   NativeTrayWindows? _windowsTray;
+  NativeTrayMacos? _macTray;
 
   // Callbacks
   void Function()? onShowWindow;
@@ -163,6 +166,11 @@ class NativeTray {
       _windowsTray!.updateStatus(state, _basisName, localeCode);
       return;
     }
+    if (_macTray != null) {
+      _macTray!.resetHandedOver();
+      _macTray!.updateStatus(state, _basisName, localeCode);
+      return;
+    }
     _rebuildMenu(state);
   }
 
@@ -210,9 +218,27 @@ class NativeTray {
       return _initialized;
     }
 
-    // macOS: no daemon-side tray in v1. See original comment.
+    // macOS: menu bar icon through NSStatusBar (macos/cleona_mactray/,
+    // §22.6). Whether the daemon's main thread serves the main dispatch
+    // queue AppKit needs is open — `NativeTrayMacos.init` reports false with
+    // the reason in the log instead of hanging (native_tray_macos.dart).
     if (Platform.isMacOS) {
-      return false;
+      _macTray = NativeTrayMacos();
+      _macTray!.onShowWindow = () => onShowWindow?.call();
+      _macTray!.onStop = () => onStop?.call();
+      _macTray!.onStart = () => onStart?.call();
+      _macTray!.onQuit = () => onQuit?.call();
+      _basisName = tooltip;
+      _initialized = _macTray!
+          .init(iconPath: iconPath, tooltip: tooltip, logger: logger);
+      if (_initialized) {
+        updateStatus(kTrayStartState);
+      } else {
+        _macTray = null;
+        logW('macOS menu bar did not take the icon — '
+            'the daemon runs without tray.');
+      }
+      return _initialized;
     }
 
     // Linux: log display context up-front — StatusNotifierItem on GNOME/KDE
@@ -384,6 +410,10 @@ class NativeTray {
       _windowsTray!.updateStatus(status, _basisName, localeCode);
       return;
     }
+    if (_macTray != null) {
+      _macTray!.updateStatus(status, _basisName, localeCode);
+      return;
+    }
     _rebuildMenu(status);
   }
 
@@ -510,7 +540,7 @@ class NativeTray {
     _gtkWidgetShowAll(menu);
     // The PREVIOUS menu is released by the indicator itself: measured on
     // 24.09.2026 (S394) against libayatana-appindicator3 0.5.93 / GTK
-    // 3.24.41 on node1 — right after `app_indicator_set_menu(new)` the old
+    // 3.24.41 on a test node — right after `app_indicator_set_menu(new)` the old
     // menu is no valid GObject any more ("invalid unclassed pointer in cast
     // to 'GObject'"). The `gtk_widget_destroy(previous)` that stood here
     // since a76c70b6 therefore touched freed memory: mostly a Gtk-CRITICAL
@@ -553,6 +583,12 @@ class NativeTray {
     if (_windowsTray != null) {
       _windowsTray!.dispose();
       _windowsTray = null;
+      _initialized = false;
+      return;
+    }
+    if (_macTray != null) {
+      _macTray!.dispose();
+      _macTray = null;
       _initialized = false;
       return;
     }

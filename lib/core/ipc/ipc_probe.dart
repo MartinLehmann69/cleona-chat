@@ -15,7 +15,7 @@ import 'package:cleona/core/ipc/ipc_channel.dart';
 /// from 49152-65535; after a hard abort (`taskkill /F`, power failure)
 /// the file stays lying there and any other program gets the number.
 ///
-/// MEASURED on 06.09.2026 on the Windows build VM 192.168.10.74, with a
+/// MEASURED on 06.09.2026 on the Windows build VM 192.0.2.74, with a
 /// pure PowerShell `TcpListener` on 127.0.0.1:49999 and a `cleona.port`
 /// that points to 49999:
 ///

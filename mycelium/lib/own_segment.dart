@@ -27,6 +27,7 @@ import 'dart:io';
 
 import 'package:mycelium/node_helpers.dart' show interfaces, outTheSegment;
 import 'package:mycelium/outside_address.dart' show fromOutsideReachable;
+import 'package:mycelium/wire_target.dart' show asAddressKind;
 
 /// Whether [a] lies INSIDE the own segment — a private address of this
 /// device's network (step 1) — or outside it (§7.1: "an address inside the
@@ -54,6 +55,23 @@ bool inOwnSegment(InternetAddress a) {
   }
   return false;
 }
+
+/// Whether [a] is an address of THIS machine: the loopback or one of its
+/// interface addresses, also in the IPv4-mapped form.
+bool onThisMachine(InternetAddress a) {
+  final x = asAddressKind(a);
+  // loopback-ok: self the own loopback is this very machine
+  return x.isLoopback ||
+      interfaces.any((s) => s.addresses.any((o) => o.address == x.address));
+}
+
+/// Whether a target that [namer] named may be sent to on its order. A
+/// loopback address answers only on the machine of whoever names it (§5.5
+/// "under exactly that address"): from any other machine it would aim this
+/// node at its own host's services.
+bool namedTargetAllowed(InternetAddress target, InternetAddress namer) =>
+    // loopback-ok: refusal a loopback target named by another machine
+    !asAddressKind(target).isLoopback || onThisMachine(namer);
 
 bool _allOwn = false;
 

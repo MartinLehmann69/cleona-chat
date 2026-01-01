@@ -21,6 +21,9 @@
 //    the update carries; it takes name, description and image from the next
 //    invitation or complete member list it reads (`GroupInvite` fields
 //    2/5/6, `ChannelInvite` 2/6/7), which carry them since S407.
+//  * Here the settings change is what changes them; a member list that
+//    updates a group already held does so only as [_listBringsProfile] says
+//    (S469 RCA27-1).
 //  * The bounds are those of the profile update (§15.8): description ≤ 500
 //    characters, image ≤ 64 KB ([kGroupDescriptionAtMost],
 //    [kGroupPictureAtMost]); a change beyond them is refused on both sides.
@@ -34,6 +37,42 @@ extension CleonaServiceGroupProfile on CleonaService {
   bool _takesGroupProfile(String hex) {
     _skLoadAll();
     return (_capabilities[hex]?.$1 ?? 0) & kCapGroupProfile != 0;
+  }
+
+  /// Whether the member list of [epoch] from [senderHex] sets name,
+  /// description and image of the group or private channel [id] (§16.2.2).
+  ///
+  /// The invitation that brings the group does. An UPDATE of a group already
+  /// held changes the membership; the three are settings and travel as a
+  /// settings change to every member that showed the capability — this
+  /// device does. A list carries what its sender held when it built it: an
+  /// admin that has not learned a change, or a list the change overtook,
+  /// would set the old name again, and nothing would correct it (S469
+  /// RCA27-1). Only the owner's list still sets them, where it is newer than
+  /// the last change known here: its answer to a resync is the one thing
+  /// that brings them to a member that was off until the change was given up.
+  ///
+  /// A public channel has its own way (§16.3); a 4.2.3 stand-in takes what
+  /// every list carries, as 4.2.3 does.
+  bool _listBringsProfile(String id, String senderHex, int epoch) {
+    if (channelReceiveAs423) return true;
+    final g = _groups[id];
+    if (g != null) {
+      return senderHex == g.ownerNodeIdHex && epoch > g.profileEpoch;
+    }
+    final c = _channels[id];
+    if (c == null || c.isPublic) return true;
+    return senderHex == c.ownerNodeIdHex && epoch > c.profileEpoch;
+  }
+
+  /// Notes that a change of name, description or image made or taken here
+  /// named [epoch] (`null`: it named none — the epoch held counts).
+  void _profileEpochNote(String id, int? epoch) {
+    final at = epoch ?? _roleHeldEpoch(id) ?? 0;
+    final g = _groups[id];
+    final c = g == null ? _channels[id] : null;
+    if (g != null && at > g.profileEpoch) g.profileEpoch = at;
+    if (c != null && at > c.profileEpoch) c.profileEpoch = at;
   }
 
   /// The change of [CleonaService.updateGroupProfile] — see there.
@@ -100,6 +139,7 @@ extension CleonaServiceGroupProfile on CleonaService {
     // §16.2.2 (D-152): the change carries the epoch and hash this device
     // holds, so that a member that does not see its role yet waits for it.
     final roster = _roleRoster(id);
+    _profileEpochNote(id, roster.epoch);
     var sent = 0;
     for (final hex in members.toList()) {
       if (hex == identity.userIdHex) continue;
@@ -150,9 +190,10 @@ extension CleonaServiceGroupProfile on CleonaService {
   }
 
   /// `ChatConfigUpdate` with `profile` from [senderHex], whose authority
-  /// over [id] the caller has checked against this device's state.
+  /// over [id] the caller has checked against this device's state. [epoch]:
+  /// the one the change names (§16.2.2, D-152), `null` where it names none.
   void _groupProfileReceived(
-      String id, String senderHex, proto.GroupProfile p) {
+      String id, String senderHex, proto.GroupProfile p, int? epoch) {
     if (p.hasName() && p.name.trim().isEmpty ||
         p.hasDescription() && p.description.length > kGroupDescriptionAtMost ||
         p.hasPicture() && p.picture.length > kGroupPictureAtMost) {
@@ -161,6 +202,7 @@ extension CleonaServiceGroupProfile on CleonaService {
       return;
     }
     _groupProfileApply(id, p);
+    _profileEpochNote(id, epoch);
     final g = _groups[id];
     if (g != null) {
       _saveGroups();

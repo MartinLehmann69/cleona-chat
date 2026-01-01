@@ -615,8 +615,10 @@ gruppo scende a 12 membri o meno, torna all'invio individuale.
 
 ### Immagini nei gruppi e nei canali
 
-Nelle impostazioni di un gruppo o di un canale stabilisci con "Carica
-sempre le immagini" se le immagini vengono caricate subito o solo quando
+Nelle impostazioni di ogni chat, gruppo e canale trovi sotto "Limiti
+auto-download" le stesse righe di "Impostazioni download". Ogni riga segue
+dapprima il dispositivo; se la cambi, la tua scelta vale solo in quella chat.
+Se lì imposti "Immagini" su "Disattivo", le immagini si caricano solo quando
 ne tocchi una.
 
 ### Invitare membri
@@ -680,6 +682,16 @@ se hai confermato nel tuo profilo di avere più di 18 anni.
 
 Per i canali pubblici puoi stabilire se il contenuto viene classificato
 come "Non adatto ai minorenni".
+
+**Attesa prima del primo canale pubblico:** Per creare un canale pubblico,
+segnalare contenuti o partecipare alle decisioni di una giuria, Cleona ha
+bisogno di una registrazione anonima. Viene creata non appena attivi "Ho più di
+18 anni" nelle impostazioni, e diventa valida solo quando altri dispositivi
+della rete l'hanno confermata. Di solito ci vogliono alcuni minuti, a volte fino
+a mezz'ora. Conviene quindi attivare l'impostazione per tempo. Finché la
+registrazione non è ancora valida, le impostazioni mostrano sotto
+"Registrazione per segnalare e far parte della giuria" l'avviso "Registrato,
+l'età non è ancora confermata".
 
 ### Segnalare contenuti
 
@@ -1160,9 +1172,13 @@ per il dispositivo; la lingua (automatica o fissa) per ogni identità.
 
 ### Download automatico
 
-Puoi impostare da quale dimensione i media debbano essere scaricati
-automaticamente. Così puoi, per esempio, far caricare automaticamente le
-immagini ma decidere manualmente sui video grandi.
+In "Impostazioni download" stabilisci per tipo -- immagini, video, file,
+messaggi vocali -- fino a quale dimensione Cleona carica da solo. I media più
+grandi si caricano solo quando li tocchi. "Immagini senza limite di
+dimensione" toglie il limite solo per le immagini. Sulla rete mobile si
+caricano da sole soltanto le immagini piccole sotto i 256 KB, a meno che tu
+non attivi "Dati mobili". Se "Immagini" è su "Disattivo", nessuna immagine si
+carica da sola. In ogni chat puoi scegliere diversamente.
 
 ### Dispositivi
 

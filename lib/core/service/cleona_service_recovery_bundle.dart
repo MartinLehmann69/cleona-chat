@@ -782,6 +782,7 @@ extension RecoveryBundleOps on CleonaService {
     if (createdThere != null && state.holders == 0) _recoveryHeadSave();
     _enrolmentAttach(p, box, rk);
     box.attach();
+    box.firstDeposit();
     // §13.7: the run for the other identities of the words, at the same
     // edges (it asks only while open).
     _identityRunAttach(p);
@@ -862,7 +863,8 @@ extension RecoveryBundleOps on CleonaService {
       final sealedBest = pieces.firstWhere(
           (s) => openRecoveryBundle(s)?.depositedAtMs == best.depositedAtMs);
       // §13.0 "searches and waits": while waiting, a copy that counts more
-      // is kept for a lock-out; the request stays as laid.
+      // is kept for a lock-out, and the request is laid at the holders it
+      // names too (§14.6.1 step 1, S457 LG-2).
       if (_enrol.phase == EnrolmentPhase.waiting) {
         _enrolWaitingCopy(best, sealedBest);
         return;

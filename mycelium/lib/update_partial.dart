@@ -34,10 +34,19 @@
 /// the head of its list and one bit for "resolved". The payload is read from
 /// disk only when a block resolves ("lazy XOR": every edge is XORed exactly
 /// once, as in the in-memory decoder). Measured S406-UPDPKG: see the report.
-/// A block that arrives twice is stored twice and resolves to nothing the
-/// second time — with random 32-bit seeds that is a handful per 200 MB.
 ///
-/// No clock, no packet: this class only reads and writes files.
+/// ── THE SAME BLOCK AGAIN ──────────────────────────────────────────────
+///
+/// A block that is stored and still waits is recognized by its seed and
+/// answered `duplicate`: nothing is written, and it is not a new piece
+/// (§26.6.1 "three answers without a new piece"). Still counted as new is a
+/// block with at most one unknown neighbour, repeated or not: with none it
+/// is `redundant` and not written either. Near the end most fresh blocks of
+/// an honest holder are redundant; counted as "nothing new" they would make
+/// the node leave its only holder. A holder that repeats only such a block
+/// is left at `UpdateRun.upperLimitPerHolder`.
+///
+/// No timer, no packet: this class only reads and writes files.
 library;
 
 import 'dart:io';
@@ -94,6 +103,9 @@ class UpdatePartial {
   int _records = 0;
   int _waiting = 0;
   bool _closed = false;
+
+  /// Source blocks read back to resolve others (for `object-complete`).
+  int neighboursRead = 0;
 
   /// Whether the state came from disk ([open] found one).
   final bool resumed;
@@ -201,8 +213,10 @@ class UpdatePartial {
 
   bool _isKnown(int i) => (_known[i >> 3] & (1 << (i & 7))) != 0;
 
-  /// Accepts a block; the same answers as `FountainDecoder.offer`.
-  FountainOffer offer(FountainBlock block) {
+  /// Accepts a block; the same answers as `FountainDecoder.offer`. [wave]
+  /// false: a block it resolves only joins the peeling wave ([busy]), and the
+  /// caller works it off with [drain], one batch per event-loop turn.
+  FountainOffer offer(FountainBlock block, {bool wave = true}) {
     if (_closed || isComplete) return FountainOffer.complete;
     if (block.objectLength != length ||
         !FountainBlock.sameObject(
@@ -215,19 +229,26 @@ class UpdatePartial {
       if (!_isKnown(s)) open++;
     }
     if (open == 0) return FountainOffer.redundant;
-    if (open == 1) return _take(-1, block.blockSeed, block.payload);
+    if (open == 1) return _take(-1, block.blockSeed, block.payload, among: n, wave: wave);
+    // The same block again: it already waits at each of its unknown neighbours.
+    final at = n.firstWhere((s) => !_isKnown(s));
+    final seed = block.blockSeed.toSigned(32); // as the Int32List keeps it
+    for (var e = _head[at]; e != -1; e = _edgeNext[e]) {
+      if (_seed[_edgeRecord[e]] == seed) return FountainOffer.duplicate;
+    }
     final log = _log!;
     log.setPositionSync(_records * _kRecord);
     final head = ByteData(4)..setUint32(0, block.blockSeed);
     log.writeFromSync(head.buffer.asUint8List());
     log.writeFromSync(block.payload);
-    return _take(_records++, block.blockSeed, block.payload);
+    return _take(_records++, block.blockSeed, block.payload, among: n);
   }
 
   /// [record] is the block's place in `blocks`, or -1 if it was not stored
-  /// (then [payload] is its payload).
-  FountainOffer _take(int record, int seed, Uint8List? payload) {
-    final n = _dist.neighbours(seed);
+  /// (then [payload] is its payload); [among] its neighbours, if known.
+  FountainOffer _take(int record, int seed, Uint8List? payload,
+      {Uint32List? among, bool wave = true}) {
+    final n = among ?? _dist.neighbours(seed);
     var open = 0;
     var sum = 0;
     for (final s in n) {
@@ -238,11 +259,13 @@ class UpdatePartial {
     }
     if (open == 0) return FountainOffer.redundant;
     if (open == 1) {
-      final acc = payload != null
-          ? Uint8List.fromList(payload)
-          : _readRecord(record);
+      final acc =
+          payload != null ? Uint8List.fromList(payload) : _readRecord(record);
       _resolve(sum, acc, n);
-      _cascade(sum);
+      _work.add(sum);
+      _bits.setPositionSync(sum >> 3); // at once: it does not lie in `blocks`
+      _bits.writeByteSync(_known[sum >> 3]);
+      if (wave) drain();
       return FountainOffer.resolved;
     }
     while (_seed.length <= record) {
@@ -264,7 +287,7 @@ class UpdatePartial {
   }
 
   /// Source block [index] = [acc] XOR every other neighbour in [n] (all of
-  /// them resolved), written to `object`, its bit to `resolved`.
+  /// them resolved), written to `object`; the caller writes its bit after it.
   void _resolve(int index, Uint8List acc, Uint32List n) {
     for (final s in n) {
       if (s == index) continue;
@@ -275,55 +298,63 @@ class UpdatePartial {
     _obj.setPositionSync(index * kFountainBlockPayloadBytes);
     _obj.writeFromSync(acc);
     _known[index >> 3] |= 1 << (index & 7);
-    _bits.setPositionSync(index >> 3);
-    _bits.writeByteSync(_known[index >> 3]);
+    neighboursRead += n.length - 1;
     _resolved++;
   }
 
-  void _cascade(int first) {
-    _work.add(first);
-    drain();
+  /// The bitmap, once per batch: a process end before it costs nothing, the
+  /// blocks of [drain] come from `blocks`, and [_replay] resolves them again.
+  void _writeBits() {
+    _bits.setPositionSync(0);
+    _bits.writeFromSync(_known);
   }
 
-  /// Works off the peeling wave until [batch] blocks resolved (each reads
-  /// its neighbours from disk); `true` while more is left — a list cut in
-  /// the middle goes on where it stopped. The wave at the end of a ~200 MB object reads every edge
-  /// from disk — 11.9 s in one piece on the workstation (S406-UPDPKG); the
-  /// caller hands the event loop a turn between batches (as §11.1 does for
-  /// sending), so a node in the same process as its surface never stalls.
-  /// Iterative, as in the in-memory decoder.
-  bool drain([int batch = 64]) {
+  /// Works off the peeling wave until [budget] neighbours were read from disk
+  /// (a block always finishes, and may have hundreds); `true` while more is left
+  /// — a list cut in the middle goes on there. The wave at the end of a ~200 MB
+  /// object reads every edge from disk — 11.9 s in one piece on the
+  /// workstation (S406-UPDPKG). On the fetch path every batch runs in an
+  /// event-loop turn of its own (§11.1 "processes afterwards, in batches"):
+  /// a piece only adds to the wave ([offer], `wave: false`), however many
+  /// arrive in one turn. A piece of cover fill and [_replay] work off here
+  /// at once. Iterative, as in the in-memory decoder.
+  bool drain([int budget = 256]) {
     if (_closed || isComplete) {
       _work.clear();
       return false;
     }
     var n = 0;
-    while (_work.isNotEmpty) {
-      final index = _work.removeLast();
-      var e = _head[index];
-      _head[index] = -1;
-      for (; e != -1; e = _edgeNext[e]) {
-        if (n >= batch) {
-          _head[index] = e;
-          _work.add(index);
-          return busy;
+    try {
+      while (_work.isNotEmpty) {
+        final index = _work.removeLast();
+        var e = _head[index];
+        _head[index] = -1;
+        for (; e != -1; e = _edgeNext[e]) {
+          if (n >= budget) {
+            _head[index] = e;
+            _work.add(index);
+            return busy;
+          }
+          final r = _edgeRecord[e];
+          final left = _remaining[r] - 1;
+          if (left < 0) continue; // done before
+          final sum = _sum[r] ^ index;
+          _sum[r] = sum;
+          if (left > 1) {
+            _remaining[r] = left;
+            continue;
+          }
+          _remaining[r] = -1;
+          _waiting--;
+          if (left == 0 || _isKnown(sum)) continue;
+          final nb = _dist.neighbours(_seed[r]);
+          _resolve(sum, _readRecord(r), nb);
+          _work.add(sum);
+          n += nb.length;
         }
-        final r = _edgeRecord[e];
-        final left = _remaining[r] - 1;
-        if (left < 0) continue; // done before
-        final sum = _sum[r] ^ index;
-        _sum[r] = sum;
-        if (left > 1) {
-          _remaining[r] = left;
-          continue;
-        }
-        _remaining[r] = -1;
-        _waiting--;
-        if (left == 0 || _isKnown(sum)) continue;
-        _resolve(sum, _readRecord(r), _dist.neighbours(_seed[r]));
-        _work.add(sum);
-        n++;
       }
+    } finally {
+      if (n > 0) _writeBits();
     }
     return busy;
   }
@@ -341,6 +372,7 @@ class UpdatePartial {
   String finish() {
     if (!isComplete) throw StateError('not complete');
     if (!_closed) {
+      _writeBits(); // before `blocks` goes, should the last batch have failed
       _obj.truncateSync(length);
       _obj.flushSync();
       close();

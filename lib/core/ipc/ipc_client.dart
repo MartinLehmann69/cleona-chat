@@ -10,8 +10,12 @@ import 'package:cleona/core/ipc/ipc_channel.dart';
 import 'package:cleona/core/ipc/ipc_messages.dart';
 import 'package:cleona/core/ipc/ipc_probe.dart' show parseCleonaPortFile;
 import 'package:cleona/core/ipc/ipc_secret.dart';
+import 'package:cleona/core/ipc/ipc_video_host.dart';
+import 'package:cleona/core/ipc/ipc_video_relay.dart' show VideoRelayWire;
 import 'package:cleona/core/crypto/hd_wallet.dart' show HdWallet;
 import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/core/platform/windows_session.dart'
+    show windowsProcessRunning;
 import 'package:cleona/core/contact/contact_seed.dart'
     show ContactSeedBuilder, ContactSeedDataSource, EntrySeedCandidate;
 import 'package:cleona/core/service/service_interface.dart';
@@ -206,6 +210,20 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   bool _coverReduceActive = false;
   bool _portMappingEnabled = true;
 
+  /// S457 A: the door's W/LAN consent (default off) and whether it listens.
+  bool _doorConsentEnabled = false;
+  bool _doorActive = false;
+
+  /// D-176 (1): public or private, and the active identity's chosen contacts.
+  bool _doorPrivateEnabled = false;
+  List<String> _doorPrivateContacts = const [];
+
+  /// S461: the WebRTC door — consent, effect, stack in this build, own port.
+  bool _webrtcDoorConsentEnabled = false;
+  bool _webrtcDoorActive = false;
+  bool _webrtcDoorAvailable = false;
+  int _webrtcDoorPort = 0;
+
   /// §21.3.3 item 3 (S407-MASSENCACHE): the bulk-cache size in MB. Initial
   /// value is the default of D-32 for this platform — the daemon runs on the
   /// same one; the first state packet overwrites it.
@@ -219,6 +237,20 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     _coverReduceActive = d['coverReduceActive'] as bool? ?? _coverReduceActive;
     _portMappingEnabled =
         d['portMappingEnabled'] as bool? ?? _portMappingEnabled;
+    _doorConsentEnabled =
+        d['doorConsentEnabled'] as bool? ?? _doorConsentEnabled;
+    _doorActive = d['doorActive'] as bool? ?? _doorActive;
+    _doorPrivateEnabled =
+        d['doorPrivateEnabled'] as bool? ?? _doorPrivateEnabled;
+    if (d['doorPrivateContacts'] case final List l) {
+      _doorPrivateContacts = [for (final c in l) if (c is String) c];
+    }
+    _webrtcDoorConsentEnabled =
+        d['webrtcDoorConsentEnabled'] as bool? ?? _webrtcDoorConsentEnabled;
+    _webrtcDoorActive = d['webrtcDoorActive'] as bool? ?? _webrtcDoorActive;
+    _webrtcDoorAvailable =
+        d['webrtcDoorAvailable'] as bool? ?? _webrtcDoorAvailable;
+    _webrtcDoorPort = d['webrtcDoorPort'] as int? ?? _webrtcDoorPort;
     _bulkCacheMb = d['bulkCacheMb'] as int? ?? _bulkCacheMb;
   }
   int _peerCount = 0;
@@ -476,6 +508,39 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     // The same for the foreground state (§22.8 L1/L5): a new connection
     // counts as "no user interface in front" at the daemon until told.
     _reportForeground(reconnect: reconnect);
+    // And for the video host (S461 V-2): a new connection carries no video
+    // until this window says it does.
+    _registerVideoHost();
+  }
+
+  // ── Video in a desktop call (S461 V-2) ─────────────────────────────
+
+  IpcVideoHost? _videoHost;
+
+  /// This window's video host: camera, codec and picture of a call run in
+  /// this process (`ipc_video_host.dart`). Set by the app (`main.dart`);
+  /// a probe or a test client leaves it `null` and carries no video.
+  IpcVideoHost? get videoHost => _videoHost;
+  set videoHost(IpcVideoHost? host) {
+    _videoHost?.detach();
+    _videoHost = host;
+    if (_connected) _registerVideoHost();
+  }
+
+  void _registerVideoHost() {
+    final host = _videoHost;
+    if (host == null || !_connected || _link == null) return;
+    host.attach(_sendOneWay);
+    unawaited(_sendRequest(VideoRelayWire.hostRegister));
+  }
+
+  /// A request the daemon does not answer (S461 V-1): the frame way sends
+  /// up to one line per video frame, and an answer per frame would double
+  /// the lines for nothing. Id 0 is never a waiting request's id.
+  void _sendOneWay(String command, Map<String, dynamic> params) {
+    if (!_connected || _link == null) return;
+    _link!.send(IpcRequest(id: 0, command: command, params: params)
+        .toJsonLine());
   }
 
   /// Transient socket blips (systemd restart, kernel scheduling, a brief
@@ -491,6 +556,9 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     if (_reconnecting || _stopped) return;
     _reconnecting = true;
     _connected = false;
+    // The daemon ended this window's video sessions with the connection
+    // (S461 V-1); the camera here closes too.
+    _videoHost?.detach();
     try {
       for (var attempt = 0; attempt < 3; attempt++) {
         await Future<void>.delayed(
@@ -546,9 +614,8 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     try {
       pid = int.tryParse(lockFile.readAsStringSync().trim());
     } catch (_) {
-      // Windows: daemon holds cleona.lock with mandatory exclusive lock
-      // (LockFileEx) that blocks reads → readAsStringSync throws. Fall
-      // back to cleona.pid which is not locked.
+      // Windows: the read may fail while the daemon holds cleona.lock;
+      // fall back to cleona.pid.
       try {
         final pidPath = socketPath.replaceAll(
             RegExp(r'cleona\.sock$'), 'cleona.pid');
@@ -563,18 +630,11 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         return Process.runSync('kill', ['-0', '$pid']).exitCode == 0;
       }
       if (Platform.isWindows) {
-        // Avoid Process.runSync('tasklist') — it costs 0.5-2s and blocks
-        // the Flutter UI isolate on every reconnect attempt (5s timer).
-        // Instead check if the lock file is still exclusively held by the
-        // daemon. If opening for write throws (ERROR_SHARING_VIOLATION),
-        // the daemon is alive.
-        try {
-          final f = File(lockPath).openSync(mode: FileMode.writeOnlyAppend);
-          f.closeSync();
-          return false; // lock not held → daemon dead
-        } on FileSystemException {
-          return true; // lock held → daemon alive
-        }
+        // A process probe, as `kill -0` above. Opening cleona.lock for
+        // appending is no sign of life: it succeeded while the daemon ran
+        // (lab run 20261206-214015, 00z4.05) — after the remote deletion of
+        // the last identity the daemon stops its services and lives on.
+        return windowsProcessRunning(pid);
       }
     } catch (_) {
       return true;
@@ -599,8 +659,18 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   }
 
   void _handleEvent(IpcEvent event) {
+    // S461 V-2: the frame way of a desktop call goes to this window's video
+    // host whichever identity the call belongs to — the camera and the
+    // picture are this window's.
+    if (VideoRelayWire.toHost.contains(event.event)) {
+      _videoHost?.handleEvent(event.event, event.data);
+      return;
+    }
     // Binary updates live on the primary identity's service — never filter.
     final isGlobalEvent = event.event == 'update_state_changed' ||
+        // §17.5: keyed by call id and peer, so another identity's call
+        // cannot land on the displayed one (S461 V-2).
+        event.event == 'peer_call_media_state' ||
         event.event == 'update_available' ||
         // §22.5.1 (S435 D-1): keyed by message id, so another identity's
         // transfer cannot land in the displayed bubbles; dropping it left
@@ -644,6 +714,12 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     switch (event.event) {
       case 'system_channels_changed':
         _systemChannels?._changed.add(null);
+        return;
+      case 'peer_call_media_state':
+        final state = PeerCallMediaState.fromJson(event.data);
+        _peerCallMediaStates['${state.callIdHex}/${state.peerUserIdHex}'] =
+            state;
+        onPeerCallMediaStateChanged?.call(state);
         return;
       case 'state_changed':
         // Lightweight notification — update basic fields, schedule coalesced refresh
@@ -734,6 +810,11 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         onTranscriptionStatusChanged
             ?.call(TranscriptionStatus.fromJson(event.data));
         break;
+      case 'translation_status':
+        // §21.7a model download in the daemon.
+        onTranslationStatusChanged
+            ?.call(TranslationModelStatus.fromJson(event.data));
+        break;
       case 'archive_retrieve_done':
         final adId = event.data['messageId'] as String? ?? '';
         if (adId.isEmpty) break;
@@ -820,6 +901,8 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         final call = CallInfo.fromJson(event.data);
         _currentCall = null;
         _callIdentityId = null;
+        _peerCallMediaStates
+            .removeWhere((k, _) => k.startsWith('${call.callId}/'));
         onCallEnded?.call(call);
         onStateChanged?.call();
         break;
@@ -848,6 +931,8 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         final call = GroupCallInfo.fromJson(event.data);
         _currentGroupCall = null;
         _groupCallIdentityId = null;
+        _peerCallMediaStates
+            .removeWhere((k, _) => k.startsWith('${call.callId}/'));
         onGroupCallEnded?.call(call);
         onStateChanged?.call();
         break;
@@ -924,6 +1009,23 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
             .toList();
         _localDeviceId = event.data['localDeviceId'] as String? ?? _localDeviceId;
         onDevicesUpdated?.call();
+        onStateChanged?.call();
+        break;
+      case 'identity_removed':
+        // S466 L-IDGONE: the daemon removed an identity — deleted by another
+        // client or on another own device (Type 17, §14.7). If this client
+        // showed it, the daemon already moved this connection to
+        // `activeIdentityId`; the window follows ([onIdentityRemoved]).
+        final removed = event.data['removedIdentityId'] as String? ?? '';
+        final next = event.data['activeIdentityId'] as String?;
+        if (removed.isEmpty) break;
+        _identities = _identities
+            .where((i) => i['identityId'] != removed)
+            .toList();
+        identityUnreadCounts.remove(removed);
+        final wasShown = activeIdentityId == removed;
+        if (wasShown && next != null) activeIdentityId = next;
+        onIdentityRemoved?.call(removed, wasShown ? next : null);
         onStateChanged?.call();
         break;
       case 'key_rotation_pending_contact':
@@ -1261,6 +1363,13 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         ..clear()
         ..addAll(noAnonymous.cast<String>());
     }
+    // §18.4.2 option B (S457): where a new anonymous poll gets a vote box.
+    final voteBox = state['voteBoxPossible'] as List<dynamic>?;
+    if (voteBox != null) {
+      _voteBoxPossible
+        ..clear()
+        ..addAll(voteBox.cast<String>());
+    }
     // §16.3, §8.1 (S446 K8a): the public channels that cannot be collected.
     final cannotCollect = state['channelsCannotCollect'] as List<dynamic>?;
     if (cannotCollect != null) {
@@ -1484,12 +1593,20 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     return false;
   }
 
+  /// How long the window waits for the daemon's answer to `create_identity`.
+  /// Creating is an action with a duration of its own (keys, opening the
+  /// identity's stores), not a race: measured 14 s on a slow lab VM (S467
+  /// L1-1) against the 10 s every other command gets. The bound only ends
+  /// "the daemon never answers"; until then the window shows the creating
+  /// chip.
+  static const Duration kIdentityCreateWait = Duration(seconds: 120);
+
   /// Create a new identity at runtime via daemon IPC.
   /// Returns the new identity's nodeIdHex, or null on failure.
   Future<String?> createIdentity(String displayName) async {
     final resp = await _sendRequest('create_identity', params: {
       'displayName': displayName,
-    });
+    }, timeout: kIdentityCreateWait);
     if (resp.success) {
       final newId = resp.data['identityId'] as String?;
       if (newId != null) {
@@ -1584,6 +1701,30 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
 
   @override
   bool get portMappingEnabled => _portMappingEnabled;
+
+  @override
+  bool get doorConsentEnabled => _doorConsentEnabled;
+
+  @override
+  bool get doorActive => _doorActive;
+
+  @override
+  bool get doorPrivateEnabled => _doorPrivateEnabled;
+
+  @override
+  List<String> get doorPrivateContacts => _doorPrivateContacts;
+
+  @override
+  bool get webrtcDoorConsentEnabled => _webrtcDoorConsentEnabled;
+
+  @override
+  bool get webrtcDoorActive => _webrtcDoorActive;
+
+  @override
+  bool get webrtcDoorAvailable => _webrtcDoorAvailable;
+
+  @override
+  int get webrtcDoorPort => _webrtcDoorPort;
 
   @override
   int get bulkCacheMb => _bulkCacheMb;
@@ -2146,6 +2287,13 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   bool anonymousPollPossible(String conversationId) =>
       !_anonymousPollsImpossible.contains(conversationId);
 
+  // §18.4.2 option B (S457): taken from the state snapshot.
+  final Set<String> _voteBoxPossible = {};
+
+  @override
+  bool voteBoxPossible(String conversationId) =>
+      _voteBoxPossible.contains(conversationId);
+
   // §16.3, §8.1 (S446 K8a): taken from the state snapshot.
   final Set<String> _channelsCannotCollect = {};
 
@@ -2395,6 +2543,72 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   Future<bool> downloadTranscriptionModel(String modelSize) async {
     final resp = await _sendRequest('transcription_model_download',
         params: {'modelSize': modelSize});
+    return resp.success;
+  }
+
+  // ── Translation of incoming posts (§21.7a, D-64) ─────────────────────
+
+  @override
+  void Function(TranslationModelStatus status)? onTranslationStatusChanged;
+
+  @override
+  Future<MessageTranslationResult> translateMessage(
+      String conversationId, String messageId, String targetLanguage) async {
+    final resp = await _sendRequest('translation_translate', params: {
+      'conversationId': conversationId,
+      'messageId': messageId,
+      'targetLanguage': targetLanguage,
+    });
+    if (!resp.success) {
+      return const MessageTranslationResult(TranslationOutcome.failed);
+    }
+    return MessageTranslationResult.fromJson(resp.data);
+  }
+
+  @override
+  Future<bool> setMessageTranslationShown(String messageId, bool shown) async {
+    final resp = await _sendRequest('translation_set_shown',
+        params: {'messageId': messageId, 'shown': shown});
+    return resp.success;
+  }
+
+  @override
+  Future<Map<String, MessageTranslationView>> shownTranslations(
+      String conversationId, String targetLanguage) async {
+    final resp = await _sendRequest('translation_shown_list', params: {
+      'conversationId': conversationId,
+      'targetLanguage': targetLanguage,
+    });
+    if (!resp.success) return const {};
+    return {
+      for (final item in (resp.data['items'] as List? ?? const []))
+        if (item is Map)
+          (item['messageId'] as String? ?? ''): MessageTranslationView.fromJson(
+              item.cast<String, dynamic>()),
+    };
+  }
+
+  @override
+  Future<TranslationModelStatus?> getTranslationModelStatus() async {
+    final resp = await _sendRequest('translation_model_status');
+    if (!resp.success) return null;
+    return TranslationModelStatus.fromJson(resp.data);
+  }
+
+  @override
+  Future<bool> downloadTranslationModels(
+      String sourceLanguage, String targetLanguage) async {
+    final resp = await _sendRequest('translation_model_download', params: {
+      'sourceLanguage': sourceLanguage,
+      'targetLanguage': targetLanguage,
+    });
+    return resp.success;
+  }
+
+  @override
+  Future<bool> deleteTranslationModel(String from, String to) async {
+    final resp = await _sendRequest('translation_model_delete',
+        params: {'from': from, 'to': to});
     return resp.success;
   }
 
@@ -3119,19 +3333,17 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     return true;
   }
 
-  /// §9.4 "always load images" of a group or channel — the local cache
-  /// follows at once; the daemon is authoritative.
+  /// §9.4 "Automatic loading" of one chat — the local cache follows at once;
+  /// the daemon is authoritative.
   @override
-  bool setAlwaysLoadImages(String entityIdHex, bool on) {
-    final group = _groups[entityIdHex];
-    final channel = group == null ? _channels[entityIdHex] : null;
-    if (group == null && channel == null) return false;
-    group?.alwaysLoadImages = on;
-    channel?.alwaysLoadImages = on;
+  bool setChatAutoLoad(String conversationId, ChatAutoLoad settings) {
+    final conv = conversations[conversationId];
+    if (conv == null) return false;
+    conv.autoLoad = settings.isEmpty ? null : settings;
     onStateChanged?.call();
-    _sendRequest('set_always_load_images', params: {
-      'entityIdHex': entityIdHex,
-      'on': on,
+    _sendRequest('set_chat_auto_load', params: {
+      'conversationId': conversationId,
+      'settings': settings.toJson(),
     });
     return true;
   }
@@ -3202,6 +3414,48 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         await _sendRequest('set_port_mapping', params: {'enabled': on});
     if (resp.success) {
       _portMappingEnabled = resp.data['enabled'] as bool? ?? on;
+      onStateChanged?.call();
+    }
+    return resp.success;
+  }
+
+  /// S457 A — the door's W/LAN consent. What the daemon answers is shown.
+  @override
+  Future<bool> setDoorConsent(bool on) async {
+    final resp =
+        await _sendRequest('set_door_consent', params: {'enabled': on});
+    if (resp.success) {
+      _doorConsentEnabled = resp.data['enabled'] as bool? ?? on;
+      _doorActive = resp.data['active'] as bool? ?? _doorActive;
+      onStateChanged?.call();
+    }
+    return resp.success;
+  }
+
+  /// S461 — the WebRTC door's consent. What the daemon answers is shown.
+  @override
+  Future<bool> setWebrtcDoorConsent(bool on) async {
+    final resp = await _sendRequest('set_webrtc_door_consent',
+        params: {'enabled': on});
+    if (resp.success) {
+      _webrtcDoorConsentEnabled = resp.data['enabled'] as bool? ?? on;
+      _webrtcDoorActive = resp.data['active'] as bool? ?? _webrtcDoorActive;
+      onStateChanged?.call();
+    }
+    return resp.success;
+  }
+
+  /// D-176 (1) — public or private and the chosen contacts. What the daemon
+  /// answers is shown.
+  @override
+  Future<bool> setDoorPrivate(bool private, List<String> contacts) async {
+    final resp = await _sendRequest('set_door_private',
+        params: {'private': private, 'contacts': contacts});
+    if (resp.success) {
+      _doorPrivateEnabled = resp.data['private'] as bool? ?? private;
+      if (resp.data['contacts'] case final List l) {
+        _doorPrivateContacts = [for (final c in l) if (c is String) c];
+      }
       onStateChanged?.call();
     }
     return resp.success;
@@ -3381,15 +3635,38 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     });
   }
 
+  /// The engine runs in THIS process (S461 V-2) — the switch needs no round
+  /// trip to the daemon.
   @override
-  Future<bool> switchCamera() async {
-    // Desktop (Linux/Windows) has no camera capture integration — the
-    // daemon-side video engine either runs isolate-captured gray frames
-    // (Linux) or nothing at all. Rather than a round-trip that always
-    // answers false, short-circuit locally (CLAUDE.md §5: no unnecessary
-    // network traffic).
-    return false;
+  Future<bool> switchCamera() async =>
+      await _videoHost?.switchCamera() ?? false;
+
+  @override
+  Future<void> toggleGroupVideo() async {
+    final resp = await _sendRequest('toggle_group_video',
+        identityId: _groupCallIdentityId);
+    if (!resp.success) return;
+    final data = resp.data['currentGroupCall'];
+    if (data is Map<String, dynamic>) {
+      _currentGroupCall = GroupCallInfo.fromJson(data);
+    }
+    onStateChanged?.call();
   }
+
+  @override
+  bool get isGroupVideoSending => _currentGroupCall?.ownVideoSending ?? false;
+
+  // §17.5 `CALL_MEDIA_STATE` of the peers, pushed by the daemon
+  // (`peer_call_media_state`, S461 V-2). Key: "<callIdHex>/<peerUserIdHex>".
+  final Map<String, PeerCallMediaState> _peerCallMediaStates = {};
+
+  @override
+  void Function(PeerCallMediaState state)? onPeerCallMediaStateChanged;
+
+  @override
+  PeerCallMediaState? peerCallMediaState(
+          String callIdHex, String peerUserIdHex) =>
+      _peerCallMediaStates['$callIdHex/$peerUserIdHex'];
 
   // Network statistics
   @override
@@ -3533,6 +3810,11 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
 
   void Function()? onDevicesUpdated;
 
+  /// S466 L-IDGONE: the daemon removed the identity [removedId] without this
+  /// client deleting it. [nowShownId] is the identity this connection shows
+  /// from now on if it showed the removed one, else `null`.
+  void Function(String removedId, String? nowShownId)? onIdentityRemoved;
+
   // §19.6: Update availability (daemon→GUI via IPC)
   void Function(UpdateManifest manifest, bool inNetworkAvailable)? onUpdateAvailable;
   void Function(BinaryUpdateState state, double progress)? onUpdateStateChanged;
@@ -3560,9 +3842,12 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
 
   @override
   Future<bool> revokeDevice(String deviceId) async {
+    // The answer comes after the lock-out took effect in every identity, or
+    // after a key change in progress has ended (S472-NEU-14) — as for
+    // `rotate_identity_keys`.
     final resp = await _sendRequest('revoke_device', params: {
       'deviceId': deviceId,
-    });
+    }, timeout: const Duration(seconds: 65));
     // S422: the device stays in the list until the quorum of the remaining
     // devices is reached — the next snapshot shows the round and, once it
     // took effect, the list without the device. No optimistic removal.
@@ -3598,8 +3883,22 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
           .success;
 
   @override
-  Future<void> rotateIdentityKeys() async {
-    await _sendRequest('rotate_identity_keys');
+  Future<KeyRotationResult> rotateIdentityKeys() async {
+    final resp = await _sendRequest('rotate_identity_keys',
+        timeout: const Duration(seconds: 65));
+    final data = resp.data;
+    final named = KeyRotationOutcome.values.asNameMap()[data['outcome']];
+    // No outcome in the answer: an answer that came says nothing (unknown);
+    // a request that never left, or no service, started nothing.
+    final outcome = named ??
+        (resp.success || resp.error == 'Timeout'
+            ? KeyRotationOutcome.unknown
+            : KeyRotationOutcome.notStarted);
+    return (
+      outcome: outcome,
+      need: (data['need'] as int?) ?? 0,
+      have: (data['have'] as int?) ?? 0,
+    );
   }
 
   @override

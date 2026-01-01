@@ -11,6 +11,8 @@ export 'package:cleona/core/archive/voice_transcription_config.dart'
     show TranscriptionStatus;
 import 'package:cleona/core/channels/system_channels.dart';
 import 'package:cleona/core/channels/system_channel_api.dart';
+import 'package:cleona/core/translation/translation_types.dart';
+export 'package:cleona/core/translation/translation_types.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/core/stats/network_stats.dart';
 import 'package:cleona/core/contact/contact_seed.dart' show ContactSeedBuilder;
@@ -35,6 +37,26 @@ import 'package:cleona/core/service/moderation_registration_info.dart'
     show ModerationRegistrationInfo;
 export 'package:cleona/core/service/moderation_registration_info.dart'
     show ModerationRegistrationInfo, ModerationRegistrationState;
+
+/// What became of the user's request to rotate the keys (§4.5.4, §14.8).
+enum KeyRotationOutcome {
+  /// The keys of this device changed.
+  rotated,
+
+  /// A co-signing round began; nothing rotates before its quorum.
+  waitsForDevices,
+
+  /// Nothing changed and nothing waits.
+  notStarted,
+
+  /// No answer that says it (a timeout, a failure on the way): the keys may
+  /// have changed, so nothing may be claimed.
+  unknown,
+}
+
+/// [need]/[have]: the approvals of the round at
+/// [KeyRotationOutcome.waitsForDevices], otherwise 0.
+typedef KeyRotationResult = ({KeyRotationOutcome outcome, int need, int have});
 
 /// §7.5: what a `ROTATION_APPROVAL_REQUEST` is actually asking the user for.
 ///
@@ -340,6 +362,45 @@ abstract class ICleonaService {
   /// pinhole down at once; on asks the router at once.
   Future<bool> setPortMappingEnabled(bool on);
 
+  /// S457 A (E-17 A-F2): the user's consent to be a quiet door on TCP 443
+  /// over W/LAN. Default OFF. A phone on the mobile network needs none.
+  bool get doorConsentEnabled;
+
+  /// Whether this device listens as a door NOW — the effect, not the wish.
+  bool get doorActive;
+
+  /// The setter, ONLY from a user action after the dialog that says router
+  /// and firewall must let TCP 443 in.
+  Future<bool> setDoorConsent(bool on);
+
+  /// D-176 (1): whether the door is private — its entries go only to the
+  /// contacts chosen. Default public. A device value.
+  bool get doorPrivateEnabled;
+
+  /// The contacts (UserID hex) of THIS identity that get a private door.
+  List<String> get doorPrivateContacts;
+
+  /// The setter, ONLY from a user action: public or private, and this
+  /// identity's chosen contacts.
+  Future<bool> setDoorPrivate(bool private, List<String> contacts);
+
+  /// S461 (D-176 (2)): the user's consent to be a WebRTC door on a UDP port
+  /// of its own. Default OFF; never on a phone.
+  bool get webrtcDoorConsentEnabled;
+
+  /// Whether this device listens as a WebRTC door NOW — the effect.
+  bool get webrtcDoorActive;
+
+  /// Whether this build carries the WebRTC stack on this platform (M-7).
+  bool get webrtcDoorAvailable;
+
+  /// The WebRTC door's own UDP port (0 while unknown) — the dialog names it.
+  int get webrtcDoorPort;
+
+  /// The setter, ONLY from a user action after the dialog that says router
+  /// and firewall must let that UDP port in.
+  Future<bool> setWebrtcDoorConsent(bool on);
+
   // ── §21.3.3 item 3: THE SIZE OF THE BULK CACHE (S407-MASSENCACHE) ────
   //
   // What this device holds of lane 3 for others (§9.4). A DEVICE value like
@@ -456,6 +517,11 @@ abstract class ICleonaService {
   /// created in the group or channel [conversationId] — not on the shared
   /// key, not from 17 members on. The poll editor disables the switch.
   bool anonymousPollPossible(String conversationId);
+
+  /// §18.4.2 option B (S457): whether a new anonymous poll in the group
+  /// [conversationId] gets a vote box — anonymous toward the fellow voters.
+  /// Otherwise it runs as option A, anonymous in the result only.
+  bool voteBoxPossible(String conversationId);
 
   /// §16.3, §8.1 (S446 K8a): whether this identity reads the public channel
   /// [channelIdHex] and its last collection found no fixed neighbour to
@@ -809,11 +875,10 @@ abstract class ICleonaService {
   /// Returns false when [entityIdHex] is neither (e.g. a channel).
   bool setWithholdDeliveryStatus(String entityIdHex, bool withhold);
 
-  /// §9.4 "Loading images in a group or channel" (§24.4.5): "always load
-  /// images" of a group or channel — on, every image is collected as it
-  /// arrives; off, an image shows as not loaded and loads on a tap. Local,
-  /// changeable at any time. Returns false when [entityIdHex] is neither.
-  bool setAlwaysLoadImages(String entityIdHex, bool on);
+  /// §9.4 "Automatic loading" (§24.4.5): what this chat, group or channel
+  /// loads by itself where it deviates from [mediaSettings]. Local,
+  /// changeable at any time. Returns false without such a conversation.
+  bool setChatAutoLoad(String conversationId, ChatAutoLoad settings);
 
   // NO SETTER FOR A SEND MODE. Until S389 this held
   // `setSecureMode` — the write side of the switch from the
@@ -866,6 +931,21 @@ abstract class ICleonaService {
   Future<void> rejectGroupCall({String reason = 'declined'});
   Future<void> leaveGroupCall();
 
+  /// The user's tap on the own-video button of the running group call
+  /// (owner S442 E-22, G-2 a). On the desktop it goes to the daemon, whose
+  /// call service opens the camera in the window process (S461 V-2).
+  Future<void> toggleGroupVideo();
+
+  /// Whether our own video in the running group call is on.
+  bool get isGroupVideoSending;
+
+  // What a peer last said about ITS OWN video (§17.5 `CALL_MEDIA_STATE`).
+  // On the desktop the daemon pushes each change (IPC event
+  // `peer_call_media_state`, S461 V-2); `null` = nothing heard yet, which
+  // is not "video off".
+  void Function(PeerCallMediaState state)? onPeerCallMediaStateChanged;
+  PeerCallMediaState? peerCallMediaState(String callIdHex, String peerUserIdHex);
+
   // Call actions
   Future<CallInfo?> startCall(String peerNodeIdHex, {bool video = false});
   Future<void> acceptCall();
@@ -877,8 +957,9 @@ abstract class ICleonaService {
   void toggleSpeaker();
 
   // 1:1 video call actions (§ F-B). Pause/resume is functional wherever a
-  // video engine is running (including Linux's gray-frame isolate capture);
-  // switchCamera is Android-only today and returns false elsewhere.
+  // video engine is running; switchCamera answers false on a device with
+  // one camera. On the desktop the engine runs in the window process
+  // (S461 V-1/V-2), so the IPC client switches its own engine.
   bool get isVideoMuted;
   void toggleVideoMute();
   Future<bool> switchCamera();
@@ -1160,7 +1241,10 @@ abstract class ICleonaService {
   /// The user's consent (§24.4.5): fetch the attachments of
   /// [conversationId] as one transfer.
   Future<bool> reconcileFetchAttachmentsOf(String conversationId);
-  Future<void> rotateIdentityKeys();
+
+  /// The user's "Re-key identity" (§4.5.4). Completes when the keys changed,
+  /// the round for the other devices began (§14.8), or nothing started.
+  Future<KeyRotationResult> rotateIdentityKeys();
   void injectTestDevice(String deviceId, String name, String platform);
   /// Test-only (E2E gui-52): snapshot of §26.6.2 package C retry-manager state.
   Map<String, dynamic> testGetKeyRotationRetryState();
@@ -1456,6 +1540,42 @@ abstract class ICleonaService {
 
   /// The status changed while a download runs (status or a whole percent).
   void Function(TranscriptionStatus status)? onTranscriptionStatusChanged;
+
+  // Translation of incoming posts (§21.7a, D-64, owner S457 E-17). It runs
+  // where the identity's store is — the daemon on Linux/Windows/macOS —
+  // and sends nothing anywhere; only a model download on the user's click
+  // reaches Mozilla. The surface passes its app language; the service
+  // recognises the post's language itself.
+
+  /// Translates the incoming post [messageId] into [targetLanguage] (an
+  /// app locale code) and switches the translation on. A missing model is
+  /// an answer ([TranslationOutcome.modelMissing]), never a download.
+  Future<MessageTranslationResult> translateMessage(
+      String conversationId, String messageId, String targetLanguage);
+
+  /// The switch of a post: `false` shows the original again.
+  Future<bool> setMessageTranslationShown(String messageId, bool shown);
+
+  /// The posts of [conversationId] whose translation into [targetLanguage]
+  /// is switched on, by message id.
+  Future<Map<String, MessageTranslationView>> shownTranslations(
+      String conversationId, String targetLanguage);
+
+  /// The translation models of this device; `null` if the service cannot
+  /// be asked (IPC down).
+  Future<TranslationModelStatus?> getTranslationModelStatus();
+
+  /// Starts downloading the missing directions between [sourceLanguage]
+  /// and [targetLanguage] (catalog codes). Answers whether it started;
+  /// progress and end come through [onTranslationStatusChanged].
+  Future<bool> downloadTranslationModels(
+      String sourceLanguage, String targetLanguage);
+
+  /// Deletes one model direction from this device.
+  Future<bool> deleteTranslationModel(String from, String to);
+
+  /// The model state changed (download progress, end, deletion).
+  void Function(TranslationModelStatus status)? onTranslationStatusChanged;
 
   /// The user's "reconnect" of the connection sheet (v4_2 §25.7): the edge
   /// "network change" of §11.8.2, through its one entry

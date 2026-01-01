@@ -137,6 +137,13 @@ if(CLEONA_VOICE_BUILD_MOCK)
            COMMAND cleona_voice_conformance_loader $<TARGET_FILE:cleona_voice_mock>)
   set_tests_properties(cleona_voice_conformance_loader PROPERTIES TIMEOUT 180)
 
+  # (2b) The ring between the Windows capture thread and capture_read(). Pure C
+  #      without a Windows header, so every host can check it; the thread
+  #      around it is covered by S14 of the harness on the target platform.
+  add_executable(cleona_voice_capture_ring capture_ring_test.c)
+  add_test(NAME cleona_voice_capture_ring COMMAND cleona_voice_capture_ring)
+  set_tests_properties(cleona_voice_capture_ring PROPERTIES TIMEOUT 30)
+
   # -------------------------------------------------------------------------
   # (3) Negative controls.
   #
@@ -179,7 +186,9 @@ if(CLEONA_VOICE_BUILD_MOCK)
       "mic_mute_not_reported|C5c,S13"     # E6a   mic mute set but not observable
       "output_mute_not_reported|C6b,S13"  # E6a   output mute not observable
       "mute_lost_on_route|S13"            # §10.4 route switch clears the mutes
-      "mute_dirty_after_open|S12")        # E6a   muted before anyone asked
+      "mute_dirty_after_open|S12"         # E6a   muted before anyone asked
+      # ---- S469 WT-1 ---------------------------------------------------------
+      "reader_driven|S14")                # I4    device emptied only on read
 
   foreach(_entry IN LISTS _negctl)
     string(REPLACE "|" ";" _parts "${_entry}")

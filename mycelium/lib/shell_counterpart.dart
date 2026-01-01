@@ -11,8 +11,9 @@
 ///
 /// The rules here, each named in §11.8.7:
 ///
-/// * An address its list joins to a neighbour that holds a link uses that
-///   link ([nodeLink]); no second handshake is started to it.
+/// * An address its list joins to a neighbour that holds a link is asked
+///   under that link (`shell_asked.dart`); only a packet from it under that
+///   link puts the link there ([roamReceive]), never the unsigned list.
 /// * The answer to a handshake is bound to that handshake (§4.2: both
 ///   Elligator shares are its additional data, `shell_start.dart`), not to
 ///   an address: arriving from another address under the same port it is
@@ -45,31 +46,55 @@ import 'dart:typed_data';
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/shell_key_history.dart' show KeyHistory;
 import 'package:mycelium/shell_link.dart';
-import 'package:mycelium/shell_replaced.dart' show DroppedForRenewal, keepReplaced;
-import 'package:mycelium/shell_start.dart' show Start, complete;
+import 'package:mycelium/shell_replaced.dart' show DroppedForRenewal, keepAside, keepReplaced;
+import 'package:mycelium/shell_roam.dart' show roamThisCall;
+import 'package:mycelium/shell_start.dart' show Start, complete, smaller, unpack;
 
 /// The other addresses the neighbour list holds for the node at [a]:[port]
 /// (§11.8: "a neighbour is a node, not an address"); empty if none.
 typedef SameNode = List<(InternetAddress, int)> Function(
     InternetAddress a, int port);
 
-/// The link for [w]: its own, or — if it has none — the link of another
-/// address of the same node ([others], `shellWho` form), which [w] then
-/// holds as well. `null` if neither holds one.
-/// [trace] (S425 N3-3 measurement, only with tracing): names the address
-/// whose link [w] borrows.
-Link? nodeLink(Map<String, Link> links, String w, Iterable<String> others,
-    [void Function(String)? trace]) {
-  final own = links[w];
-  if (own != null) return own;
-  for (final o in others) {
-    final l = links[o];
-    if (l != null) {
-      trace?.call('TRACE shell send to $w under the link of $o (same node, D-92 A.3)');
-      return links[w] = l;
-    }
+/// §11.8.7 "Whether the COUNTERPART of a link lives is judged only by what
+/// arrives from it" (S469 K-2): whether another address of the node
+/// ([others]) holds a link that is not [silent]. Then the silent link of one
+/// address is no reason for a handshake. Until S469 each address was judged
+/// alone: a second key was agreed beside a living link, and packets under
+/// the first were lost (19.12.2026, two nodes with both logs).
+bool nodeLives(Map<String, Link> links, Iterable<String> others,
+        bool Function(Link) silent) =>
+    others.any((o) => switch (links[o]) { final l? => !silent(l), _ => false });
+
+/// The addresses of one [node] that hold a link older than its newest one,
+/// each handed to [ask] with that newest link (S469 K-5, `node_one_link.dart`).
+/// Changes nothing: only a packet from there under that link does
+/// ([roamReceive]), never the list alone — it is unsigned.
+void olderLinks(Map<String, Link> links, Iterable<(InternetAddress, int)> node,
+    void Function(Link newest, InternetAddress a, int port) ask) {
+  Link? newest;
+  for (final (a, p) in node) {
+    final l = links[shellWho(a, p)];
+    if (l != null && (newest == null || l.born > newest.born)) newest = l;
   }
-  return null;
+  if (newest == null) return;
+  for (final (a, p) in node) {
+    final l = links[shellWho(a, p)];
+    if (l != null && !identical(l, newest)) ask(newest, a, p);
+  }
+}
+
+/// Before a request would renew the link of [w]: whether another address of
+/// the node ([others]) holds a link of its own that is not [silent]. Then
+/// [w]'s link is not renewed, and the request goes out under it: the list
+/// alone puts no other link there (§11.8.7, D-218). `false`: [w]'s link is
+/// the only one that lives.
+bool nodeOther(Map<String, Link> links, String w, Iterable<String> others,
+    bool Function(Link) silent) {
+  final own = links[w];
+  return others.any((o) => switch (links[o]) {
+        final l? => !identical(l, own) && !silent(l),
+        _ => false,
+      });
 }
 
 /// Whether [a] and [b] (`shellWho` form) stand under ONE link (D-92, §11.8.4,
@@ -137,7 +162,7 @@ void linkPut(Map<String, Link> links, String w, Link n,
 /// (D-163): [n] keeps the receive key of a link it replaced here, or of the
 /// link a renewal dropped before the handshake ([renewal]) — one of them
 /// (`shell_replaced.dart`). Only here: [roamReceive] joins addresses, it
-/// replaces no link by a handshake.
+/// replaces no link by a handshake and keeps the older one aside instead.
 void linkPutAlso(Map<String, Link> links, String w, String? also, Link n,
     DroppedForRenewal renewal,
     [void Function(Link old, List<String> at)? replaced]) {
@@ -147,7 +172,7 @@ void linkPutAlso(Map<String, Link> links, String w, String? also, Link n,
   }
   linkPut(links, w, n, gave);
   if (also != null && also != w) linkPut(links, also, n, gave);
-  renewal.handOver(n, w, also);
+  renewal.handOver(links, n, w, also);
 }
 
 /// [l] leaves every address it stands under; [gone] is told each.
@@ -160,37 +185,121 @@ void linkDrop(Map<String, Link> links, Link l, void Function(String) gone) {
 }
 
 /// A packet from [w] opened under the link of [moved], not under [w]'s own
-/// key [l] (none, or one that opened nothing). `true`: [w] holds a link now
-/// under which the packet is read.
+/// key [l] (none, or one that opened nothing). When [w] holds that link now,
+/// [read] reads the packet under it.
 ///
-/// * [w] and [moved] are one node by the list ([same]): [w] takes that link
-///   (D-92 A.3, receiving side).
+/// * [w] and [moved] are one node by the list ([same]), and [w] holds a link
+///   or was [asked] under [moved]'s: this packet is the proof of §11.8.7, and
+///   [w] takes that link (D-92 A.3, D-218).
 /// * Otherwise — no key at [w], or a key that is not that node's by the
 ///   list — the path request decides (§11.8.6 "a packet opens under a link
 ///   and comes from an address that is not a confirmed address of that
 ///   counterpart"): [move] (`Shell.onMoved`) may lend [moved]'s link to [w]
 ///   for it, so the standing key gives way meanwhile; when no request was
-///   started, it stays. Never a silent drop (S412 E2E run 8,
+///   started, it gives way only while [read] runs ([roamThisCall], S473
+///   ZA-2). Never a silent drop (S412 E2E run 8,
 ///   `smoke_media_seed_kept_run`: a counterpart restarted under the same
 ///   port, its second address a neighbour of its own — four packets gone).
 ///
+/// In both cases [l] is kept aside where it gave way ([keepAside]; S473
+/// ZA-1): the counterpart asks under the newer link, but goes on sealing
+/// under [l] until it has the answer (§11.8.7) — until S473 what it sent in
+/// that round trip was lost.
+///
 /// The price (rule 5): at most the one request of §11.8.6 per address and
 /// edge (`node_roam.dart`); nothing periodic. A packet of a third node
-/// replayed with [w] as its sender costs [w] its standing key once the
-/// request fails (`roamUnlend`); [w]'s owner then sets up anew after two
-/// unreadable packets (§11.8.7) — the class of a forged flight 1, named.
-bool roamReceive(Map<String, Link> links, String w, String moved, Link? l,
-    Iterable<String> same, void Function()? move) {
-  if (l != null && same.contains(moved)) {
-    linkPut(links, w, links[moved]!);
-    return true;
+/// replayed with [w] as its sender changes nothing for [w]'s owner while the
+/// request runs, and [l] stands again once it fails (`roamUnlend`). Where
+/// the list joins both addresses no request runs: two such packets end [l].
+void roamReceive(Map<String, Link> links, String w, String moved, Link? l,
+    Iterable<String> same, void Function()? move, void Function() read, {bool asked = false}) {
+  final joined = (asked || l != null) && same.contains(moved);
+  var at = [w];
+  if (joined) {
+    linkPut(links, w, links[moved]!, (_, a) => at = a);
+  } else {
+    if (move == null) return;
+    if (l != null) links.remove(w);
+    move();
+    if (!links.containsKey(w)) return roamThisCall(links, w, moved, l, read);
   }
-  if (move == null) return false;
-  if (l != null) links.remove(w);
-  move();
-  if (links.containsKey(w)) return true;
-  if (l != null) links[w] = l;
-  return false;
+  final n = links[w]!;
+  read(); // first: the packet that brought [n] does not end the older key
+  if (l != null) keepAside(links, n, l, at, asked: !joined);
+}
+
+/// A packet [p] from [w] opened under the link of [moved], but [w] holds a
+/// NEWER link [l] (S469 K-4): the counterpart sealed it before it took the
+/// answer to its handshake. The newer link stays — until S469 [roamReceive]
+/// put the older one back, and what came next under the key just agreed was
+/// unreadable. The packet is read ([up]; [trace] one line) and, like one
+/// under a replaced key, renews nothing and moves no address (§11.8.7).
+///
+/// Where the list joins both addresses ([same]), [l] remembers the older
+/// link and takes its place with the first packet under [l] ([heardUnder]):
+/// not before, because only that packet shows that the counterpart holds it
+/// — a forged flight 1 from [w] would else cost every address its link.
+/// Only while nothing opened under [l] yet: later the counterpart seals under
+/// [l] at [w], and the packet is its one question of §11.8.7 (S469 K-5) —
+/// it takes the OTHER link for the newer one. That happens when the two
+/// handshakes ran at once ([handshakesCrossed]); both ends then took their
+/// own link for both addresses, and each dropped the one the other used
+/// (S469 RCA24). Now [goesFirst] decides, alike at both ends: the winner is
+/// put under both addresses by [roamReceive], the loser's question is read.
+///
+/// `false` — [l] is none, older, [silent] (the counterpart may never have
+/// got it), or the loser of crossed handshakes: [roamReceive] decides.
+bool readOlder(Map<String, Link> links, String w, String moved, Link? l,
+    Iterable<String> same, bool Function(Link) silent, Uint8List p,
+    void Function(Uint8List) up, void Function(String)? trace) {
+  final o = links[moved]!;
+  if (l == null || l.born < o.born || silent(l)) return false;
+  final c = unpack(p, o.receiveKey);
+  if (c == null) return false;
+  if (same.contains(moved)) {
+    final crossed = handshakesCrossed(links, l, o);
+    if (!l.opened && !crossed) l.older[moved] = o;
+    if (l.opened && crossed && goesFirst(o, l)) {
+      trace?.call('TRACE shell packet from $w opened under the link of $moved: both handshakes '
+          'ran at once, that link is taken for both addresses (§11.8.7)');
+      return false;
+    }
+  }
+  trace?.call('TRACE shell packet from $w opened under the older link of $moved '
+      '(read and handed up; the newer link stays, §11.8.7)');
+  if (c.isNotEmpty) up(c);
+  return true;
+}
+
+/// Whether [o] was set up while this node's own handshake for the newer link
+/// [l] ran: the counterpart may have agreed them in the other order.
+bool handshakesCrossed(Map<String, Link> links, Link l, Link o) =>
+    o.beside.any((a) => identical(links[a], l));
+
+/// Which of two crossed links both ends keep: the one with the smaller key —
+/// the two keys of a link are the same pair at both ends, only swapped. As
+/// the smaller share decides two handshakes on ONE address (`Shell._answer`).
+bool goesFirst(Link a, Link b) {
+  Uint8List low(Link x) => smaller(x.sendKey, x.receiveKey) ? x.sendKey : x.receiveKey;
+  return smaller(low(a), low(b));
+}
+
+/// A packet opened under [l] at its own address [w], at [now]: the
+/// counterpart lives and holds [l]. The replaced key ends (§11.8.7), and [l]
+/// takes the place of the older links its counterpart still used
+/// ([readOlder]). A link kept aside ends at [w] alone, and not while the path
+/// request runs: until its answer such a packet may be a replay (§11.8.6).
+void heardUnder(Map<String, Link> links, Link l, String w, DateTime now) {
+  l.heard = l.last = now;
+  l.opened = true;
+  l.companionSpent = false; // a new silence starts ([kCompanionAfter])
+  l.replaced = null;
+  if (l.aside[w]?.asked == false) l.aside.remove(w);
+  if (l.older.isEmpty) return;
+  for (final e in l.older.entries.toList()) {
+    if (identical(links[e.key], e.value)) linkPut(links, e.key, l);
+  }
+  l.older.clear();
 }
 
 /// The start (its `shellWho` key) at ANOTHER address than [w] under the
@@ -204,20 +313,6 @@ bool roamReceive(Map<String, Link> links, String w, String moved, Link? l,
     if (k != null) return (e.key, k);
   }
   return null;
-}
-
-/// A move (`shell_roam.dart`): [to] borrows [old]'s link; `false` if [old]
-/// holds none or [to] holds one already.
-bool roamLend(Map<String, Link> links, String to, String old) {
-  final l = links[old];
-  if (l == null || links.containsKey(to)) return false;
-  links[to] = l;
-  return true;
-}
-
-/// The path request failed: [to] loses the borrowed link again.
-void roamUnlend(Map<String, Link> links, String to, String old) {
-  if (identical(links[to], links[old])) links.remove(to);
 }
 
 /// S425 N5-1 (73.W2) trace, used only with tracing on: "opens under no link"
@@ -247,4 +342,17 @@ class UnopenedTrace {
     return 'TRACE shell packet from $w opens under no link ($held held)'
         '${s == null ? '' : ', ${s.$2} more since the last line'}';
   }
+
+  /// S469 ZG-2 measurement (`S469-RCA-ZWEITGERAET.md` ZG-2): what the shell
+  /// decided for a packet from [w] that opened under no link — answered, or
+  /// not and why — ONCE per address and outcome (at most 256 pairs, the
+  /// oldest goes): a stranger's first packets are named, a node in idle
+  /// writes nothing new. Not per datagram (owner decision S406 "A").
+  void decided(String w, String what, void Function(String) report) {
+    if (!_decided.add('$w|$what')) return;
+    if (_decided.length > 256) _decided.remove(_decided.first);
+    report('TRACE shell packet from $w that opened under no link: $what');
+  }
+
+  final Set<String> _decided = {};
 }

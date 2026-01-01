@@ -68,12 +68,16 @@ final Uint8List _context =
 
 /// What both signatures cover (§4.4.3).
 Uint8List keyStatement(
-    Address sender, Uint8List recipientIdentifier, Uint8List keyFields) {
+        Address sender, Uint8List recipientIdentifier, Uint8List keyFields) =>
+    _statement(sender, recipientIdentifier, _na.sha256(keyFields));
+
+Uint8List _statement(
+    Address sender, Uint8List recipientIdentifier, Uint8List fieldsDigest) {
   final b = BytesBuilder()
     ..add(_context)
     ..add(sender.toBytes())
     ..add(recipientIdentifier)
-    ..add(_na.sha256(keyFields));
+    ..add(fieldsDigest);
   return b.toBytes();
 }
 
@@ -120,12 +124,13 @@ KeySignature keySignatureRead(Uint8List inside, int p) {
 
 /// What `Envelope.open` returns: the plaintext, the accepted sender, whether
 /// the envelope was the tagged form, and whether a key signature that held
-/// covers the sender's keys (§4.4.3).
+/// covers the sender's keys (§4.4.3) — then [keyProofOf] of it as `keyProof`.
 typedef Opened = ({
   Uint8List plaintext,
   Address sender,
   bool tagged,
-  bool keySigned
+  bool keySigned,
+  Uint8List? keyProof
 });
 
 /// The key fields [read] finds in [plaintext]; empty where it finds none or
@@ -143,9 +148,55 @@ Uint8List keyFieldsIn(
 /// over the statement for [recipientIdentifier] and [keyFields].
 bool keySignatureHolds(KeySignature sig, Address sender,
     Uint8List recipientIdentifier, Uint8List keyFields) {
-  final statement = keyStatement(sender, recipientIdentifier, keyFields);
-  return _na.verifyEd25519(statement, sig.ed, sender.ed25519Pk) &&
-      (OqsFFI()..init()).mlDsaVerify(statement, sig.dsa, sender.mlDsaPk);
+  return _holds(
+      sig, sender, keyStatement(sender, recipientIdentifier, keyFields));
+}
+
+bool _holds(KeySignature sig, Address sender, Uint8List statement) =>
+    _na.verifyEd25519(statement, sig.ed, sender.ed25519Pk) &&
+    (OqsFFI()..init()).mlDsaVerify(statement, sig.dsa, sender.mlDsaPk);
+
+/// What another own device needs to check [sig] of [sender] itself (§14.2,
+/// §4.4.3): `state 8 ‖ SHA-256(key fields) 32 ‖ Ed25519 64 ‖ length 2 ‖
+/// ML-DSA-65`. The signed statement names the recipient IDENTITY, so it holds
+/// at each of its devices; it covers no content.
+Uint8List keyProofOf(Address sender, Uint8List keyFields, KeySignature sig) =>
+    (BytesBuilder()
+          ..add((ByteData(8)..setInt64(0, sender.state, Endian.big))
+              .buffer
+              .asUint8List())
+          ..add(_na.sha256(keyFields))
+          ..add(sig.ed)
+          ..add((ByteData(2)..setUint16(0, sig.dsa.length, Endian.big))
+              .buffer
+              .asUint8List())
+          ..add(sig.dsa))
+        .toBytes();
+
+/// The address [held] becomes with the KEM part [x25519Pk], [mlKemPk] and the
+/// `state` of [proof], if both signatures of [proof] hold for it under the
+/// signing keys of [held] toward [recipientIdentifier]; otherwise `null`.
+Address? keyProofAddress(Address held, Uint8List x25519Pk, Uint8List mlKemPk,
+    Uint8List recipientIdentifier, Uint8List proof) {
+  if (proof.length < 40 ||
+      x25519Pk.length != 32 ||
+      mlKemPk.length != OqsFFI.mlKemPublicKeyLength) {
+    return null;
+  }
+  final state = ByteData.sublistView(proof).getInt64(0, Endian.big);
+  if (state <= 0) return null;
+  final KeySignature sig;
+  try {
+    sig = keySignatureRead(proof, 40);
+  } on EnvelopeBroken {
+    return null;
+  }
+  if (sig.end != proof.length) return null;
+  final fresh = held.withKem(x25519Pk, mlKemPk, state);
+  final digest = Uint8List.fromList(Uint8List.sublistView(proof, 8, 40));
+  return _holds(sig, fresh, _statement(fresh, recipientIdentifier, digest))
+      ? fresh
+      : null;
 }
 
 final Expando<bool> _signedNow = Expando('envelope signed now');

@@ -19,9 +19,17 @@ import 'dart:typed_data';
 
 import 'package:mycelium/post_box_proof.dart' show Question;
 import 'package:mycelium/post_box_holder.dart' show Neighbour;
+import 'package:mycelium/post_box_way.dart' show BoxWay;
 import 'package:mycelium/silence.dart' show SilentRounds;
 
+/// The way of a receipt that came straight from the holder.
+const String kDirectWay = 'direct';
+
 class DepositRun {
+  /// The way its caller named (§8.2).
+  final BoxWay way;
+  DepositRun(this.way);
+
   /// Who was addressed — only set AFTER dispatch: if already the
   /// computation fails, nobody was asked, and nobody is mute. A holder that
   /// gave way adds its replacement here ([reserve]).
@@ -53,6 +61,76 @@ class DepositRun {
   /// is ONE copy.
   final Map<String, String> acknowledged = {};
   int get node => acknowledged.values.toSet().length;
+
+  /// The hops this run may use (`post_box_way.dart`), by [neighbourKey], best
+  /// first; one that returned nothing leaves. Empty: every holder is reached
+  /// directly.
+  final Map<String, Neighbour> hops = {};
+
+  /// Takes [found] as the hops of this run. A hop that became a holder would
+  /// see both roles: it goes to the end of the [reserve].
+  void hopsTake(List<Neighbour> found, String Function(Neighbour n) nodeOf) {
+    for (final x in found) {
+      hops[neighbourKey(x)] = x;
+    }
+    final nodes = {for (final x in found) nodeOf(x)};
+    bool isHop(Neighbour n) => nodes.contains(nodeOf(n));
+    final later = [
+      ...reserve.where((n) => !isHop(n)),
+      ...reserve.where(isHop),
+    ];
+    reserve
+      ..clear()
+      ..addAll(later);
+  }
+
+  /// `adresse:port` of a holder -> the way its receipt came: a key of [hops],
+  /// or [kDirectWay].
+  final Map<String, String> via = {};
+
+  /// `adresse:port` of a holder -> the hops it was tried through.
+  final Map<String, Set<String>> tried = {};
+
+  /// The holders asked directly, and those a hop reported silent.
+  final Set<String> direct = {};
+  final Set<String> notReached = {};
+
+  /// Placed (§8.2): two nodes acknowledged, not both through the same hop —
+  /// unless this device has no second one ([oneHopOnly]).
+  bool get placedNow {
+    if (node < 2) return false;
+    if (oneHopOnly) return true;
+    final ways = {
+      for (final MapEntry(:key, :value) in acknowledged.entries)
+        value: via[key] ?? kDirectWay
+    };
+    return ways.values.contains(kDirectWay) || ways.values.toSet().length > 1;
+  }
+
+  /// At most one hop is possible: both receipts count through it (§8.2).
+  bool get oneHopOnly => hops.length < 2;
+
+  /// The next hop for the holder [n] at place [at] of the asked: the first
+  /// holder takes the first hop, the second the second (§8.2) — a hop that
+  /// brought a receipt already comes last. `null`: none is left. [reaches]:
+  /// see `PostBoxWay.reaches`.
+  Neighbour? nextHop(Neighbour n, bool Function(Neighbour hop) reaches) {
+    final k = neighbourKey(n);
+    final keys = hops.keys.toList();
+    if (keys.isEmpty) return null;
+    final place = asked.indexWhere((a) => neighbourKey(a) == k);
+    final from = (place < 0 ? 0 : place) % keys.length;
+    final order = [...keys.skip(from), ...keys.take(from)];
+    final used = via.values.toSet();
+    for (final h in [
+      ...order.where((h) => !used.contains(h)),
+      ...order.where(used.contains),
+    ]) {
+      if (tried[k]?.contains(h) ?? false) continue;
+      if (h != k && reaches(hops[h]!)) return hops[h];
+    }
+    return null;
+  }
 
   /// `adresse:port` of the holders whose transmission of the `0x30` has
   /// ended (`delivered`, `unconfirmed`, `refused`, `unreachable` — §11.3,
@@ -102,7 +180,7 @@ class DepositRun {
   /// nothing.
   void complete() {
     if (placed != null) return;
-    final p = node >= 2;
+    final p = placedNow;
     placed = p;
     result.complete((p, node));
   }
@@ -127,6 +205,9 @@ class CollectionRun {
   /// acknowledged for deletion when it arrives") — see [PieceTaken].
   final PieceTaken? onPiece;
 
+  /// Who learns that a conversation of this run has ended — see [HolderEnd].
+  final HolderEnd? onEnd;
+
   /// Per asked holder (`adresse:port`): its conversation. Only their
   /// answers count — until S385 every sender counted, and three foreign
   /// 0x34 ended a collection before a holder had answered (proposal
@@ -146,8 +227,11 @@ class CollectionRun {
   /// alone: nothing else of the collector depends on it.
   final Completer<List<Uint8List>> result = Completer();
 
-  CollectionRun(List<Neighbour> holders, List<Question> askedValues,
-      {this.keep = false, this.onPiece})
+  /// The way its caller named (§8.2).
+  final BoxWay way;
+
+  CollectionRun(List<Neighbour> holders, List<Question> askedValues, this.way,
+      {this.keep = false, this.onPiece, this.onEnd})
       : holder = [],
         ask = {for (final f in askedValues) asHex(f.value): f} {
     for (final n in holders) {
@@ -201,6 +285,13 @@ const int kDepositsAtMost = 1024;
 /// stays with its holder (§8.2).
 typedef PieceTaken = bool Function(Uint8List content, Neighbour holder);
 
+/// Called when conversation [t] has ended, after the transport's verdict on
+/// its holder's address (§11.3a) and before the run's future is heard — also
+/// for one that waited behind an unreachable holder, behind the conversation
+/// that found it so. Not when the node stops, and not for a question a full
+/// row never took. The one user is `node_collect_move_up.dart` (§8.2).
+typedef HolderEnd = void Function(Conversation t);
+
 /// How a conversation ended (§8.2 "collection ends").
 enum TalkEnd {
   /// The holder handed out the number it announced for every value
@@ -215,6 +306,10 @@ enum TalkEnd {
   /// this question; the next in its row goes out.
   quiet,
 
+  /// The hop it was asked through reported no answer (`0x27`, §8.2): it
+  /// counts as a failed address does.
+  notReached,
+
   /// Not answered and not counted: it waited behind a question whose holder
   /// was unreachable (§20.2), the holder's row was full ([kRowAtMost]), or
   /// the node stopped.
@@ -228,6 +323,21 @@ class Conversation {
   final CollectionRun of;
   final Neighbour holder;
   Conversation(this.of, this.holder);
+
+  /// The hop its packets go through (§8.2), `null`: directly; and the nodes
+  /// already taken as one.
+  Neighbour? hop;
+  final Set<String> tried = {};
+
+  /// Its hop failed: nothing it brought counts, except what was taken over.
+  void startAnew() {
+    quiet?.cancel();
+    hop = random = null;
+    ids.clear();
+    expected.clear();
+    handed.clear();
+    progressAtRequest = progress;
+  }
 
   /// The request identifiers (hex) sent to the holder for this question:
   /// the request and, after a quiet period without a task, the one further.

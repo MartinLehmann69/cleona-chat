@@ -45,8 +45,17 @@ import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/service/mycelium_device_records.dart';
 import 'package:cleona/core/service/mycelium_history_store.dart';
 import 'package:cleona/core/storage/prekey_store_db.dart' show PrekeyStoreDb;
+import 'package:cleona/core/storage/store_syncer.dart' show StoreSyncer;
+import 'package:mycelium/stores_durable.dart' as mycelium_durable;
 import 'package:cleona/core/service/port_mapping_setting.dart';
 import 'package:cleona/core/service/cover_reduce_setting.dart';
+import 'package:cleona/core/service/door_setting.dart';
+import 'package:cleona/core/link_io/system_proxy.dart' show systemProxyFor;
+import 'package:mycelium/door_entry.dart' show DoorEntry;
+import 'package:mycelium/host_door.dart' show HostDoor;
+import 'package:cleona/core/link_io/webrtc_door_ffi.dart' show WebrtcDoorNative;
+import 'package:mycelium/host_door_webrtc.dart' show HostWebrtcDoor;
+import 'package:mycelium/webrtc_door_entry.dart' show WebrtcDoorEntry;
 import 'package:cleona/core/service/bulk_cache_setting.dart';
 import 'package:cleona/core/update/binary_http_server.dart';
 import 'package:cleona/core/update/data_port_http.dart';
@@ -63,6 +72,8 @@ import 'package:mycelium/node_cover.dart' show NodeCover;
 import 'package:mycelium/node_collect_answered.dart' show NodeCollectAnswered;
 import 'package:mycelium/neighbour_evidence.dart' show NeighbourEvidence;
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_ended.dart' show MailboxEnded;
+import 'package:mycelium/mailbox_rotation.dart' show keyTakeoverGive;
 import 'package:mycelium/mailbox_start.dart';
 import 'package:mycelium/envelope.dart';
 import 'package:mycelium/history_store.dart' show historyStoreGive;
@@ -72,6 +83,7 @@ import 'package:mycelium/host.dart';
 import 'package:cleona/core/service/system_channel_seam.dart';
 import 'package:mycelium/host_stream.dart' show HostStreamOn;
 import 'package:mycelium/host_channel.dart' show HostChannel;
+import 'package:mycelium/node_outside.dart' show NodeOutside;
 import 'package:mycelium/trace.dart' show kErrorLinePrefix, kTraceLinePrefix;
 
 /// The contact does not carry all three keys — then there is no address,
@@ -284,7 +296,11 @@ Uint8List hostKey(String baseDir, Uint8List? masterSeed) =>
 /// The one-time prekeys go the same way (§4.5.3 area `prekeys`, §4.6):
 /// handed with the registration (`prekey_store_db.dart`), into the same
 /// store — never into a file beside it.
-MailboxDetails mailboxDetailsFor(CleonaService service) => prekeyStoreGive(
+///
+/// With them goes a change of the signing keys the last run stored and the
+/// mailbox did not take over (§4.5.4, `cleona_service_key_takeover.dart`).
+MailboxDetails mailboxDetailsFor(CleonaService service) => keyTakeoverGive(
+    prekeyStoreGive(
     historyStoreGive(
     MailboxDetails(
       mailboxDirectoryIn(service.profileDir),
@@ -304,7 +320,8 @@ MailboxDetails mailboxDetailsFor(CleonaService service) => prekeyStoreGive(
     DeliveryHistoryStore(() => service.store,
         log: CLogger.get('DeliveryHistory', profileDir: service.profileDir))),
     PrekeyStoreDb(() => service.store,
-        log: CLogger.get('Prekeys', profileDir: service.profileDir)));
+        log: CLogger.get('Prekeys', profileDir: service.profileDir))),
+    service.keyTakeoverForMailbox());
 
 /// The services per host — for the ONE readiness edge the host has
 /// (`Host.onReadiness`, one receiver). An `Expando`, because the host
@@ -416,6 +433,9 @@ Future<Host> hostStart({
         lastReadiness != ReadinessState.ready;
     lastReadiness = state;
     for (final d in List.of(attached)) {
+      // §25.4: the history, the time in state and the settling time are fed
+      // by this one event — every change of state or number, no clock.
+      d.statsCollector.noteReadiness(state.name, responding);
       if (intoReady) d.openFirstCollection();
       d.onStateChanged?.call();
     }
@@ -472,6 +492,9 @@ Future<Host> hostStart({
       () => RendezvousRelays.forNode(baseDir, onNote: report));
   final firstDetails = startStep(
       'first mailbox details', report, () => mailboxDetailsFor(first));
+  // S468 ST-1: a packet that promises storage waits until the stores of this
+  // process are on disk; the main loop never does (`store_syncer.dart`).
+  mycelium_durable.storesDurable = StoreSyncer.allDurable;
   final host = await Host.start(
     hostDirectory,
     key,
@@ -521,6 +544,21 @@ Future<Host> hostStart({
   // checks itself at every ask (`HostStream.reachable`: evidenced
   // reachability, §11.8a) and refuses without it. A phone never volunteers.
   host.stream.volunteer = bulkClass == BulkClass.desktop;
+  // §16.2.5 "Keepers", S459 E-11: a phone keeps too, while an address family
+  // of it is found open from outside and it is not in data-saving mode on a
+  // metered link — the test of a phone holder of lane 3 (D-30, D-32). Where
+  // the host finds a family open or gets a mapping granted (an edge, no
+  // clock), each attached identity tells the owners and admins of its groups
+  // and channels with the bit "keeps now" — a phone, and (S459 FS-1 a) a
+  // desktop with evidenced reachability too.
+  HostChannel.of(host.node)
+    ..phone = bulkClass == BulkClass.phone
+    ..serveAllowed = bulkServeAllowed ?? () => true;
+  host.node.onOwnKeeperShown = () {
+    for (final d in List.of(attached)) {
+      d.ownKeeperShown();
+    }
+  };
   // Measurement S447 K-1 (no behaviour): the keeper's parts once at start;
   // later lines only when they change (`host_channel.dart`).
   HostChannel.of(host.node).keeps();
@@ -548,18 +586,80 @@ Future<Host> hostStart({
   // from the start (default off).
   _switchPlace[host] = (baseDir: baseDir, key: key);
   host.node.coverStream.emptyReduce = coverReduceConfigured(baseDir, key);
+  // S457 A (E-17 A-F2): may this device be a quiet door on TCP 443 — read at
+  // every round of §11.8.2, never on a clock (`door_setting.dart`). Set before
+  // the first round ends: that waits for the call series.
+  // The caller's way out is the one the platform names (E-66 rule 1,
+  // `system_proxy.dart`). The door binds 443 itself or is none (E-33).
+  final door = HostDoor.of(host);
+  if (door != null) {
+    door.allowed =
+        () => doorAllowedNow(consent: doorConsentConfigured(baseDir, key));
+    door.proxyFor = systemProxyFor;
+    // D-176 (1), S457 E-34: public or private (device value, default public).
+    // A change of the own entries is the edge at which every identity hands
+    // a private door to its chosen contacts — at the end of a round, never on
+    // a clock (`cleona_service_door_for_contacts.dart`).
+    door.private = doorPrivateConfigured(baseDir, key);
+    door.onOwnChanged = () {
+      for (final d in List.of(attached)) {
+        d.privateDoorEdge();
+      }
+    };
+  }
+  // S461 (D-176 (2), E-20, E-24): the WebRTC door beside it — a consent of
+  // its own (UDP on the door's own port), the same platforms (never a phone,
+  // §31.1), the same public/private value. The stack is the native
+  // component of this build; without it (M-7: not yet built on this
+  // platform) nothing is handed in and the node neither listens nor knocks.
+  final webrtc = HostWebrtcDoor.of(host);
+  if (webrtc != null) {
+    webrtc.allowed = () =>
+        doorAllowedNow(consent: webrtcDoorConsentConfigured(baseDir, key));
+    webrtc.private = doorPrivateConfigured(baseDir, key);
+    final stack = WebrtcDoorNative.load(report: report);
+    if (stack != null) {
+      webrtc
+        ..sessionOpen = stack.sessionOpen
+        ..certificateMake = stack.certificateMake;
+    }
+    webrtc.onOwnChanged = () {
+      for (final d in List.of(attached)) {
+        d.privateDoorEdge();
+      }
+    };
+  }
   first.myceliumAttach(host.mailboxes.first);
   attached.add(first);
   for (final d in services.skip(1)) {
     serviceRegister(host, d);
   }
   // §16.0/§16.7 (S407 SK-4): the system channels — the edge "start" is
-  // the attachment, "a new neighbour" is this callback (the update adds
-  // its moment to it in [attachUpdateToService]), "network change" is
-  // [hostNetworkChanged] inside the one entry [networkChangeEdge].
-  host.onNewNeighbours = () => systemChannelsEdge(host);
+  // the attachment, "network change" is [hostNetworkChanged] inside the one
+  // entry [networkChangeEdge]. A new neighbour (this callback; the update
+  // adds its moment to it in [attachUpdateToService]) asks no stock (D-205),
+  // it only moves the own objects that still lack their holders.
+  // The same callback is the edge "new neighbour" of the posts on the
+  // shared key that are not placed yet (§16.2.5 "Delivery state", §8.2).
+  host.onNewNeighbours = () {
+    systemChannelsNewNeighbour(host);
+    sharedKeyResendEdge(host, report: report);
+  };
   systemChannelsAttach(host, first, report: report);
   return host;
+}
+
+/// §16.2.5 "Delivery state", §9.3: at the edges of §8.2 that collect
+/// nothing on the shared key — a new neighbour ([hostStart]) and the user
+/// opening the application (`service_daemon.dart`, `main.dart`) — every
+/// service on [host] deposits again what is not placed yet. ONE call per
+/// edge, no clock (working rule 5); without a resting post it sends
+/// nothing.
+void sharedKeyResendEdge(Host host, {void Function(String)? report}) {
+  for (final d in List.of(_servicesPerHost[host] ?? const <CleonaService>{})) {
+    unawaited(d.sharedKeyResendEdge().catchError(
+        (Object e) => report?.call('Shared key resend edge: $e')));
+  }
 }
 
 bool get _mobile => Platform.isAndroid || Platform.isIOS;
@@ -646,7 +746,9 @@ bool bulkServeAllowedNow() =>
 /// * start: setting `updateCarrier` asks (behind the start collection of
 ///   `Host.start` in the same sequence).
 /// * new neighbour: [Host.onNewNeighbours], set here — it calls [moment]
-///   like every other moment.
+///   like every other moment; there the manifest is not asked
+///   (`CleonaService.updateManifestAsk`, §26.5.4, D-202), only the target
+///   of an incomplete update is presented again (§26.6.1, S470 E-9).
 /// * network change: [networkChangeEdge] calls [moment] after the end of the
 ///   host part (S407-LB-P12: the moment is remembered here for that);
 /// * app open: the start paths call [moment] after the end of `collect`.
@@ -730,6 +832,13 @@ void serviceDeregister(Host host, CleonaService service,
   _servicesPerHost[host]?.remove(service);
   final p = service.myceliumDetach();
   if (p == null) return;
+  // §14.4, §14.7 Type 17, §15.8: a WIPED identity's mailbox serves nothing
+  // any more — no edge, no find, no collection, nothing entered into its
+  // closed store. Above all the last mailbox, which stays at the node below
+  // until the host stops (S459 L10S-6: a new neighbour re-dispatched for it,
+  // its prekeys read the retired store, exit 255). A service that only
+  // stops (`removeIdentity`) keeps its store and is not ended.
+  if (service.identity.storeRetired) p.end();
   // Lane 3 (S401): the collections of this identity end with its service —
   // also for the last mailbox, which stays at the node: nobody hears their
   // result any more, and nothing may be written into a profile folder that
@@ -962,6 +1071,96 @@ Future<bool> portMappingSet(Host host, bool on,
     lastAddresses: host.network.watch.last,
   );
 }
+
+/// S457 A: the user's consent to be a quiet door on W/LAN (default off).
+bool doorConsentSetting(Host host) {
+  final at = _switchPlace[host];
+  return at == null ? false : doorConsentConfigured(at.baseDir, at.key);
+}
+
+/// S457 A: whether this device listens as a door NOW — the effect, not the
+/// wish (a phone on the mobile network is one without consent; without
+/// evidenced reachability or a bindable 443 none is).
+bool doorActive(Host host) => HostDoor.of(host)?.listening ?? false;
+
+/// S457 A — ONLY from a user action, after the dialog with the firewall note.
+/// Takes effect at once: the door side of the round runs now (a user action
+/// is an edge; opening or closing the listener sends nothing).
+Future<bool> doorConsentSet(Host host, bool on) async {
+  final at = _switchPlace[host];
+  if (at == null) return false;
+  doorConsentConfigure(at.baseDir, at.key, on);
+  await HostDoor.of(host)?.round();
+  return true;
+}
+
+/// D-176 (1): whether the door is private (default public).
+bool doorPrivateSetting(Host host) {
+  final at = _switchPlace[host];
+  return at == null ? false : doorPrivateConfigured(at.baseDir, at.key);
+}
+
+/// D-176 (1) — ONLY from a user action. Takes effect at once for `.d` and
+/// `0x07` ([HostDoor.forLine]); the identities hand the private entries over
+/// or revoke them (their caller runs `privateDoorEdge` afterwards).
+bool doorPrivateSet(Host host, bool on) {
+  final at = _switchPlace[host];
+  if (at == null) return false;
+  doorPrivateConfigure(at.baseDir, at.key, on);
+  HostDoor.of(host)?.private = on;
+  HostWebrtcDoor.of(host)?.private = on; // S461: one value for both kinds
+  return true;
+}
+
+/// S461: the user's consent to be a WebRTC door (default off).
+bool webrtcDoorConsentSetting(Host host) {
+  final at = _switchPlace[host];
+  return at == null ? false : webrtcDoorConsentConfigured(at.baseDir, at.key);
+}
+
+/// S461: whether this device listens as a WebRTC door NOW (the effect).
+bool webrtcDoorActive(Host host) => HostWebrtcDoor.of(host)?.listening ?? false;
+
+/// S461: whether this build carries the browser stack (M-7: per platform).
+bool webrtcDoorAvailable(Host host) =>
+    HostWebrtcDoor.of(host)?.available ?? false;
+
+/// S461: the WebRTC door's own UDP port — what the consent dialog names.
+int? webrtcDoorPort(Host host) => HostWebrtcDoor.of(host)?.port;
+
+/// S461 — ONLY from a user action, after the dialog that names the UDP port.
+/// Takes effect at once: the door side of the round runs now.
+Future<bool> webrtcDoorConsentSet(Host host, bool on) async {
+  final at = _switchPlace[host];
+  if (at == null) return false;
+  webrtcDoorConsentConfigure(at.baseDir, at.key, on);
+  await HostWebrtcDoor.of(host)?.round();
+  return true;
+}
+
+/// S461: the own WebRTC entries to hand to chosen contacts NOW (219).
+List<WebrtcDoorEntry> privateWebrtcDoorOwn(Host host) {
+  final d = HostWebrtcDoor.of(host);
+  return d == null || !d.private ? const [] : d.own;
+}
+
+/// S461: private WebRTC doors from [source]; an empty list revokes them.
+void privateWebrtcDoorTake(Host host, String source, List<WebrtcDoorEntry> doors,
+        {DateTime? at}) =>
+    HostWebrtcDoor.of(host)?.privateTake(source, doors, at: at);
+
+/// The own door entries to hand to chosen contacts NOW: the door's entries
+/// while it listens and is private, else none (a revocation).
+List<DoorEntry> privateDoorOwn(Host host) {
+  final d = HostDoor.of(host);
+  return d == null || !d.private ? const [] : d.own;
+}
+
+/// Private doors from [source] (an identity and its contact) for the knock
+/// of this host; an empty list revokes them.
+void privateDoorTake(Host host, String source, List<DoorEntry> doors,
+        {DateTime? at}) =>
+    HostDoor.of(host)?.privateTake(source, doors, at: at);
 
 /// §12.7 "fewer empty cover packets on W/LAN": the stored wish (default off).
 bool coverReduceSetting(Host host) => host.node.coverStream.emptyReduce;

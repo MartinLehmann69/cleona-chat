@@ -596,9 +596,11 @@ Mitglieder, geht sie zum Einzelversand zurueck.
 
 ### Bilder in Gruppen und Kanaelen
 
-In den Einstellungen einer Gruppe oder eines Kanals legst du mit "Bilder
-immer laden" fest, ob Bilder sofort geladen werden oder erst, wenn du auf
-eines tippst.
+In den Einstellungen jedes Chats, jeder Gruppe und jedes Kanals findest du
+unter "Auto-Download Limits" dieselben Zeilen wie in den
+"Download-Einstellungen". Jede Zeile folgt zuerst dem Geraet; aenderst du sie,
+gilt deine Wahl nur in diesem Chat. Stellst du dort "Bilder" auf "Aus", laden
+Bilder erst, wenn du auf eines tippst.
 
 ### Mitglieder einladen
 
@@ -661,6 +663,16 @@ bestaetigt hast, dass du ueber 18 bist.
 
 Bei oeffentlichen Kanaelen kannst du festlegen, ob der Inhalt als "Nicht
 jugendfrei" eingestuft wird.
+
+**Wartezeit vor dem ersten oeffentlichen Kanal:** Um einen oeffentlichen Kanal
+zu erstellen, Inhalte zu melden oder in einer Jury mitzuentscheiden, braucht
+Cleona eine anonyme Registrierung. Sie entsteht, sobald du in den Einstellungen
+"Ich bin ueber 18" einschaltest, und wird erst wirksam, wenn andere Geraete im
+Netz sie bestaetigt haben. Das dauert in der Regel einige Minuten, manchmal bis
+zu einer halben Stunde. Schalte die Einstellung deshalb am besten frueh ein.
+Solange die Registrierung noch nicht wirksam ist, zeigen die Einstellungen
+unter "Registrierung fuer Melden und Jury" den Hinweis "Registriert, das Alter
+ist noch nicht bestaetigt" an.
 
 ### Inhalte melden
 
@@ -1133,9 +1145,13 @@ fuer das Geraet ein; die Sprache (automatisch oder fest) je Identitaet.
 
 ### Auto-Download
 
-Du kannst einstellen, ab welcher Groesse Medien automatisch heruntergeladen
-werden sollen. So kannst du zum Beispiel Bilder automatisch laden lassen, aber
-bei grossen Videos manuell entscheiden.
+In den "Download-Einstellungen" legst du je Art -- Bilder, Videos, Dateien,
+Sprachnachrichten -- fest, bis zu welcher Groesse Cleona von selbst laedt.
+Groessere Medien laden erst, wenn du darauf tippst. "Bilder ohne
+Groessenlimit" hebt die Grenze nur fuer Bilder auf. Im Mobilfunk laden von
+selbst nur kleine Bilder unter 256 KB, ausser du schaltest "Mobile Daten" ein.
+Steht "Bilder" auf "Aus", laedt kein Bild von selbst. In jedem Chat kannst du
+davon abweichen.
 
 ### Geraete
 

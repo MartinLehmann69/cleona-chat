@@ -40,6 +40,8 @@ import 'package:cleona/core/moderation/channel_report.dart';
 import 'package:cleona/core/moderation/channel_report_ledger.dart'
     show CreditedReport;
 import 'package:cleona/core/moderation/csam_objects.dart';
+import 'package:cleona/core/moderation/directory_entry.dart'
+    show carriedDirectoryEntryRefusal;
 import 'package:cleona/core/moderation/jury_selection.dart';
 import 'package:cleona/core/moderation/jury_vote.dart'
     show JuryCaseRef, JuryRoundRef;
@@ -224,7 +226,8 @@ PlausibilityCase? assemblePlausibilityCase({
 /// The next replacement round of a plausibility case — the rule of §16.4
 /// "Replacement rounds" ("only as long as at least 5 seats are open"),
 /// as `replacementRound` (B5) applies it to a case. Throws [StateError]
-/// below 5 open seats or candidates.
+/// below 5 open seats or candidates, and when the round would make the case
+/// larger than an object may be.
 PlausibilityCase plausibilityReplacementRound(PlausibilityCase c,
     {required int openSeats,
     required CandidateSet candidates,
@@ -232,6 +235,7 @@ PlausibilityCase plausibilityReplacementRound(PlausibilityCase c,
   if (openSeats < CaseRules.minOpenSeats) {
     throw StateError('fewer than ${CaseRules.minOpenSeats} seats open');
   }
+  if (openSeats > c.jurySize) throw ArgumentError('more seats than jurors');
   if (candidates.language != c.language ||
       candidates.period != c.day ||
       compareBytes(candidates.root, c.root) != 0) {
@@ -247,8 +251,12 @@ PlausibilityCase plausibilityReplacementRound(PlausibilityCase c,
   if (next.length < CaseRules.minOpenSeats) {
     throw StateError('fewer than ${CaseRules.minOpenSeats} candidates left');
   }
-  return c.withRounds(
+  final grown = c.withRounds(
       [...c.rounds, CaseRound(round, basis, _draw(candidates, next))]);
+  if (grown.bytes.length + 2 > kDurableObjectAtMost) {
+    throw StateError('larger than an object may be');
+  }
+  return grown;
 }
 
 Uint8List _pointOf(PlausibilityCase c, int round) => selectionPoint(
@@ -278,10 +286,8 @@ String? checkPlausibilityCase(PlausibilityCase c,
     SelectionPeriods? periods}) {
   if (compareBytes(c.appeal, appeal.hash) != 0) return 'names another appeal';
   if (!appeal.verify()) return 'appeal not valid';
-  if (compareBytes(c.channelId, appeal.channelId) != 0 ||
-      c.language != appeal.language) {
-    return 'channel or language not the appeal\'s';
-  }
+  final tie = _appealTie(c, appeal);
+  if (tie != null) return tie;
   if (!CaseRules.plausibleJurySize(c.jurySize)) return 'jurySize not plausible';
   if (c.rounds.first.drawn.length != c.jurySize) {
     return 'round 0 is not the nominal jury';
@@ -290,24 +296,75 @@ String? checkPlausibilityCase(PlausibilityCase c,
       (periods ?? SelectionPeriods.active).periodOf(appealMinute) != c.day) {
     return 'day is not the appeal\'s period';
   }
-  if (targetReports != null) {
-    final want = reporterDescriptionsOf(targetReports);
-    if (want.length != c.descriptions.length) return 'descriptions differ';
-    for (var i = 0; i < want.length; i++) {
-      if (want[i] != c.descriptions[i]) return 'descriptions differ';
-    }
-  }
+  final differ = _descriptionsRefusal(c, targetReports);
+  if (differ != null) return differ;
   return plausibilityDrawRefusal(c);
 }
 
-/// The part of [checkPlausibilityCase] that needs no appeal: `jurySize`
-/// plausible, round 0 the nominal jury, and every drawn juror a valid
-/// registration of the language with both flags, not excluded, drawn once,
-/// with its inclusion proof against the root, each round nearest-first to
-/// its H. `null`: valid. A phone that checks a plausibility verdict against
-/// the case it fetched (§16.4 "A verdict on a phone") runs this where it
-/// holds no appeal.
+/// The reports [appeal] is about, read by the hashes a held quorum object of
+/// its stage and report set names; `null` while one of them is not held. The
+/// hash binds each report's bytes, so neither an age nor the order nor the
+/// reporters' standing enters: every holder that holds them reads the same.
+List<CarriedReport>? appealedReports(CsamAppeal appeal,
+    Iterable<CsamQuorumObject> quorum, CsamReading reading) {
+  final set = bytesToHex(appeal.reportSet);
+  for (final q in quorum) {
+    if (q.stage != appeal.stage || bytesToHex(q.reportSet) != set) continue;
+    final out = <CarriedReport>[];
+    for (final h in q.reportHashes) {
+      final c = reading.report(h);
+      if (c == null || compareBytes(c.hash, h) != 0) return null;
+      out.add(c);
+    }
+    return out;
+  }
+  return null;
+}
+
+/// Why [c] does not belong to [appeal], or `null`: it names another appeal,
+/// another channel or language, or shows its jurors other descriptions than
+/// the appealed reports state. [targetReports] `null`: not all of them are
+/// held here, the descriptions stay unchecked.
+String? plausibilityAppealRefusal(PlausibilityCase c,
+        {required CsamAppeal appeal, List<CarriedReport>? targetReports}) =>
+    _appealTie(c, appeal) ?? _descriptionsRefusal(c, targetReports);
+
+String? _appealTie(PlausibilityCase c, CsamAppeal appeal) {
+  if (compareBytes(c.appeal, appeal.hash) != 0) return 'names another appeal';
+  if (compareBytes(c.channelId, appeal.channelId) != 0 ||
+      c.language != appeal.language) {
+    return 'channel or language not the appeal\'s';
+  }
+  return null;
+}
+
+String? _descriptionsRefusal(
+    PlausibilityCase c, List<CarriedReport>? targetReports) {
+  if (targetReports == null) return null;
+  final want = reporterDescriptionsOf(targetReports);
+  if (want.length != c.descriptions.length) return 'descriptions differ';
+  for (var i = 0; i < want.length; i++) {
+    if (want[i] != c.descriptions[i]) return 'descriptions differ';
+  }
+  return null;
+}
+
+/// The part of [checkPlausibilityCase] that needs no appeal: the size of an
+/// object, the carried directory entry (signed, of this channel, in the
+/// case's language — [carriedDirectoryEntryRefusal]), `jurySize` plausible,
+/// round 0 the nominal jury, and every drawn juror a valid registration of
+/// the language with both flags, not excluded, drawn once, with its
+/// inclusion proof against the root, each round nearest-first to its H.
+/// `null`: valid. It reads the case's bytes alone, so every holder decides
+/// alike: [csamCheck] runs it at admission, and a phone that checks a
+/// plausibility verdict against the case it fetched (§16.4 "A verdict on a
+/// phone") where it holds no appeal. Not checked here: whether the root is
+/// that of the real registrations, and the tolerance against the own view.
 String? plausibilityDrawRefusal(PlausibilityCase c) {
+  if (c.bytes.length + 2 > kDurableObjectAtMost) return 'too large';
+  final entryRefusal = carriedDirectoryEntryRefusal(c.channelEntry,
+      channelId: c.channelId, language: c.language);
+  if (entryRefusal != null) return entryRefusal;
   if (!CaseRules.plausibleJurySize(c.jurySize)) return 'jurySize not plausible';
   if (c.rounds.first.drawn.length != c.jurySize) {
     return 'round 0 is not the nominal jury';
@@ -412,7 +469,10 @@ PlausibilityVerdict plausibilityVerdictOf(SeatState s) => switch (s.outcome) {
 /// case it names (`null`: nothing). [appealOf] gives the held appeal the
 /// case names; without it the case is checked by its draw alone
 /// ([plausibilityDrawRefusal]) — the verdict names the appeal by hash, the
-/// case too, and both must agree.
+/// case too, and both must agree. [appealedReportsOf] gives the reports of
+/// that appeal where all are held ([appealedReports]): a verdict over a case
+/// that showed its jurors other descriptions is refused with it, so that it
+/// does not count once the case has left.
 ///
 /// A "plausible" without votes carries no proof and names no round: valid
 /// structurally, its age decides (`HeldCsamDesk`). Anything at hand that is
@@ -421,6 +481,7 @@ VerdictWithCaseResult checkPlausibilityVerdictWithCase({
   required Uint8List verdictBody,
   required Uint8List? fetchedCase,
   CsamAppeal? Function(Uint8List appealHash)? appealOf,
+  List<CarriedReport>? Function(CsamAppeal appeal)? appealedReportsOf,
   SelectionPeriods? periods,
 }) {
   final v = PlausibilityVerdictObject.parse(verdictBody);
@@ -450,7 +511,10 @@ VerdictWithCaseResult checkPlausibilityVerdictWithCase({
   final appeal = appealOf?.call(c.appeal);
   final refusal = appeal == null
       ? plausibilityDrawRefusal(c)
-      : checkPlausibilityCase(c, appeal: appeal, periods: periods);
+      : checkPlausibilityCase(c,
+          appeal: appeal,
+          targetReports: appealedReportsOf?.call(appeal),
+          periods: periods);
   if (refusal != null) return VerdictWithCaseResult.invalid('case: $refusal');
   // The rings and the core hash do not depend on minutes.
   final ref = plausibilityCaseRef(c,
@@ -570,6 +634,11 @@ class CsamState {
   /// implies (`impliedTempHideHash`) — fetch it.
   final Uint8List? missingTempHide;
 
+  /// The held temp-hide objects and quorum proofs (hex of the hash) checked
+  /// whole for this answer and found not valid here, so that who asked needs
+  /// no second check. Filled by the desk.
+  final Set<String> notValid;
+
   const CsamState(this.stage,
       {this.hiddenUntilMinute,
       this.appealOpenUntilMinute,
@@ -578,9 +647,11 @@ class CsamState {
       this.quorumProof,
       this.missingReports = const [],
       this.missingCases = const [],
-      this.missingTempHide});
+      this.missingTempHide,
+      this.notValid = const {}});
 
-  CsamState _withMissing(List<Uint8List> reports, List<Uint8List> cases) =>
+  CsamState _withMissing(List<Uint8List> reports, List<Uint8List> cases,
+          Set<String> notValid) =>
       CsamState(stage,
           hiddenUntilMinute: hiddenUntilMinute,
           appealOpenUntilMinute: appealOpenUntilMinute,
@@ -589,7 +660,8 @@ class CsamState {
           quorumProof: quorumProof,
           missingReports: List.unmodifiable(reports),
           missingCases: List.unmodifiable(cases),
-          missingTempHide: missingTempHide);
+          missingTempHide: missingTempHide,
+          notValid: Set.unmodifiable(notValid));
 
   /// Whether search hides the channel.
   bool get hidden => switch (stage) {
@@ -606,6 +678,15 @@ class CsamState {
   bool get appealable =>
       stage == CsamStage.tempHidden || stage == CsamStage.extendedHidden;
 
+  /// Whether a timely appeal of the stage that runs now is held. Each of
+  /// the two windows has its own right of appeal (§16.6 "Right of appeal
+  /// and deadline"): a rejected appeal of stage 2 is none of stage 3.
+  bool get appealFiled {
+    final target = quorumProof ?? tempHide;
+    return target != null &&
+        appeals.any((a) => a.appeal.stage == target.stage);
+  }
+
   /// What the UI shows (B13) — the answer of `get_channel_moderation_info`.
   Map<String, dynamic> toJson() => {
         'stage': stage.name,
@@ -616,7 +697,7 @@ class CsamState {
         if (appealOpenUntilMinute != null)
           'appealOpenUntilMs':
               appealOpenUntilMinute! * Duration.millisecondsPerMinute,
-        'appealFiled': appeals.isNotEmpty,
+        'appealFiled': appealFiled,
         'appeals': [
           for (final a in appeals)
             {'stage': a.appeal.stage, 'verdict': a.verdict.name},
@@ -762,6 +843,13 @@ String csamEventLine(String event, Uint8List channelId,
       ...fields,
     });
 
+/// The line where [q] was found valid here for the first time.
+String csamReportsSeenLine(CsamQuorumObject q) =>
+    csamEventLine('reports-seen', q.channelId, {
+      'object': bytesToHex(q.hash).substring(0, 16),
+      'reports': q.reportHashes.length,
+    });
+
 // ── THE DESK THE SERVICE ASKS ───────────────────────────────────────────────
 
 enum CsamAppealOutcome {
@@ -815,6 +903,22 @@ class HeldCsamDesk implements CsamProcedureDesk {
   final void Function(ModerationObject object) deposit;
 
   final void Function(String line) log;
+
+  /// Whether the held plausibility verdict with this hash was checked whole
+  /// against its case on this device (`ModerationStore.isChecked`): the case
+  /// leaves after its retention, the verdict stays (§16.4 "Procedure
+  /// duration").
+  final bool Function(Uint8List verdictHash)? isChecked;
+
+  /// Whether the held temp-hide object or quorum proof with this hash was
+  /// valid here once, and where that is remembered
+  /// (`ModerationStore.quorumSeen`, `markQuorumSeen` — whether it is new).
+  final bool Function(Uint8List objectHash)? seen, markSeen;
+
+  /// The language of the held directory entry of a channel (§16.6: "The
+  /// language follows from the channel's directory entry"), `null`: none
+  /// held.
+  final String? Function(Uint8List channelId)? languageOf;
   final CsamPeriods? periods;
   final JuryPeriods? juryPeriods;
 
@@ -829,9 +933,34 @@ class HeldCsamDesk implements CsamProcedureDesk {
     required this.signerOf,
     required this.deposit,
     required this.log,
+    this.isChecked,
+    this.seen,
+    this.markSeen,
+    this.languageOf,
     this.periods,
     this.juryPeriods,
   });
+
+  /// Which plausibility cases count for [appeal] — the one answer for the
+  /// verdict, the own case and the jurors it blocks
+  /// ([plausibilityAppealRefusal]). The reports are read once per appeal,
+  /// not once per case.
+  bool Function(PlausibilityCase c) countsFor(
+      CsamAppeal appeal, Iterable<CsamQuorumObject> quorum) {
+    late final reports = appealedReports(appeal, quorum, reading);
+    return (c) =>
+        _appealTie(c, appeal) == null &&
+        plausibilityAppealRefusal(c, appeal: appeal, targetReports: reports) ==
+            null;
+  }
+
+  /// Whether [v] stands without its case: checked against it here while it
+  /// was held, and none of its procedure is among [cases] any more.
+  bool settled(PlausibilityVerdictObject v, Iterable<PlausibilityCase> cases) {
+    if (!(isChecked?.call(v.hash) ?? false)) return false;
+    final id = bytesToHex(v.caseId);
+    return !cases.any((c) => bytesToHex(c.roundZeroHash) == id);
+  }
 
   ({
     List<Aged<CsamQuorumObject>> quorum,
@@ -872,8 +1001,10 @@ class HeldCsamDesk implements CsamProcedureDesk {
     );
   }
 
-  /// The verdict of the proceeding [appeal] convened, from its earliest
-  /// held plausibility case:
+  /// The verdict of the proceeding [appeal] convened. A "fabricated" whose
+  /// case has left after it was checked here ([settled]) holds. Otherwise
+  /// from the earliest held plausibility case that belongs to the appeal
+  /// ([countsFor]):
   /// 1. a held "fabricated" verdict object that checks whole against the
   ///    case — what a phone, which holds no votes, goes by (F-33 a);
   /// 2. a held "plausible" with proof that checks whole against the case —
@@ -885,7 +1016,8 @@ class HeldCsamDesk implements CsamProcedureDesk {
   ///    ([plausibilityVerdictOf]) — the verdict object "plausible" without
   ///    votes adds nothing a device could not tell from the case's age, so
   ///    it is not needed here.
-  /// Without a case the proceeding runs until the appeal's age + the
+  /// Without a case a proven "plausible" that is [settled] holds; otherwise
+  /// the proceeding runs until the appeal's age + the
   /// procedural deadline and then counts as "plausible" (the inconclusive
   /// expiry of the 30-day wall clock, §16.6 — question in report
   /// S444-BAU-B9); a "fabricated" verdict naming a case this device does
@@ -894,6 +1026,7 @@ class HeldCsamDesk implements CsamProcedureDesk {
       Aged<CsamAppeal> appeal,
       List<Aged<PlausibilityCase>> cases,
       List<Aged<PlausibilityVerdictObject>> verdicts,
+      List<Aged<CsamQuorumObject>> quorum,
       int atMinute,
       List<Uint8List> missingCases) {
     final jp = juryPeriods ?? JuryPeriods.active;
@@ -912,16 +1045,25 @@ class HeldCsamDesk implements CsamProcedureDesk {
             v.ageMinute <= atMinute)
           v.object,
     ];
+    final heldCases = [for (final x in cases) x.object];
+    if (fabricated.any((v) => settled(v, heldCases))) {
+      return PlausibilityVerdict.fabricated;
+    }
+    final counts =
+        countsFor(appeal.object, [for (final q in quorum) q.object]);
     // The earliest held case of the appeal starts the procedure; of that
     // procedure the object with the most rounds is the case as it stands
     // (each replacement round is an object of its own, plan S444 K4), and
     // each round starts at the age of the object that added it.
     Aged<PlausibilityCase>? first;
     for (final x in cases) {
-      if (bytesToHex(x.object.appeal) != appealHex) continue;
+      if (!counts(x.object)) continue;
       if (first == null || x.ageMinute < first.ageMinute) first = x;
     }
     if (first == null) {
+      if (provenPlausible.any((v) => settled(v, heldCases))) {
+        return PlausibilityVerdict.plausible;
+      }
       for (final v in [...fabricated, ...provenPlausible]) {
         missingCases.add(v.caseHash);
       }
@@ -973,20 +1115,39 @@ class HeldCsamDesk implements CsamProcedureDesk {
     final s = _sorted();
     // F-34 a: a temp-hide object or quorum proof counts only once every
     // report it names is held, valid, aged and in order; one with a report
-    // missing waits for it, one that does not hold is ignored.
+    // missing waits for it, one that does not hold is ignored. So does one
+    // whose reporters are not all qualified by the registrations held here.
+    // Once valid here it stays valid. One in another language than the held
+    // directory entry's, and an appeal against it, has no effect.
     final ch = bytesToHex(channelId);
+    final language = languageOf?.call(channelId);
+    bool inLanguage(String l) => language == null || l == language;
     final counting = <Aged<CsamQuorumObject>>[];
     final missingReports = <String, Uint8List>{};
+    final unregistered = <String>{}, unqualified = <String>{};
+    final notValid = <String>{};
     for (final x in s.quorum) {
       if (bytesToHex(x.object.channelId) != ch) continue;
+      if (!inLanguage(x.object.language)) continue;
+      if (seen?.call(x.object.hash) ?? false) {
+        counting.add(x);
+        continue;
+      }
       final r = checkCsamQuorumObject(x.object, reading: reading);
+      if (!r.valid) notValid.add(bytesToHex(x.object.hash));
       switch (r.status) {
         case CsamProofStatus.valid:
           counting.add(x);
+          if (markSeen?.call(x.object.hash) ?? false) {
+            log(csamReportsSeenLine(x.object));
+          }
         case CsamProofStatus.reportMissing:
           for (final h in r.missing) {
             missingReports[bytesToHex(h)] = h;
           }
+        case CsamProofStatus.reportersUnproven:
+          unregistered.addAll(r.unregistered.map(bytesToHex));
+          unqualified.addAll(r.unqualified.map(bytesToHex));
         case CsamProofStatus.refused:
           break;
       }
@@ -996,18 +1157,22 @@ class HeldCsamDesk implements CsamProcedureDesk {
       channelId: channelId,
       tempHides: counting,
       proofs: counting,
-      appeals: s.appeals,
+      appeals: [
+        for (final a in s.appeals)
+          if (inLanguage(a.object.language)) a,
+      ],
       authorized: (signer) => authorized(channelId, signer),
       verdictOf: (a) =>
-          _verdict(a, s.cases, s.verdicts, atMinute, missingCases),
+          _verdict(a, s.cases, s.verdicts, s.quorum, atMinute, missingCases),
       atMinute: atMinute,
       periods: periods,
-    )._withMissing(missingReports.values.toList(), missingCases);
+    )._withMissing(missingReports.values.toList(), missingCases, notValid);
     final key = ch;
     final tempHideMissing = state.missingTempHide == null ? 0 : 1;
     final missingNow = '${state.missingReports.length}/'
-        '${state.missingCases.length}/$tempHideMissing';
-    if ((_lastMissing[key] ?? '0/0/0') != missingNow) {
+        '${state.missingCases.length}/$tempHideMissing/'
+        '${unregistered.length}/${unqualified.length}';
+    if ((_lastMissing[key] ?? '0/0/0/0/0') != missingNow) {
       _lastMissing[key] = missingNow;
       log(csamEventLine('missing', channelId, {
         'reports': state.missingReports.length,
@@ -1015,6 +1180,8 @@ class HeldCsamDesk implements CsamProcedureDesk {
         'tempHide': tempHideMissing == 0
             ? '-'
             : bytesToHex(state.missingTempHide!).substring(0, 16),
+        'registrations': unregistered.length,
+        'unqualified': unqualified.length,
         'minute': atMinute,
       }));
     }

@@ -14,6 +14,12 @@ import 'package:mycelium/publisher_lookup.dart' show cardFromPublisher;
 import 'package:mycelium/memory.dart' show Contact;
 import 'package:mycelium/card.dart';
 import 'package:mycelium/card_text_key.dart' show cardReadsPrekeys;
+import 'package:mycelium/card_stable.dart' show cardStableNodes;
+import 'package:mycelium/card_door.dart' show cardDoors;
+import 'package:mycelium/card_webrtc_door.dart' show cardWebrtcDoors;
+import 'package:mycelium/host_door.dart' show HostDoor;
+import 'package:mycelium/host_door_webrtc.dart' show HostWebrtcDoor;
+import 'package:mycelium/host_stable.dart' show HostStable;
 import 'package:mycelium/node_outside.dart';
 import 'package:mycelium/node_join.dart';
 import 'package:mycelium/node_join_plea.dart';
@@ -22,6 +28,7 @@ import 'package:mycelium/node_helpers.dart' show outTheSegment;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_outbound.dart';
 import 'package:mycelium/mailbox_crossing.dart';
+import 'package:mycelium/mailbox_pair_contact.dart';
 import 'package:mycelium/mailbox_first_contact.dart';
 import 'package:mycelium/invitation_way_in.dart' show MailboxWayIn;
 import 'package:mycelium/envelope.dart' show Address;
@@ -171,6 +178,9 @@ extension MailboxInvitation on Mailbox {
     // the relay lists of cards it has read") — it has been read here, no matter
     // how the join turns out.
     host.relayRemember(card.relay);
+    host.stableRemember(cardStableNodes(card)); // S457 stage 1: `.a`, source 3
+    HostDoor.of(host)?.remember(cardDoors(card)); // S457 A: `.d`, kept for an edge
+    HostWebrtcDoor.of(host)?.remember(cardWebrtcDoors(card)); // S461: `.w` likewise
     // ALL addresses of the card become neighbours (§11.8 source 3: "the
     // addresses and relays carried in the card") — IMMEDIATELY, not only after
     // a successful join: precisely whoever does not reach the inviter directly
@@ -253,6 +263,7 @@ extension MailboxInvitation on Mailbox {
       throw MailboxError('Join did not come about '
           '(the issuer did not take the request)');
     }
+    joinsSupersede(current, result); // §15.4: the issuer answers only this one (S459 INVR-2)
     // Proposal E: the request is out — the join survives a restart until
     // the answer (3) comes (`mailbox_first_contact.dart`). Answered already
     // (the answer can overtake a lost end mark): nothing to restore.
@@ -318,6 +329,7 @@ extension MailboxInvitation on Mailbox {
     report?.call('TRACE contact ${identifierFrom(counterpart).substring(0, 8)} '
         'from its card: keys ${card.readsKeys}, stamps ${card.readsStamps}, '
         'prekeys ${cardReadsPrekeys(card)}');
+    pairBecomesContact(counterpart, held: true); // §9.3: placings go first
     contactRemember(counterpart,
         ip: proof?.address,
         port: proof?.port,
@@ -352,8 +364,9 @@ extension MailboxInvitation on Mailbox {
     // joining side. Whoever already wrote before the join
     // should not wait until the next start. WITHOUT a condition: §8.2 carries
     // even without any address, and `giveUpAgain` knows the case
-    // (`mailbox_outbound.dart`, finding B-2).
-    giveUpAgain(only: counterpart);
+    // (`mailbox_outbound.dart`, finding B-2). A former group pair's placed
+    // messages go too, sealed anew (§9.3, D-221, `mailbox_pair_contact.dart`).
+    if (!pairContactStands(counterpart)) giveUpAgain(only: counterpart);
     // If the answer came from OUTSIDE the own segment, then someone stands there
     // right now who can say how one looks from outside oneself —
     // and that is the only way to get to the own public address.

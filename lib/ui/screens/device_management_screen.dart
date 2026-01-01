@@ -24,6 +24,14 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
   List<DeviceRecord> _devices = [];
   String _localDeviceId = '';
 
+  /// The answer to "Re-key identity" is still owed (S472-N29): the button is
+  /// locked, so that a second press does not start a second request.
+  bool _rotating = false;
+
+  /// The answer to "Lock out" is still owed (S472-NEU-14): no second
+  /// request, and the buttons say that one is running.
+  bool _lockingOut = false;
+
   /// §7.5: redraws the "time remaining" text on any pending rotation-approval
   /// card every second. Purely a display tick — [CleonaAppState] owns the
   /// actual pending-request state (see [_ticker]'s doc for why this screen
@@ -176,6 +184,7 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
   }
 
   void _showRevokeDialog(DeviceRecord device) {
+    if (_rotating || _lockingOut) return;
     final locale = AppLocale.read(context);
     showDialog(
       context: context,
@@ -204,15 +213,21 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
               backgroundColor: Theme.of(ctx).colorScheme.error,
             ),
             onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
               Navigator.of(ctx).pop();
-              final started =
-                  await widget.service.revokeDevice(device.deviceId);
+              setState(() => _lockingOut = true);
+              final bool started;
+              try {
+                started = await widget.service.revokeDevice(device.deviceId);
+              } finally {
+                if (mounted) setState(() => _lockingOut = false);
+              }
               if (!mounted) return;
               // R-6: the lock-out did not begin — a device of the set names
               // no signing key, so no co-signing round can be opened. Said
               // plainly instead of a silent no-op.
               if (!started) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                messenger.showSnackBar(SnackBar(
                     content:
                         Text(locale.get('device_revoke_not_started'))));
               }
@@ -310,12 +325,31 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
                 backgroundColor: Theme.of(ctx).colorScheme.error,
               ),
               onPressed: controller.text.trim().toUpperCase() == confirmWord.toUpperCase()
-                  ? () {
+                  ? () async {
+                      final messenger = ScaffoldMessenger.of(context);
                       Navigator.of(ctx).pop();
-                      widget.service.rotateIdentityKeys();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(locale.get('device_key_rotation_started'))),
-                      );
+                      setState(() => _rotating = true);
+                      final KeyRotationResult r;
+                      try {
+                        r = await widget.service.rotateIdentityKeys();
+                      } finally {
+                        if (mounted) setState(() => _rotating = false);
+                      }
+                      if (!mounted) return;
+                      final text = switch (r.outcome) {
+                        KeyRotationOutcome.rotated =>
+                          locale.get('device_key_rotation_started'),
+                        KeyRotationOutcome.waitsForDevices => locale.tr(
+                            'device_lockout_quorum',
+                            {'need': '${r.need}', 'have': '${r.have}'}),
+                        KeyRotationOutcome.notStarted =>
+                          locale.get('sys_action_failed'),
+                        KeyRotationOutcome.unknown => null,
+                      };
+                      if (text != null) {
+                        messenger.showSnackBar(SnackBar(content: Text(text)));
+                      }
+                      _refresh();
                     }
                   : null,
               child: Text(locale.get('device_key_rotation_execute')),
@@ -746,9 +780,17 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
                           if (!isThis) ...[
                             const SizedBox(width: 8),
                             TextButton.icon(
-                              onPressed: () => _showRevokeDialog(device),
-                              icon: Icon(Icons.logout, size: 16,
-                                  color: theme.colorScheme.error),
+                              onPressed: _rotating || _lockingOut
+                                  ? null
+                                  : () => _showRevokeDialog(device),
+                              icon: _lockingOut
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2))
+                                  : Icon(Icons.logout, size: 16,
+                                      color: theme.colorScheme.error),
                               label: Text(
                                 locale.get('device_revoke_button'),
                                 style: TextStyle(color: theme.colorScheme.error),
@@ -834,8 +876,15 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
                   ),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
-                    onPressed: _showKeyRotationDialog,
-                    icon: Icon(Icons.vpn_key, color: theme.colorScheme.error),
+                    onPressed: _rotating || _lockingOut
+                        ? null
+                        : _showKeyRotationDialog,
+                    icon: _rotating
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : Icon(Icons.vpn_key, color: theme.colorScheme.error),
                     label: Text(
                       locale.get('device_key_rotation_button'),
                       style: TextStyle(color: theme.colorScheme.error),

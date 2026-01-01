@@ -89,7 +89,7 @@ class DurableNode implements DurableTransport {
 
   /// The capability per channel for channels the system channels do not
   /// vouch for (S442 B1, owner E-9).
-  final DurableChannelCapability caps = DurableChannelCapability();
+  late final DurableChannelCapability caps = DurableChannelCapability(oneEach: (l) => oneAddressEach(this, l));
   final Map<String, int> _writtenOff = {};
   final Map<String, (int, int)> _perNamer = {};
 
@@ -162,7 +162,7 @@ class DurableNode implements DurableTransport {
     durableTraceHeard(this, report, ids, from);
     capable(from);
     for (final id in ids) {
-      caps.shown(id.channel, nodeKey(from)); // only a holder names one
+      capableFor(id.channel, from); // only a holder names one (D-207)
     }
     // §16.0 (S426 V1): a phone on a metered link fetches at the next edge or
     // opening, not at once; the naming is told to the stock either way.
@@ -173,12 +173,12 @@ class DurableNode implements DurableTransport {
     }
   }
 
-  /// [namer] named [id] (`0x05`/`0x96`; told to the stock first, S444 K1): fetch it unless
-  /// it is held, rejected, being fetched, of a kind the stock would not keep (S442 B1),
-  /// the namer is written off today, or its daily bound is reached. Held, known only from the
-  /// cover stream, < 2 witness keys: fetched once more from a namer not yet asked (§16.0).
-  void want(DurableId id, CardAddress namer) {
-    durableNamedBy(stock, [id], namer);
+  /// [namer] named [id] (`0x05`/`0x96`; told to the stock first, S444 K1), or [atEdge] it answered "same"
+  /// (own object lacking a foreign attestation, S459 AW-1 a; not told, its 0x94 writes nobody off): fetch
+  /// unless held, rejected, being fetched, of a kind not kept (S442 B1), written off, or at the day bound.
+  /// Held, cover stream only, < 2 witness keys: fetched once more from a namer not yet asked (§16.0).
+  void want(DurableId id, CardAddress namer, {bool atEdge = false}) {
+    if (!atEdge) durableNamedBy(stock, [id], namer);
     final att = durableCarriesAttestations(id.channel) ? durableAttestingOf(stock) : null;
     final again = stock.isHeldOrRejected(id), k = nodeKey(namer);
     if (fetcher.wanted(id) || again && !(att?.lacksAttestations(id, namer: k) ?? false)) return durableTraceWant(this, report, id, namer, 'skip held-complete', fetcher.wanted);
@@ -190,8 +190,8 @@ class DurableNode implements DurableTransport {
     if (count >= kNewObjectsPerNamerDay) return durableTraceWant(this, report, id, namer, 'skip day-bound');
     _perNamer[k] = (day, count + 1);
     if (again) att?.refetching(id, namer: k);
-    fetcher.want(id, namer);
-    durableTraceWant(this, report, id, namer, again ? 'fetch again' : 'fetch');
+    fetcher.want(id, namer, atEdge: atEdge);
+    durableTraceWant(this, report, id, namer, again ? (atEdge ? 'fetch again at edge' : 'fetch again') : 'fetch');
   }
 
   /// New objects taken from [namer] today (§16.7 bound).
@@ -274,21 +274,21 @@ class DurableNode implements DurableTransport {
           durableHolderOrder(holderOrder(),
               isContact: stock.isContactNode, capable: isCapable, failed: isFailed),
           channel,
-          caps.showed);
+          showedByNode);
 
   // ── DurableTransport ───────────────────────────────────────────────────
 
   @override
-  Stream<DepositEvent> deposit(int channel, Uint8List object) {
-    final candidates = holders(channel);
-    final d = DurableDeposit(channel, object, candidates,
+  Stream<DepositEvent> deposit(int channel, Uint8List object, {Set<String> acknowledged = const {}}) {
+    final candidates = [for (final h in holders(channel)) if (!acknowledged.contains(nodeKey(h))) h];
+    final d = DurableDeposit(channel, object, candidates, need: acknowledged.isEmpty ? kDepositPublished : 1,
         isContact: stock.isContactNode,
         send: (p, to) => send(p, to),
         silence: node.silence,
         capable: (k) => isCapableFor(channel, k),
         onHolder: (h, answered) =>
             answered ? capableFor(channel, h) : failedFor(channel, h),
-        onNotHeld: (h) => caps.failed(channel, nodeKey(h)),
+        onNotHeld: (h) => ownCapability(channel) && failedFor(channel, h),
         report: report,
         attesting: durableAttestingOf(stock),
         appendix: durableAppendixOf(stock));
@@ -311,7 +311,7 @@ class DurableNode implements DurableTransport {
   void channelOpened(int channel) => questions.opened(channel);
 
   @override
-  void edge() => questions.edge();
+  void edge() { channelEdge(); questions.edge(); }
 
   @override
   List<String> depositHolders() =>

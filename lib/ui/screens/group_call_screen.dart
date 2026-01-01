@@ -6,8 +6,6 @@ import 'package:cleona/core/calls/group_call_manager.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/platform/app_paths.dart';
-import 'package:cleona/core/service/cleona_service.dart'
-    show CleonaService, PeerCallMediaState;
 import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/ui/components/called_identity_label.dart';
@@ -57,20 +55,36 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   bool _autoPopScheduled = false;
   bool _showHealthDashboard = false;
 
-  /// The in-process service whose peer video states this screen listens to
-  /// (as `CallScreen._voiceCapableService`): `IpcClient` does not forward
-  /// `CALL_MEDIA_STATE`, and the desktop daemon has no video path anyway.
-  CleonaService? _mediaStateService;
+  /// The service whose peer video states this screen listens to (as
+  /// `CallScreen._voiceCapableService`): the in-process service, or on the
+  /// desktop the IPC client, which the daemon tells every change (S461 V-2).
+  ICleonaService? _mediaStateService;
 
   @override
   void initState() {
     super.initState();
-    if (widget.callInfo.state == GroupCallState.inCall) {
+    final state = widget.callInfo.state;
+    // S462 W4-1 measurement (34a.W04): when the screen's first frame is laid
+    // out, against the moment the screen was created (pushed).
+    final created = DateTime.now();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      CLogger.get('gui-input', profileDir: AppPaths.dataDir).info(
+          'group call screen first frame (state ${state.name}, '
+          '${DateTime.now().difference(created).inMilliseconds} ms after creation)');
+    });
+    // S462 W4-1: the same call clock already runs while it rings, so the
+    // missed-tick line below covers the ringing view too; the shown
+    // duration only counts once the call is accepted ([_counting]).
+    if (state == GroupCallState.inCall || state == GroupCallState.ringing) {
+      _counting = state == GroupCallState.inCall;
       _startDurationTimer();
     }
   }
 
   int _lastTick = 0;
+
+  /// Whether the call clock adds to [_duration] — only in the call itself.
+  bool _counting = false;
 
   void _startDurationTimer() {
     _lastTick = 0;
@@ -79,10 +93,11 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
       // stood still (Timer.tick counts the periods passed, not callbacks).
       if (t.tick - _lastTick > 1) {
         CLogger.get('gui-input', profileDir: AppPaths.dataDir).info(
-            'group call: UI isolate missed ${t.tick - _lastTick - 1} clock tick(s)');
+            'group call: UI isolate missed ${t.tick - _lastTick - 1} clock tick(s)'
+            '${_counting ? '' : ' while ringing'}');
       }
       _lastTick = t.tick;
-      if (!mounted) return;
+      if (!mounted || !_counting) return;
       setState(() {
         _duration += const Duration(seconds: 1);
       });
@@ -96,10 +111,9 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   }
 
   /// A participant announced its own video state (§17.5) — the tile shows
-  /// the reason instead of a frozen picture. Subscribed only on the
-  /// in-process service (see [_mediaStateService]).
+  /// the reason instead of a frozen picture (see [_mediaStateService]).
   void _wirePeerVideoState(ICleonaService? service) {
-    if (service is! CleonaService) return;
+    if (service == null) return;
     if (identical(_mediaStateService, service)) return;
     _mediaStateService = service;
     service.onPeerCallMediaStateChanged = (PeerCallMediaState state) {
@@ -169,8 +183,12 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
       }
     }
 
-    // Call just got accepted -> start timer
-    if (currentCall?.state == GroupCallState.inCall && _durationTimer == null) {
+    // Call just got accepted -> (re)start the clock from this moment, so the
+    // shown duration counts from the acceptance as before; a clock that ran
+    // while ringing (measurement only) is replaced.
+    if (currentCall?.state == GroupCallState.inCall && !_counting) {
+      _counting = true;
+      _durationTimer?.cancel();
       _startDurationTimer();
     }
 
@@ -588,7 +606,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   /// every group call; a tap switches the camera on (the first tap asks for
   /// the camera permission on Android) and the next one off again. The state
   /// shown is the service's, never a local guess (S399 V-1).
-  Widget _buildOwnVideoButton(AppLocale locale, CleonaService service) {
+  Widget _buildOwnVideoButton(AppLocale locale, ICleonaService service) {
     final sending = service.isGroupVideoSending;
     return _GroupCallButton(
       icon: sending ? Icons.videocam : Icons.videocam_off,
@@ -650,11 +668,12 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
             active: true,
             onPressed: null,
           )
-        // §17.5: no video path in this process (the desktop daemon) — the
-        // button says so and does nothing, instead of claiming a state.
+        // §17.5: no video path on this device — the button says so and does
+        // nothing, instead of claiming a state. The desktop has one since
+        // S461 V-1/V-2: its window carries the camera, the daemon reports
+        // `ownVideoAvailable` like an in-process service.
         else if (!(_callService(appState)?.currentGroupCall?.ownVideoAvailable ??
-                false) ||
-            _callService(appState) is! CleonaService)
+                false))
           _GroupCallButton(
             icon: Icons.videocam_off,
             label: locale.get('call_video_off_unknown'),
@@ -662,8 +681,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
             onPressed: null,
           )
         else
-          _buildOwnVideoButton(
-              locale, _callService(appState)! as CleonaService),
+          _buildOwnVideoButton(locale, _callService(appState)!),
         _GroupCallButton(
           icon: _speaker ? Icons.volume_up : Icons.volume_down,
           label: locale.get('group_call_speaker'),

@@ -38,6 +38,10 @@ import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_pair.dart';
 import 'package:mycelium/mailbox_group_pair.dart';
 import 'package:mycelium/mailbox_edge.dart';
+import 'package:mycelium/mailbox_rotation.dart';
+import 'package:mycelium/mailbox_start.dart' show MailboxDetails;
+import 'package:mycelium/day_key_notice.dart' show DayKeyNotice;
+import 'package:mycelium/mailbox_outbound.dart' show MailboxOutbound;
 import 'package:mycelium/where_are_you_answer.dart' show WhereAreYouAnswer;
 import 'package:mycelium/host.dart';
 import 'package:mycelium/neighbour_keys.dart' show NeighbourKeysContact;
@@ -85,6 +89,18 @@ extension HostCodes on Host {
     // at `suchContentSeal`.
     node.codeRoute.whereAreYouContent =
         (contact, from) => mailboxFor(from)?.whereAreYouContent(contact);
+    // S462 GJC-1 (§8.1 "Sender behaviour", §9.3): the recipient's codes
+    // arrived, and a sending whose step 3 left no packet goes again — its
+    // mailbox, the SENDING identity's (as with `pairFrom`), seals it anew:
+    // a day-key notice, else an open message of the history. S466 T-76P3-1
+    // (owner S466 E-6, §9.3): one whose post box copy is placed or still
+    // being placed goes on steps 1 and 3 only — the copy stands.
+    node.codeRoute.sendAgainSealed = (o) {
+      final p = mailboxFor(o.from);
+      if (p == null || p.dayKeyNoticeHeldNow(o.s)) return;
+      if (o.s.placed != false) return p.sendStepThreeHeldNow(o.to, o.s);
+      p.sendAgainHeldNow(o.to, o.s);
+    };
     // The opposite direction. Unlike when sending, the arriving
     // packet names NO identity — it only carries the code (proposal M). So
     // ask every mailbox until one has a contact that sends under
@@ -149,7 +165,7 @@ extension HostCodes on Host {
 
   /// What connects a newly admitted mailbox with steps 3 and 4.
   /// Called from `Host._admit`, once per mailbox.
-  void codesAdmit(Mailbox p) {
+  void codesAdmit(Mailbox p, MailboxDetails a) {
     p.underCodeSend = node.codeRoute.underCodeSend; // §8.1
     // §9.2 (proposal rule 5): the fixed neighbours ride sealed in every
     // message and acknowledgement of this identity, as IT names them (D3),
@@ -161,6 +177,7 @@ extension HostCodes on Host {
       // the identity's received memory says which copy came before.
       ..known = ((identifier) => p.histories.store.incomingKnown(identifier))
       ..onWhereAreYouAnswer = p.whereAreYouAnswered; // §8.1, D-76
+    if (keyTakeoverGiven(a) case final t?) p.rotationCatchUp(t); // §4.5.4
     p.dayKeyDistribute(); // §8.2, edge "mailbox registered"
     // EDGE: this mailbox brings codes along (contacts, invitations,
     // open joins). Without it the day cache of

@@ -167,6 +167,12 @@ extension CleonaServiceMycelium on CleonaService {
     // — the moment `resting` becomes `in transit`. The display state and
     // the start of the sender-side auto-delete deadline hang on it.
     p.onCarried = _myceliumMessageCarried;
+    // §9.2, §21.5.5: what an acknowledgement says about the display
+    // (`cleona_service_display_mark.dart`).
+    p.identity.messages.display = _ServiceDisplayMark(this);
+    p.onAcknowledged = _displayMarkCame;
+    p.contentName = _displayNameOf;
+    _acksOwedAttach(p); // §9.2: what the last run could not leave (S477 F-1)
     _myceliumOwnLineSync(); // the own device set (§14.7, D-37)
     // §14.7 Type 23 (D-99): the own devices carrying this identity join its
     // set; a changed identity list goes to the other own devices.
@@ -180,6 +186,13 @@ extension CleonaServiceMycelium on CleonaService {
     // §16.2.5: the nudge sink of this identity, the start edge (what is not
     // placed, collection), the capability notices owed.
     _skAttach(p);
+    // §18.4.2 option B (S457): the vote boxes are read and renewed at the
+    // collection edges of this node.
+    _polls.voteBoxAttach(p);
+    // §11.6a, D-176 (1): the private doors received in earlier runs go to the
+    // host's knock again (`cleona_service_door_for_contacts.dart`).
+    _privateDoorAttach(p);
+    _privateWebrtcDoorAttach(p); // S461: the private WebRTC doors likewise
     // §4.4.3 (S407-UMSCHLAG): group pairs read the tag again from the member
     // state; an own entry from before this release is renewed once.
     _pairTagAttach(p);
@@ -191,6 +204,8 @@ extension CleonaServiceMycelium on CleonaService {
     // §25.9 (S440 F13): the assistant's offer hangs on the end of the
     // router's answer at the host's edges — wired once per host.
     _natOfferAttach(p);
+    // §14.4 (S477 L-2): a key change the last run did not get to announce.
+    _rotationAnnounceOwed();
     onStateChanged?.call();
   }
 
@@ -200,10 +215,14 @@ extension CleonaServiceMycelium on CleonaService {
     final p = myceliumMailbox;
     myceliumMailbox = null;
     p?.onCarried = null; // the callback belongs to this run of the app
+    p?.identity.messages.display = null;
+    p?.onAcknowledged = null;
+    p?.contentName = null;
     _faceToFaceClock?.cancel(); // its invitations belong to that mailbox
     _faceToFaceClock = null;
     recoveryBox?.detach(); // its edges belong to that mailbox's node
     recoveryBox = null;
+    _polls.voteBoxDetach(); // its edges belong to that mailbox's node too
     return p;
   }
 
@@ -509,7 +528,8 @@ extension CleonaServiceMycelium on CleonaService {
     final p = myceliumMailbox;
     if (p == null) return null;
     final short = CleonaService._hexShort(recipientUserId);
-    if (contact == null) {
+    if (contact == null ||
+        _pairWhileRequestOpen(p, contact, messageType, groupId)) {
       // B-3 (§4.3, §16.2.2): a co-member who is not a contact is reached as
       // a GROUP PAIR — only with a group type naming a group the pair
       // carries (`cleona_service_group_pairs.dart`). Otherwise the leg has
@@ -582,7 +602,9 @@ extension CleonaServiceMycelium on CleonaService {
       // layer decides (`sendIfWay`); the app asks nothing before it.
       a = ephemeral
           ? mycelium.MailboxSignal(p).sendIfWay(identifier, frame)
-          : mycelium.MailboxOutbound(p).send(identifier, frame);
+          // A message goes before a waiting acknowledgement (§20.2).
+          : mycelium.MailboxOutbound(p).send(identifier, frame,
+              acknowledges: messageType == proto.MessageType.MT_DELIVERY_RECEIPT);
     } on mycelium.MailboxError catch (e) {
       _log.warn('mycelium:$typeName to $short — $e. Not sent.');
       return null;
@@ -595,6 +617,28 @@ extension CleonaServiceMycelium on CleonaService {
     // No delivery display: nothing waits for it, no state would ever change.
     if (ephemeral) return a;
     return _myceliumOutboundNote(a, messageIdHex, typeName, short, frame);
+  }
+
+  /// Whether a leg to [contact], with whom a contact request is still open,
+  /// goes over the group pair (S477 R4): the contact exists only after an
+  /// explicit acceptance (§15.5), so until then a co-member stays the group
+  /// pair it was (§4.3), for the group types naming a group the pair carries.
+  /// Without this the record of the request hid the pair.
+  ///
+  /// To a person WE asked (`pending_outgoing`) only once it has shown the bit
+  /// for private doors, which every version from 4.2.11 on shows and none
+  /// before it: 4.2.8 to 4.2.10 acknowledge the leg and then discard it at
+  /// their gate; on the other way it rests and goes out with the acceptance.
+  bool _pairWhileRequestOpen(mycelium.Mailbox p, ContactInfo contact,
+      proto.MessageType? messageType, Uint8List? groupId) {
+    if (groupId == null || !kGroupPairTypes.contains(messageType)) return false;
+    final hex = bytesToHex(contact.nodeId);
+    final open = contact.status == 'pending' ||
+        (contact.status == 'pending_outgoing' &&
+            capabilitiesOf(hex) & kCapPrivateDoor != 0);
+    return open &&
+        _myceliumKnownAddress(p, contact) == null &&
+        (p.groupPairOrNull(hex)?.groups.contains(bytesToHex(groupId)) ?? false);
   }
 
   /// Notes the outbound [a] of the message [messageIdHex] for the display.
@@ -694,7 +738,7 @@ extension CleonaServiceMycelium on CleonaService {
 
   /// A deletion reaches the delivery layer: the messages sent under
   /// [wireIdsHex] leave the mailbox's history, and the sending of every one
-  /// of them that is still open stops (`MailboxOutbound.forget`).
+  /// of them that is still open stops (`MailboxForget.forget`).
   ///
   /// WHY: the history keeps, per peer, the frame of every own message that
   /// is still OPEN — a row of its own in this identity's store, area
@@ -761,7 +805,7 @@ extension CleonaServiceMycelium on CleonaService {
     var forgotten = 0;
     for (final peer in peers) {
       try {
-        forgotten += mycelium.MailboxOutbound(p).forget(peer, (e) {
+        forgotten += mycelium.MailboxForget(p).forget(peer, (e) {
           if (keepOpenOwn && e.outgoing && e.open) return false;
           // Without a frame there is nothing to forget and nothing to
           // read: only an open own entry carries one.
@@ -1186,16 +1230,13 @@ extension CleonaServiceMycelium on CleonaService {
     // nothing"). Only exception: the answer to an own, still running join
     // with mutual requests (§15.5).
     final state = contact?.status;
-    final decided = state == 'accepted' ||
-        state == 'pending_outgoing' ||
-        (state == 'pending' &&
-            frame.messageType ==
-                proto.MessageType.MT_CONTACT_REQUEST_RESPONSE &&
-            _myceliumJoinRunsTo(contact!));
+    final decided = _myceliumDecided(frame, contact);
     // §15.7 (B-3, D-36): a GROUP PAIR is not an unknown party for a group
-    // type naming a group both belong to in the current member state.
+    // type naming a group both belong to in the current member state. An open
+    // request of the co-member changes nothing about that: it is no contact
+    // before the acceptance (§15.5; S477 R4). Blocked and deleted stay out.
     final viaGroupPair =
-        !decided && contact == null && _groupPairAdmits(frame, senderHex);
+        !decided && _myceliumGroupPairTakes(frame, senderHex, contact);
     if (!decided && !viaGroupPair) {
       final pair = myceliumMailbox?.groupPairOrNull(senderHex) != null;
       _log.warn('mycelium drop: ${frame.messageType.name} from '
@@ -1211,9 +1252,12 @@ extension CleonaServiceMycelium on CleonaService {
     if (viaGroupPair) trust = OuterSigStatus.verified;
     // The mailbox remembers the sender only HERE, with the app's decision
     // behind it (`MailboxInbound.inboundAccept` no longer does it for
-    // strangers) — and only proven (anchor).
+    // strangers) — and only proven (anchor). Not a group pair (§12.5): a
+    // mailbox contact without `s_AB` would hide the pair; the acceptance
+    // makes the contact (S477 R4). Its identifier is kept already (above).
     if (p != null &&
         hasAnchor &&
+        p.groupPairOrNull(mycelium.identifierFrom(e.from)) == null &&
         p.contactOrNull(mycelium.identifierFrom(e.from)) == null) {
       mycelium.MailboxInbound(p).inboundMark(e);
       // `inboundMark` keeps the delivery identifier in the received
@@ -1225,7 +1269,10 @@ extension CleonaServiceMycelium on CleonaService {
     // key changes (only from a SIGNED notice, never cleared) and the routine
     // rotation of a peer of 4.2.8/4.2.9 (exception a).
     if (p != null) {
+      // A probe standing in for 4.2.8/4.2.9 ([sharedKeyOff]) does not read
+      // the notice here either: no version reads this bit without showing it.
       if (!e.tagged &&
+          !sharedKeyOff &&
           frame.messageType == proto.MessageType.MT_CAPABILITY_NOTICE) {
         try {
           final n = proto.CapabilityNotice.fromBuffer(frame.payload);
@@ -1272,6 +1319,7 @@ extension CleonaServiceMycelium on CleonaService {
       ),
       wasDirect: false,
       receiptHeld: receiptHeld,
+      ackMarked: e.ackWithheld != null,
     );
     // D-152 (§16.2.2): not taken at the bound — no receipt, no mirror; the
     // sender sends it again (`_roleInboundTake`).
@@ -1285,7 +1333,8 @@ extension CleonaServiceMycelium on CleonaService {
     // they read the leaving over the own line and discard the post there
     // as well; a mirror would undo the leaving on them.
     if (verdict != GroupGateVerdict.discarded) {
-      _myceliumMirror(frame, e.content, e.identifier);
+      _myceliumMirror(frame, e.content, e.identifier,
+          signed: !e.tagged, keyProof: e.keyProof);
     } else if (frame.messageType ==
         proto.MessageType.MT_GROUP_MEMBERS_CHANGE) {
       // S419 diagnostics (smoke_twin_chat_config, section 11): logging only.
@@ -2002,6 +2051,7 @@ extension CleonaServiceMycelium on CleonaService {
           self: accept ? _myceliumIntroduction() : null);
       if (ok && accept) {
         contact.kemRotationAt = DateTime.fromMillisecondsSinceEpoch(a.who.state);
+        _saveContactRow(contact); // not every caller saves the list
         _distressTakenNote(a, bytesToHex(contact.nodeId)); // §13.4.3, §13.5.1
       }
       _log.event('mycelium CONTACT REQUEST ${bytesToHex(contact.nodeId).substring(0, 8)} '

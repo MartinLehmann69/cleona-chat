@@ -47,6 +47,8 @@ import 'package:mycelium/host_codes.dart';
 import 'package:mycelium/host_contact_seats.dart';
 import 'package:mycelium/host_memory.dart';
 import 'package:mycelium/host_network.dart';
+import 'package:mycelium/host_stable.dart' show standingOpen, stableWireUp;
+import 'package:mycelium/host_door.dart' show HostDoor, doorWireUp;
 import 'package:mycelium/neighbour_hints.dart' show HostNewNeighbour;
 
 class Host {
@@ -63,13 +65,11 @@ class Host {
 
   /// The most recently triggered run of source 4 (§11.9) — for probes.
   Future<void>? outsideRun;
-
   /// The codec side of `media.dart` — no route of its own; lane 3 is [bulk].
   late final MediaSender media;
 
   /// Lane 3 of §9.4: holder, sender, recipient (`host_media.dart`).
   late final HostMedia bulk;
-
   Host._(this.node, this._memory, this.report, this._relay);
 
   int get port => node.port;
@@ -172,7 +172,7 @@ class Host {
               ref?.mailboxFor(to) == null ? false : null,
           // EDGE: a new neighbour can be the route to a contact
           // for whom something is resting — AND it can itself hold something.
-          onNewNeighbours: (a, p) => ref?.newNeighbour([(a, p)]),
+          onNewNeighbours: (a, p) => ref?.foundByCall(a, p),
         );
       } on SocketException catch (e) {
         // The remembered port is held by a foreign program. Only
@@ -200,12 +200,11 @@ class Host {
             ip, port,
             confirmedAt: confirmedAt, source: NeighbourSource.externalRecords),
         report: report);
+    final standing = standingOpen(own, wg, report); // S457: before source 1
     w.network = HostNetwork(started, w._outside, wg, w.newNeighbour,
         (l) => w.outsideRun = l, report);
-    w.network.hints.invitationAddresses = () => [ // §11.8.3 source 3
-          for (final p in w._mailboxes.values)
-            for (final k in p.contacts) ...[...k.cardsAddresses, ...k.neighbours],
-        ];
+    stableWireUp(w, w._outside, standing); // §11.8.3 source 3, S457 stages 1–3
+    doorWireUp(w, w._outside, own); // S457 A: the quiet door (443)
     w.contactSeatsWireUp(); // §5.2 contact seats; §8.1 what the contacts learn
     unawaited((w.network.router..allowed = routerMapping).atEdge()); // edge start
     w._admit(started.main, g1, first);
@@ -219,8 +218,7 @@ class Host {
     for (final p in w._mailboxes.values) {
       p.giveUpAgain();
     }
-    // At start the call is usually not yet answered and there is nothing
-    // to collect here; without neighbours the call costs not a single packet.
+    // At start usually nothing to collect; without neighbours it costs no packet.
     w.node.onFirstCollection = onFirstCollection;
     unawaited(w.node.collect());
     // Source 4 when the call series is through (§11.8) — it waits for no holder.
@@ -271,6 +269,7 @@ class Host {
     bulk.stop(); // pieces in intake to disk
     DurableNode.of(node)?.stop(); // system channels (§16.0): no request waits
     await network.router.layDown(); // after the saves: may wait on the router (F-1)
+    await HostDoor.of(this)?.stop(); // S457 A: listener and tunnels
     await node.stop(); // begun transmissions leave whole first (R-1)
   }
 
@@ -278,7 +277,7 @@ class Host {
     final p = Mailbox(this, id, g, a);
     _mailboxes[p.ownIdentifier] = p;
     bulk.admit(p.ownIdentifier, a.directory, a.key); // lane 3, per identity
-    codesAdmit(p); // §8.1 code and registration, §8.2 day key
+    codesAdmit(p, a); // §8.1 code and registration, §8.2 day key
     return p;
   }
 

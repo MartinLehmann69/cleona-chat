@@ -110,6 +110,15 @@ class HistoryEntry {
   /// had acknowledged its deposit (file header, "PLACED IS REMEMBERED").
   final DateTime? placedAt;
 
+  /// Set once a placing of this open entry was undone ([History.placedClear]):
+  /// it did find a way, so the 14-day limit of §9.3 ("found no way") never
+  /// applies to it, whatever becomes of the new deposit.
+  final bool placedOnce;
+
+  /// The application's own name of the message, once its copy is dropped
+  /// ([History.copyDrop]): what an acknowledgement after that names (§9.2).
+  final Uint8List? name;
+
   HistoryEntry({
     required this.identifier,
     required this.outgoing,
@@ -117,6 +126,8 @@ class HistoryEntry {
     required this.instant,
     this.state,
     this.placedAt,
+    this.placedOnce = false,
+    this.name,
   }) {
     if (identifier.length != kIdentifierLength) {
       throw ArgumentError(
@@ -142,14 +153,16 @@ class HistoryEntry {
 
   /// The same entry with another state, another content or a placing.
   HistoryEntry _with(
-          {DeliveryState? state, Uint8List? content, DateTime? placedAt}) =>
+          {DeliveryState? state, Uint8List? content, DateTime? placedAt, Uint8List? name}) =>
       HistoryEntry(
+        name: name ?? this.name,
         identifier: identifier,
         outgoing: outgoing,
         content: content ?? this.content,
         instant: instant,
         state: state ?? this.state,
         placedAt: placedAt ?? this.placedAt,
+        placedOnce: placedOnce,
       );
 
   /// The same entry as a CLOSED or received one keeps it: identifier, time
@@ -219,7 +232,7 @@ class History {
   /// [e] as the history keeps it: an entry that is not open carries no
   /// content and no placing (file header).
   static HistoryEntry kept(HistoryEntry e) =>
-      e.open || (e.content.isEmpty && e.placedAt == null) ? e : e._bare();
+      e.open || (e.content.isEmpty && e.placedAt == null && !e.placedOnce) ? e : e._bare();
 
   /// All entries, in the order of arrival/sending (file header, "THE
   /// ORDER").
@@ -286,7 +299,8 @@ class History {
   /// The placing of the open entry [identifier] counts no longer: the
   /// message is sealed again under other keys (§4.5.4), and what the
   /// holders keep is the envelope before that. Until the new deposit is
-  /// placed the entry is again "neither acknowledged nor placed" (§9.3).
+  /// placed the entry is again "neither acknowledged nor placed" (§9.3) —
+  /// and remembers that it was placed ([HistoryEntry.placedOnce]).
   void placedClear(Uint8List identifier) {
     final idx = _entries.indexWhere((e) =>
         e.open && e.placedAt != null && _equal(e.identifier, identifier));
@@ -297,20 +311,38 @@ class History {
         outgoing: true,
         content: e.content,
         instant: e.instant,
-        state: e.state);
+        state: e.state,
+        placedOnce: true);
     _store.put(_peer, changed);
     _entries[idx] = changed;
+  }
+
+  /// The keys the placed open entries were sealed against go (§9.3: a batch
+  /// of a higher round). Their placing counts no longer — written BEFORE the
+  /// stock says so: after a crash in between, the start edge sends them
+  /// again as what is not placed. Only what an edge with `reseal` would send
+  /// as well: the copy is still kept. Returns how many.
+  int placingsUndo(DateTime now) {
+    var n = 0;
+    for (final e in openOutbounds.toList()) {
+      final at = e.placedAt;
+      if (at == null || e.content.isEmpty || now.difference(at) > kPlacedCopyKept) continue;
+      placedClear(e.identifier);
+      n++;
+    }
+    return n;
   }
 
   /// Drops the copy kept for sending again of the PLACED open entry
   /// [identifier] (§9.3; the caller decides when: [kPlacedCopyKept]). The
   /// entry stays open — `in transit` (§9.1) — with identifier, time and
-  /// placing. `false`, and nothing written, if there is no such copy.
-  bool copyDrop(Uint8List identifier) {
+  /// placing, and with its [name]. `false`, and nothing written, if there is
+  /// no such copy.
+  bool copyDrop(Uint8List identifier, [Uint8List? name]) {
     final idx = _entries.indexWhere((e) =>
         e.open && e.placedAt != null && _equal(e.identifier, identifier));
     if (idx == -1 || _entries[idx].content.isEmpty) return false;
-    final changed = _entries[idx]._with(content: Uint8List(0));
+    final changed = _entries[idx]._with(content: Uint8List(0), name: name);
     _store.put(_peer, changed);
     _entries[idx] = changed;
     return true;
