@@ -22,13 +22,17 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
 
   /// Draws the next generation here (owner, or the admin who recorded the
   /// change) and gives it to every member served on the shared key.
-  Future<void> _skNewGeneration(String gid) async {
+  /// [after]: the number of the generation in force when this device does
+  /// not hold it — the owner after a recovery takes it from its held
+  /// directory entry (§13.2.1 "draws the next generation").
+  Future<void> _skNewGeneration(String gid, {int after = 0}) async {
     final s = _skOrNew(gid);
     final today = _skToday();
     final g = chain.newGeneration();
     final w = chain.generationKey(g.root);
+    final last = s.current?.number ?? 0;
     final gen = SharedGeneration(
-      number: (s.current?.number ?? 0) + 1,
+      number: (after > last ? after : last) + 1,
       id: g.id,
       root: g.root,
       keeperKey: chain.keeperKey(g.root),
@@ -55,7 +59,7 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
       ..served = {
         for (final hex in roles.keys)
           if (hex != identity.userIdHex &&
-              (_skCapable(hex) || s.served.contains(hex)))
+              (_skCapableIn(gid, hex) || s.served.contains(hex)))
             hex
       };
     _skSave(s);
@@ -64,6 +68,26 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     await Future.wait([for (final hex in s.served.toList()) _skGive(s, gen, hex)]);
     _skSave(s);
     _skTwinSend(gid);
+  }
+
+  /// A member state was taken for [gid] (`_groupWaitingApply`, which every
+  /// path that takes a newer member state calls). The key delivery with
+  /// `W_g` and the role that lets this identity post travel as separate 1:1
+  /// deliveries in no guaranteed order: when `W_g` came first, the
+  /// certification it skipped then (no right to post yet) happens now
+  /// (S446, smoke_large_channel section 6). Idempotent.
+  void _skMemberStateTaken(String gid) {
+    final s = _sk(gid);
+    final gen = s?.current;
+    if (s == null || gen == null || sharedKeyOff) return;
+    if (gen.generationSeed == null || gen.certificate != null) return;
+    _skSelfCertify(s, gen);
+    if (gen.certificate == null) return;
+    _skSave(s);
+    _skTwinSend(gid);
+    _log.info('shared key ${_skShort(gid)}: generation ${gen.number} '
+        'certified after the member state named the right to post');
+    unawaited(_skOutResume(gid));
   }
 
   /// An owner or admin that holds `W_g` certifies an own author key for it.
@@ -147,7 +171,9 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     final s = _sk(gid);
     final gen = s?.current;
     if (s == null || gen == null || !s.on || sharedKeyOff) return null;
-    if (!_skRecords(gid) || !_skCapable(hex) || hex == identity.userIdHex) return null;
+    if (!_skRecords(gid) || !_skCapableIn(gid, hex) || hex == identity.userIdHex) {
+      return null;
+    }
     if (!again && (s.given[hex] == gen.key || s.served.contains(hex))) return null;
     if (!_skJoined(gid, hex)) return null;
     final today = _skToday();
@@ -180,7 +206,7 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     final gen = s?.current;
     final role = _skRoles(gid)[hex];
     if (s == null || gen == null || !s.on || gen.generationSeed == null) return;
-    if ((role != 'owner' && role != 'admin') || !_skCapable(hex)) return;
+    if ((role != 'owner' && role != 'admin') || !_skCapableIn(gid, hex)) return;
     await _skGive(s, gen, hex);
     _skSave(s);
   }
@@ -269,15 +295,20 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     final role = _skRoles(gid)[from];
     if (role != 'owner' && role != 'admin') {
       _log.warn('shared key delivery for ${_skShort(gid)} from '
-          '${_skShort(from)}, who is no owner or admin here — discarded');
-      _groupAuthorityRefused(gid);
+          '${_skShort(from)}, who is no owner or admin here — refused');
+      // §16.2.2 (D-152): the delivery names its epoch in its content
+      // (`_skEpoch`, the sender's membership epoch).
+      _roleRefused(gid, event,
+          named: d.membershipEpoch.toInt(), held: _skEpoch(gid), gate: true);
       return;
     }
     final s = _skOrNew(gid);
+    final epoch = d.membershipEpoch.toInt();
     if (d.pairwise) {
       s
         ..on = false
         ..served = {};
+      if (epoch > s.pairwiseEpoch) s.pairwiseEpoch = epoch;
       _skSave(s);
       _log.info('shared key ${_skShort(gid)}: back to pairwise legs');
       return;
@@ -315,13 +346,22 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
           ..keepers = [for (final k in d.keepers) Uint8List.fromList(k)]
           ..keepersVersion = d.keepersVersion;
       }
-      s
-        ..served = {
-          for (final h in d.served)
-            if (bytesToHex(Uint8List.fromList(h)) != identity.userIdHex)
-              bytesToHex(Uint8List.fromList(h))
-        }
-        ..on = true;
+      // A delivery older than the return to pairwise legs (same or earlier
+      // membership epoch) overtaken by it on the way: its keys stay for
+      // reading, the shared key stays off.
+      if (s.pairwiseEpoch == 0 || epoch > s.pairwiseEpoch) {
+        s
+          ..served = {
+            for (final h in d.served)
+              if (bytesToHex(Uint8List.fromList(h)) != identity.userIdHex)
+                bytesToHex(Uint8List.fromList(h))
+          }
+          ..on = true;
+      } else {
+        _log.info('shared key ${_skShort(gid)}: generation ${d.generation} '
+            '(epoch $epoch) after the return to pairwise legs (epoch '
+            '${s.pairwiseEpoch}) — kept for reading, stays off');
+      }
       s.adopt(gen);
     }
     if (gen == null) {
@@ -388,6 +428,9 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
         if (e.key != identity.userIdHex && (e.value == 'owner' || e.value == 'admin'))
           e.key
     ];
+    // §16.2.2 (D-152): the request carries the epoch in which this author
+    // may post, so that an owner or admin behind it waits for that state.
+    final roster = _roleRoster(gid);
     await Future.wait([
       for (final hex in to)
         sendToUser(
@@ -395,6 +438,8 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
           messageType: proto.MessageType.MT_SHARED_KEY_AUTHOR,
           payload: payload,
           groupId: hexToBytes(gid),
+          groupMembershipEpoch: roster.epoch,
+          groupMembershipHash: roster.hash,
         )
     ]);
   }
@@ -414,7 +459,13 @@ extension CleonaServiceSharedKeyKeys on CleonaService {
     final s = _sk(gid);
     final gen = s?.byHead(a.generation, Uint8List.fromList(a.generationId));
     if (s == null || gen == null || gen.generationSeed == null ||
-        !_skRecords(gid) || !_skMayPost(gid, from) || a.authorPk.length != 32) {
+        !_skRecords(gid) || a.authorPk.length != 32) {
+      return;
+    }
+    if (!_skMayPost(gid, from)) {
+      // §16.2.2 (D-152): an author of a newer member state than this device
+      // holds — the request waits for it.
+      _roleRefused(gid, event);
       return;
     }
     s.named[from] = bytesToHex(Uint8List.fromList(a.authorPk));

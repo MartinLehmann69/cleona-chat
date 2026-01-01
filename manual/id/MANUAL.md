@@ -115,6 +115,19 @@ tidak terbuka. Itu aturan Apple, bukan kekurangan Cleona.
    yang tidak dikenal (Android akan menanyakanmu secara otomatis).
 3. Ketuk "Pasang" dan tunggu hingga pemasangan selesai.
 
+**Ponsel Samsung: "Pemblokir otomatis" (Auto Blocker).** Jika Samsung-mu
+melaporkan bahwa aplikasi tak dikenal diblokir padahal kamu mengizinkan
+pemasangan, Pemblokir otomatis sedang aktif. Ia memblokir setiap aplikasi
+yang tidak berasal dari Play Store atau Galaxy Store -- pembaruan Cleona
+juga. Begini caranya:
+1. Buka Pengaturan, lalu "Keamanan dan privasi" (Security and privacy), lalu
+   "Pemblokir otomatis" (Auto Blocker); pada beberapa versi letaknya di bawah
+   "Pengaturan keamanan lainnya" (More security settings).
+2. Nonaktifkan Pemblokir otomatis.
+3. Pasang Cleona atau pembaruannya.
+4. Setelah itu kamu bisa mengaktifkan kembali Pemblokir otomatis. Untuk
+   setiap pembaruan berikutnya kamu harus mematikannya lagi sebentar.
+
 **iOS:**
 1. Buka tautan undangan TestFlight di iPhone-mu.
 2. Ketuk "Pasang". TestFlight adalah cara resmi Apple untuk membagikan
@@ -184,6 +197,152 @@ Android kamu mengonfirmasinya dengan kunci layarmu.
 Untuk mengobrol dengan seseorang, kamu harus menambahkan orang itu sebagai
 kontak lebih dulu. Ada beberapa cara untuk itu -- semuanya dijelaskan di
 bagian selanjutnya.
+
+**Mengatur penerusan port**
+
+Setelah pertama kali menjalankan aplikasi, ada baiknya kamu melihat
+router-mu. Pada komputer dan pada telepon di Wi-Fi rumah, kamu tidak
+sebaiknya melewatkan langkah ini.
+
+*Mengapa?* Pesan-pesanmu sampai juga tanpa penerusan port: Cleona
+membangun setiap koneksi dari perangkatmu, dan pesan untukmu berjalan
+melalui tetangga tetapmu. Tanpa penerusan, tidak ada yang bisa
+menjangkau kamu secara langsung dari luar. Itu ada akibatnya:
+
+- **Panggilan masuk** hanya menjangkau perangkat yang bisa dijangkau
+  dari luar.
+- **Kontakmu kehilangan tetangga tepercaya.** Sebagai tetangga
+  tetap, Cleona memilih perangkat milik kontakmu -- tetapi hanya
+  yang bisa dijangkau dari luar (lihat bab 14). Kalau milikmu
+  tidak, pesan-pesan kontakmu berjalan melalui perangkat lain di
+  jaringan.
+- **Grup besar:** Di grup dengan lebih dari 16 anggota, pesan untuk
+  semua disimpan oleh komputer pemilik, admin, dan anggota --
+  tetapi hanya komputer yang bisa dijangkau dari luar.
+- **Berkas besar:** Bagian berkas besar milik orang lain hanya
+  disimpan oleh perangkat yang bisa dijangkau dari luar (lihat
+  "Cache untuk media orang lain" di bab 13).
+- **Baterai dan jumlah data:** Tanpa penerusan, perangkatmu harus
+  menjaga jalan ke tetangganya tetap terbuka dengan paket kecil --
+  mula-mula setiap 30 detik (IPv4) dan setiap 60 detik (IPv6), sampai
+  Cleona mengukur berapa lama router-mu menjaga jalan terbuka dengan
+  sendirinya. Kalau portmu terbuka dari luar, paket-paket itu hilang.
+
+*Siapa yang terkena paling besar:*
+
+- **Komputer** dianggap di Cleona sebagai perangkat yang berjalan
+  terus-menerus. Jaringan paling bergantung pada mereka: sebagai
+  tetangga kontakmu, di grup besar dan untuk berkas besar. Komputer
+  tanpa penerusan tidak bisa mengambil alih satu pun dari itu.
+- **Telepon di Wi-Fi rumah** berada di belakang router yang sama
+  seperti komputermu. Tanpa penerusan mereka tidak bisa dijangkau
+  untuk panggilan masuk dan mengirim paket-paket penjaga jalan.
+- **Telepon di jaringan seluler:** Di sini kamu tidak bisa
+  meneruskan apa pun. Di jaringan seluler, biasanya banyak pelanggan
+  berbagi satu alamat IPv4 (CGNAT); lewat itu tidak ada yang bisa
+  meneleponmu dari luar. Kalau paket selulermu punya IPv6, Cleona
+  sendiri memeriksa apakah teleponmu bisa dijangkau dari luar
+  lewat itu. Di jaringan seluler Cleona tidak menawarkan asisten
+  router dengan sendirinya.
+
+*Apa yang Cleona lakukan sendiri.* Saklar "Pemetaan port di router
+(UPnP/NAT-PMP)" di pengaturan di bawah "Jaringan" menyala dari awal.
+Dengan itu Cleona meminta router-mu penerusan setiap kali
+aplikasi dimulai dan setiap jaringan berubah: untuk IPv4 sebuah
+penerusan, untuk IPv6 sebuah pengecualian di firewall router.
+Sebelum itu, Cleona memeriksa lewat sebuah tetangga apakah portmu
+sudah terbuka dari luar -- kalau sudah, ia tidak bertanya ke router
+sama sekali. Kalau router menolak, Cleona tidak bertanya lagi
+sampai aplikasi dimulai lagi atau jaringan berikutnya berubah.
+
+Kalau perangkatmu begitu tidak mendapat penerusan dan belum ada
+orang lain yang menjangkau kamu dari luar, Cleona membuka setelah
+aplikasi dimulai sekali jendela "Jadi dapat dihubungi dari luar" --
+paling banyak sekali per permulaan, tidak pernah di jaringan
+seluler, dan tidak selama kamu memilih "Ingatkan nanti" (7 hari)
+atau "Jangan tampilkan lagi". Ia menunjukkan "Port" dan "IP lokal"
+perangkatmu, di komputer tambahan sebuah kode QR. Dengan
+"Tampilkan petunjuk" kamu memilih model router-mu (misalnya
+FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche
+Glasfaser atau "Model lain") dan menekan "Lanjutkan". Lalu kamu
+menerima langkah-langkah untuk router itu, nilai-nilai untuk
+dimasukkan dan bagian tersendiri "Dengan IPv6 (mis. DS-Lite)".
+
+Asisten itu kamu buka sendiri kapan pun lewat "Atur router":
+
+- di **Statistik jaringan** (ikon batang dengan angka di bilah
+  atas), di bawah baris apakah seseorang sudah menjangkau kamu dari
+  luar, atau
+- di **pengaturan** di bawah "Jaringan", tepat di bawah saklar
+  "Pemetaan port di router".
+
+Kalau kamu membukanya sendiri, "Ingatkan nanti" atau "Jangan
+tampilkan lagi" yang lebih awal tidak berlaku lagi.
+
+**Di Windows** ditambah lagi firewall Windows. Untuk itu, pemasangan
+meminta sekali hak administrator. Kalau aturannya hilang atau sebuah
+aturan memblokir Cleona, aplikasi menunjukkan pesan "Firewall
+Windows memblokir koneksi masuk ke Cleona." dengan tombol
+"Izinkan di firewall"; Windows lalu meminta sekali persetujuanmu.
+
+*Kalau router menolak,* kamu punya dua jalan:
+
+1. **Membiarkan router membagikan penerusan sendiri (UPnP).** Banyak
+   router hanya mengizinkan itu untuk perangkat yang kamu buka. Pada
+   FRITZ!Box: "Internet" -> "Permit Access" -> "Port Sharing", klik
+   ubah pada perangkatmu (kalau tidak ada di daftar: "Add Device
+   for Port Sharing") dan beri tanda centang pada "Allow separate
+   port sharing for this device". Setelah itu kamu menekan di
+   asisten "Periksa sekarang" -- atau mematikan dan menyalakan lagi
+   "Pemetaan port di router". Keduanya menanyakan router langsung
+   kembali.
+2. **Membuat penerusan tetap dengan tangan.** Ini kamu masukkan di
+   router:
+   - **Protokol:** UDP.
+   - **Port:** angka di pengaturan di bawah "Jaringan" -> "Port"
+     (angka yang sama ditunjukkan asisten). Port luar dan dalam
+     sama. Kalau kamu mengubah port nanti, sesuaikan penerusannya.
+   - **Perangkat:** komputer atau teleponmu. IP lokalnya
+     ditunjukkan asisten di "IP lokal"; semua alamat kamu temukan
+     di pengaturan di bawah "Info" -> "Alamat IP".
+   - **Alamat IP tetap:** Beri perangkat di router selalu alamat
+     IPv4 yang sama (pada FRITZ!Box: "Home Network" -> "Network",
+     ubah perangkat, "Always assign this network device the same
+     IPv4 address"). Itu terutama penting pada telepon -- kalau
+     tidak, penerusan setelah router atau telepon dinyalakan ulang
+     mungkin menunjuk ke perangkat lain.
+   - **IPv6:** Kalau sambunganmu tidak punya alamat IPv4 publik
+     sendiri (misalnya DS-Lite), penerusan tidak membantu.
+     Izinkan lalu di firewall IPv6 router-mu UDP masuk pada port
+     ini ke perangkat ini. Pada FRITZ!Box itu penerusan port yang
+     sama dengan tanda centang pada "IPv6", kalau ditawarkan.
+     Alamat IPv6 perangkatmu ditunjukkan asisten di "Alamat IPv6
+     perangkat ini".
+   - **Firewall sendiri di komputer:** Kalau di komputermu berjalan
+     firewall sendiri, izinkan juga di sana UDP masuk pada port
+     ini.
+
+*Memeriksa apakah berhasil:*
+
+- Di asisten kamu menekan **"Periksa sekarang"**. Cleona bertanya ke
+  router lagi dan menunggu sampai 30 detik. Lalu di situ tertulis
+  "Dapat dihubungi dari luar" atau "Belum dapat dihubungi dari luar
+  — periksa aturan".
+- Kalau kamu membuat penerusan dengan tangan, router-mu sering tidak
+  bisa memberi Cleona kabar tentang itu. "Periksa sekarang" karena
+  itu juga bertanya kepada sebuah tetangga, apakah portmu terbuka
+  dari luar. Kalau di situ setelahnya masih tertulis "Belum dapat
+  dihubungi dari luar — periksa aturan", penerusan di router masih
+  belum benar. Dalam satu menit setelah pemeriksaan terakhir Cleona
+  tidak bertanya lagi kepada tetangga -- tunggu sebentar, lalu tekan
+  sekali lagi.
+- Di **Statistik jaringan**, "Alamat dari luar, masuk" menghitung
+  berapa perangkat sudah menjangkau kamu dari luar atas inisiatif
+  mereka sendiri. Di bawahnya tertulis "Dapat dijangkau orang lain"
+  begitu ada minimal satu, kalau tidak "Sejauh ini belum ada yang
+  menjangkaumu dari luar". Angka ini baru bertumbuh kalau
+  seseorang benar-benar menghubungi kamu -- setelah pengaturan itu
+  bisa makan sedikit waktu.
 
 ---
 
@@ -770,23 +929,43 @@ dibalik.
 
 ## 11. Beberapa perangkat
 
-### Satu identitas, satu perangkat -- untuk sementara
+### Menyiapkan perangkat tambahan
 
-Saat ini sebuah identitas berjalan di satu perangkat. Perangkat kedua untuk
-identitas yang sama hadir di versi berikutnya; karena itu di pengaturan di
-bawah "Perangkat" -> "Kelola perangkat" tertulis "Tautkan perangkat lain"
-masih sebagai "Belum tersedia".
+Pasang Cleona di perangkat baru dan masukkan 24 katamu di sana. Itu
+saja: Begitu salah satu perangkatmu yang selama ini dipakai kembali bisa
+dihubungi, perangkat itu menerima perangkat baru -- kamu tidak perlu
+menyetujui apa pun di sana. Di WLAN yang sama itu terjadi langsung, jika
+tidak, saat perangkat lainmu mengambil data berikutnya. Perangkat baru
+mendapatkan semua identitasmu, kontak, grup, dan kanal, dan dari
+perangkat lainmu 10 pesan terbaru setiap obrolan; riwayat yang lebih lama
+kamu ambil di obrolan dengan "Ambil seluruh riwayat".
 
-Bila kelak hadir, berlaku: Semua perangkat setara, tidak ada perangkat utama.
-Perangkat tambahan kamu siapkan dengan 24 katamu, dan salah satu perangkatmu
-yang selama ini dipakai menyetujuinya. Paling banyak 5 perangkat.
+Lalu di setiap perangkatmu muncul "Perangkat baru ‹Nama› bergabung"
+dengan "Keluarkan". Kalau itu bukan kamu, keluarkan segera.
 
-Jika kamu hari ini memasukkan 24 katamu di perangkat baru, kamu berpindah:
-Identitas dipulihkan di perangkat baru, dan perangkatmu yang lama
-kemudian menghapus identitas itu di tempatnya (lihat Bab 12).
+Semua perangkat setara, tidak ada perangkat utama. Paling banyak 5
+perangkat. Perangkatmu yang selama ini dipakai terus berjalan -- 24 kata
+di sebuah perangkat baru tidak menghentikan perangkat lain mana pun.
 
-Di beberapa perangkat, kamu hari ini bisa menggunakan identitas yang
-berbeda-beda (Bab 10).
+Jika perangkat lainmu masih berjalan dengan versi yang lebih lama,
+perangkat baru itu memberitahumu: Perbarui dulu perangkat yang lain.
+Siapkan perangkat baru selalu dengan versi terkini.
+
+### Mengeluarkan perangkat
+
+Di bawah "Kelola perangkat" kamu bisa mengeluarkan setiap perangkat.
+Kalau kamu punya dua perangkat, satu saja cukup -- termasuk yang baru:
+Begini kamu mengunci keluar HP yang hilang dari perangkat baru, atau
+sebaliknya, perangkat baru yang kamu siapkan hanya untuk mencoba, dari
+perangkat lama. Dari tiga perangkat ke atas, beberapa harus menyetujui.
+Perangkat yang dikeluarkan menghapus identitasmu di tempatnya begitu ia
+mengetahuinya.
+
+Penting: Siapa pun yang memiliki 24 katamu bisa menyiapkan perangkat
+sendiri dengannya -- dan ikut membaca. Kamu melihatnya pada "Perangkat
+baru bergabung". Mengeluarkan hanya membantu sebentar, sebab kata-kata
+itu juga membuka paket pemulihanmu berikutnya; kalau begitu hanya
+identitas baru yang membantu.
 
 ### Rotasi kunci identitas
 
@@ -806,10 +985,17 @@ bersama-sama dengan paket itu.
 Jika kamu kehilangan perangkatmu atau menyiapkan yang baru:
 
 1. Pasang Cleona di perangkat baru.
-2. Pilih saat mulai "Pulihkan".
+2. Pilih saat mulai "Aku sudah punya 24 kata".
 3. Masukkan 24 katamu.
 4. Cleona membuat ulang semua identitasmu darinya -- dengan kunci yang sama
    seperti sebelumnya. Bagi kontak-kontakmu, kamu adalah orang yang sama.
+
+Jika salah satu perangkatmu yang selama ini dipakai masih hidup, perangkat
+baru menjadi perangkat tambahan (Bab 11). Jika perangkat lamamu hilang,
+perangkat baru menampilkan "Menunggu perangkat lainmu" dan menawarkan
+"Keluarkan perangkat lain". Dengan itu perangkat baru mengambil alih
+identitasmu dari paket pemulihan dan mengunci perangkat-perangkat lama di
+luar.
 
 ### Apa yang kembali -- dan apa tidak
 
@@ -821,7 +1007,7 @@ perangkat barumu untuk menjangkau kembali kontak-kontakmu, dan apa yang
 selama itu dititipkan untukmu di jaringan. Untuk itu tidak ada kontak yang
 perlu online.
 
-Riwayat obrolan yang lama tidak dibawa kembali oleh sebuah pemulihan.
+Riwayat obrolan lamamu kamu dapatkan kembali dari kontak-kontakmu: begitu sebuah kontak kembali bisa dihubungi, ia mengirimkan 10 pesan terbaru dari setiap percakapan yang kalian berdua punya, dan pesanmu sendiri muncul kembali sebagai milikmu. Riwayat yang lebih lama kamu ambil di masing-masing obrolan dengan "Ambil seluruh riwayat" — Cleona menunjukkan kepadamu terlebih dahulu berapa banyak ukurannya. Apa yang sudah tidak lagi dimiliki oleh sebuah kontak, tidak bisa ia kembalikan kepadamu. Jika salah satu perangkatmu masih hidup, kamu mendapatkan riwayat itu kembali darinya, bukan dari kontak-kontakmu.
 
 Paket pemulihan berumur 7 hari dan diperbarui oleh perangkatmu selama ia
 berjalan; di pengaturan kamu melihat sampai kapan ia berlaku. Jika lebih
@@ -830,14 +1016,18 @@ kedaluwarsa. Maka 24 kata tetap memulihkan identitasmu, tetapi
 kontak-kontakmu harus kamu undang kembali; apa yang selama itu dititipkan
 untukmu di jaringan hilang.
 
-### Memulihkan berarti berpindah
+### Tidak ada perangkat yang diam-diam dimatikan
 
-Jika perangkatmu yang lama kemudian mendapati bahwa identitas dipulihkan di
-tempat lain, ia menghapus identitas itu di tempatnya -- beserta riwayatnya.
-Karena itu: Siapa pun yang memiliki 24 katamu bisa mengambil identitasmu
-dengan cara ini dari perangkatmu. Sampai semua kontak kembali ada,
-aplikasinya mengingatkanmu; dengan "Selesaikan dan perbarui kunci" kamu
-mengakhiri pemulihan itu sendiri.
+24 kata tidak pernah menghentikan perangkat lain. Perangkat lama baru
+berhenti jika kamu mengeluarkannya -- dari salah satu perangkatmu, atau,
+jika tidak ada lagi perangkat lain yang berjalan, dari perangkat baru
+("Keluarkan perangkat lain"). Lalu perangkat barumu mendapatkan kunci
+baru, kontak-kontakmu mengetahuinya, dan perangkat lama menghapus
+identitasmu di tempatnya begitu ia kembali online.
+
+Seorang kontak yang tidak online selama 7 hari setelah itu tidak melihat
+tanda diterima pada pesan-pesannya dari masa itu dan bisa
+mengirimkannya kembali.
 
 ### Apa yang tidak bisa dipulihkan oleh siapa pun
 
@@ -949,7 +1139,9 @@ saklar jaringan:
 - **Penerusan port di router** (bawaan: on). Cleona meminta router-mu sendiri
   untuk membuka pintu bagi Cleona. Jika berhasil, perangkatmu lebih mudah
   dijangkau oleh lain dan membantu jaringan. Cleona di sini hanya berbicara
-  dengan router-mu, bukan dengan internet.
+  dengan router-mu, bukan dengan internet. Kalau router-mu menolak, di
+  bab 2 di bawah "Mengatur penerusan port" tertulis apa yang bisa kamu
+  lakukan.
 - **Entri alamat publik** (bawaan: on). Jika perangkatmu masih terlalu sedikit
   tetangganya, ia mencari di direktori publik (Nostr) titik masuk lain, dan
   jika ia sendiri mudah dijangkau, ia mencatatkan diri di sana. Entri itu
@@ -1199,6 +1391,7 @@ diblokir:
    pembaruan yang setengah atau belum diperiksa.
 3. Jika kamu mengetuk "Pasang", pemasangan dimulai tanpa pertanyaan lagi.
    Di Android, tambahan sistem menampilkan dialog pemasangannya.
+   Di ponsel Samsung, "Pemblokir otomatis" (Auto Blocker) memblokir pemasangan selama fitur itu aktif -- lihat "Memasang aplikasi" di bab 2.
 
 Versi yang lebih lama tidak ditawarkan -- pembaruan selalu hanya maju. Jika
 sebuah versi sudah begitu lama sehingga tidak bisa lagi bekerja sama dengan

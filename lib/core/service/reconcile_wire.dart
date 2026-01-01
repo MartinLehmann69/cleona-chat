@@ -5,7 +5,9 @@
 // Every packet stays within 32 768 B INCLUDING the hybrid seal (§20.2):
 // the seal of an own-line packet was measured constant at 7 779 B
 // (`test/smoke/smoke_reconcile_budget.dart`), the twin-sync and application
-// frames around the payload take less than [kReconcileFramingReserve].
+// frames around the payload take less than [kReconcileFramingReserve], and
+// a prekey batch with its key signature may ride along
+// ([kReconcileRiderReserve]).
 // Content is compressed before the seal (§1.3) where zstd-3 gains at least
 // 10 % (the rule of §4.5.3).
 
@@ -13,8 +15,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cleona/core/codec/compression.dart';
+import 'package:cleona/core/crypto/oqs_ffi.dart' show OqsFFI;
 import 'package:cleona/generated/proto/app_payloads.pb.dart' as app;
 import 'package:fixnum/fixnum.dart';
+import 'package:mycelium/prekey_batch.dart' show kPrekeyBatchLength;
 
 /// A reconciliation packet on the line, seal included (§20.2).
 const int kReconcilePacketAtMost = 32768;
@@ -27,9 +31,20 @@ const int kReconcileSealOverhead = 7779;
 /// the body (measured together with the seal by `smoke_reconcile_wire` 2a).
 const int kReconcileFramingReserve = 512;
 
+/// What may ride on ANY envelope besides the payload (§4.6, §14.3): one
+/// prekey batch (`kPrekeyBatchLength`, 1 712 B — one per envelope,
+/// `message.dart` `batchTo`) with its key signature `Ed25519 64 ‖ length 2 ‖
+/// ML-DSA-65` (`envelope_key_signature.dart`, 3 375 B) — 5 087 B. Whether
+/// one rides is decided when the envelope is sealed, after the packet was
+/// packed; the budget keeps room for it (S451 SR-10: 32 916 B on the wire).
+const int kReconcileRiderReserve =
+    kPrekeyBatchLength + 64 + 2 + OqsFFI.mlDsaSignatureLength;
+
 /// The encoded [app.ReconcilePacket] at most — what [reconcileEncode] yields.
-const int kReconcileBodyAtMost =
-    kReconcilePacketAtMost - kReconcileSealOverhead - kReconcileFramingReserve;
+const int kReconcileBodyAtMost = kReconcilePacketAtMost -
+    kReconcileSealOverhead -
+    kReconcileFramingReserve -
+    kReconcileRiderReserve;
 
 /// The norm's bound: packets of the source under one device value (§20.2,
 /// §14.6.3).
@@ -318,17 +333,36 @@ const int kCatchUpRoundRecordsAtMost = 2800;
 
 /// The request (§9.5 "Who is asked"): it names the moment of the device's
 /// last collection and nothing else about the device.
+///
+/// §13.5.1 (D-147): [restore] marks a restore request. Without [convIds] the
+/// party sends the head of each conversation of the scope and its newest
+/// [kReconcileNewest] messages; with [convIds] the full history of those
+/// conversations (§13.5.2 "On request"). [calendar] names the values of the
+/// full calendar copy (§13.5.2 "The calendar"). The fields are additive: a
+/// 4.2.8 or 4.2.9 party reads the SINCE request and nothing else.
 app.ReconcileFrame catchUpRequestFrame({
   required List<int> fetchId,
   required int sinceMs,
-}) =>
-    app.ReconcileFrame()
-      ..reconcileId = fetchId
-      ..fetch = (app.ReconcileFetch()
-        ..fetchId = fetchId
-        ..kind = app.ReconcileFetch_Kind.SINCE
-        ..sinceMs = Int64(sinceMs)
-        ..window = kReconcileWindow);
+  bool restore = false,
+  List<List<int>> convIds = const [],
+  List<app.ReconcileCalendarAsk> calendar = const [],
+}) {
+  final f = app.ReconcileFetch()
+    ..fetchId = fetchId
+    ..kind = app.ReconcileFetch_Kind.SINCE
+    ..sinceMs = Int64(sinceMs)
+    ..window = kReconcileWindow;
+  if (restore) {
+    f
+      ..restore = true
+      ..newest = convIds.isEmpty ? kReconcileNewest : 0
+      ..convIds.addAll(convIds)
+      ..calendar.addAll(calendar);
+  }
+  return app.ReconcileFrame()
+    ..reconcileId = fetchId
+    ..fetch = f;
+}
 
 /// The requester's progress report (§9.5 "reports the messages as
 /// delivered", §20.2): [received] packets of the answer are here, numbered
@@ -394,7 +428,8 @@ app.ReconcileFrame catchUpProgressFrame({
       ..complete = true
       ..held.addAll(lists.held)
       ..deleted.addAll(lists.deleted)
-      ..expired.addAll(lists.expired);
+      ..expired.addAll(lists.expired)
+      ..heads.addAll(lists.heads);
     while (!_fits(frame(first)) && first.held.isNotEmpty) {
       final cut = first.held.length < 100 ? first.held.length : 100;
       first.held.removeRange(first.held.length - cut, first.held.length);

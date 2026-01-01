@@ -1,6 +1,6 @@
-
 import 'dart:typed_data';
 
+import 'package:mycelium/invitation_box_values.dart' show distressAdopt;
 import 'package:mycelium/invitation_way_in.dart' show invitationNeighbourNow;
 import 'package:mycelium/invitation.dart' as inv;
 import 'package:mycelium/first_contact.dart';
@@ -128,13 +128,14 @@ extension NodeInvitation on Node {
   /// The cap is NOT drawn here as when issuing — it was already
   /// standing when it was issued —, but F-1 is checked
   /// ([_reasonAgainstState]): whatever MAY no longer stand on this node
-  /// comes back revoked, visible and revocable again (§15.3).
-  /// Until S389 this check ran only when issuing, and two identities
-  /// from separate runs then stood side by side (ES-S388-1).
+  /// comes back revoked, visible and revocable again (§15.3; checked only
+  /// at issue until S389, ES-S388-1).
   void invitationRestore(Identity asValue, inv.Invitation e) {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final reason =
-        e.validAt(now) ? _reasonAgainstState(this, asValue, now) : null;
+    distressAdopt(e); // a distress record (§13.4.3) is no invitation of F-1
+    final reason = e.validAt(now) && !e.distress
+        ? _reasonAgainstState(this, asValue, now)
+        : null;
     if (reason != null) {
       e.withdraw();
       report('Invitation from the last run revoked: $reason');
@@ -258,7 +259,7 @@ extension NodeInvitation on Node {
     Invitation? any;
     for (final i in identities) {
       for (final e in i.open.values) {
-        if (e.revoke) continue;
+        if (e.revoke || (e.entry?.distress ?? false)) continue; // §13.4.3
         final n = _issued[e] ?? -1;
         if ((_issued[any ?? e] ?? -1) <= n) any = e;
         if (e.accepts && (_issued[open ?? e] ?? -1) <= n) open = e;
@@ -311,8 +312,10 @@ extension NodeInvitation on Node {
   /// identities and invitations; beyond that the oldest drop, without
   /// answer. Displace, never block.
   void _totalCap() {
-    final all = [for (final i in identities) ...contactRequestsFor(i)]
-      ..sort((a, b) => a.at.compareTo(b.at));
+    final all = [ // a distress record bounds its own (§13.4.3: 7 × 100)
+      for (final i in identities) for (final a in contactRequestsFor(i))
+        if (!(a.invitation.entry?.distress ?? false)) a
+    ]..sort((a, b) => a.at.compareTo(b.at));
     for (var n = all.length - inv.kBufferTotal; n > 0; n--) {
       final a = all.removeAt(0);
       a.invitation.drop(a);
@@ -372,12 +375,10 @@ bool namedByStandingCard(Node k, Neighbour n) => k.identities.any((i) => i
 
 /// ES-9 (owner decision 15.09.2026, V4.2 §15.4 point 2 „This invitation is
 /// at its buffer limit"): the buffer of THIS invitation is full, the next
-/// request displaces the oldest. A getter, not a packet. A revoked one
-/// has no waiting ones ([Invitation.waiting]) and therefore never stands at it.
-/// The node cap [inv.kBufferTotal] does not count here — §15.4 point 2 names
-/// the invitation.
+/// request displaces the oldest. A getter; not the node cap (§15.4 point 2).
 extension InvitationBuffer on Invitation {
-  bool get atBufferThreshold => waiting.length >= inv.kBufferPerInvitation;
+  bool get atBufferThreshold => waiting.length >=
+      (entry?.requests.atMost ?? inv.kBufferPerInvitation);
 }
 
 /// Order of issuing, across nodes and only local — the

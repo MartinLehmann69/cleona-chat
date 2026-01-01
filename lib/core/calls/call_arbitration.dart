@@ -114,9 +114,9 @@
 // prefix check on receipt and disappears as soon as no device is old anymore.
 //
 // **Effect on the frozen 3.2 line: none.** The V4.1 delivery
-// and the V3 network layer share no line — `docs/
-// MIGRATION_V3_TO_V4_1.md` §2 lists "no wire backward compat" as a
-// non-goal that remains valid. It was measured nevertheless: if one
+// and the V3 network layer share no line — the deleted plan
+// `docs/MIGRATION_V3_TO_V4_1.md` §2 (git `e5ce37ece`) listed "no wire
+// backward compat" as a non-goal that remains valid. It was measured nevertheless: if one
 // presented a 3.2 receiver with a signed frame with `message_type = 88`,
 // the unknown enum value landed in `unknownFields`, and the
 // re-serialisation in `v3_frame_codec.dart:521-527` would push it to the end

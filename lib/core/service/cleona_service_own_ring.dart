@@ -22,13 +22,15 @@ final Expando<bool> _ownWhereAgainOf = Expando('own-where-again');
 extension CleonaServiceOwnRing on CleonaService {
   /// Where THIS device is reachable, in the wire form of the twin-sync
   /// envelope — `null` before the mailbox is attached.
-  ({Uint8List neighbours, Uint8List segment})? _ownWhereWires() {
+  ({Uint8List neighbours, Uint8List segment, Uint8List node})? _ownWhereWires() {
     final p = myceliumMailbox;
     if (p == null) return null;
     final here = mycelium.MailboxOwnSignal(p).ownWhereHere();
     return (
       neighbours: mycelium.ownWhereWire(here.neighbours),
       segment: mycelium.ownWhereWire(here.segment),
+      // §14.7 (D-169): the node identifier of this run.
+      node: mycelium.MailboxOwnSignal(p).ownNodeHere(),
     );
   }
 
@@ -39,6 +41,14 @@ extension CleonaServiceOwnRing on CleonaService {
   void _ownWhereFrom(Uint8List device, proto.TwinSyncEnvelope envelope) {
     final record = _devices[bytesToHex(device)];
     if (record == null || record.isThisDevice) return;
+    // §14.7 (D-169): its node identifier of the current run — handed on even
+    // when its whereabouts did not change (a restart draws a new one). An
+    // older 4.2 device does not send it.
+    final p = myceliumMailbox;
+    if (p != null && envelope.node.length == 16) {
+      mycelium.MailboxOwnSignal(p)
+          .ownNodeTake(device, Uint8List.fromList(envelope.node));
+    }
     final n = Uint8List.fromList(envelope.neighbours);
     final s = Uint8List.fromList(envelope.segmentAddresses);
     if (mycelium.ownWhereRead(n).isEmpty && mycelium.ownWhereRead(s).isEmpty) {

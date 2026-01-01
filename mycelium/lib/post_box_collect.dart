@@ -41,7 +41,7 @@ import 'package:mycelium/post_box_holder.dart'
     show Neighbour, Send, kHereItIsHeader, kNodeIdentifierLength;
 import 'package:mycelium/post_box_disk.dart' show kIdLength, kValueLength;
 import 'package:mycelium/post_box_log.dart'
-    show collectOutcome, holdersNamed, talkOpen;
+    show collectOutcome, holdersNamed, talkOpen, valuesNamed;
 import 'package:mycelium/post_box_proof.dart';
 import 'package:mycelium/post_box_runs.dart';
 import 'package:mycelium/silence.dart' show Silence, SilentRounds;
@@ -115,7 +115,7 @@ class PostBoxCollector {
     // Named at the start: a holder that never answers writes no final line,
     // and which holder is asked must be readable all the same.
     report?.call(
-        'collect: asks ${holdersNamed(a.holder)} under ${ask.length} value(s)');
+        'collect: asks ${holdersNamed(a.holder)} under ${valuesNamed(ask)}');
     for (final t in a.talks.values) {
       final row = _rows.putIfAbsent(neighbourKey(t.holder), Queue.new);
       if (row.length >= kRowAtMost) {

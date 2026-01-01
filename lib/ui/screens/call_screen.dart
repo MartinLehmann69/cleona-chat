@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:cleona/main.dart';
@@ -45,7 +46,33 @@ class _CallScreenState extends State<CallScreen> {
   Timer? _durationTimer;
   Duration _duration = Duration.zero;
   bool _muted = false;
-  bool _speaker = true;
+
+  /// What the speaker button shows — the route the service reports
+  /// (`isSpeakerEnabled`), never an assumed "on": that showed the speaker as
+  /// active while Android played through the earpiece, and the first tap
+  /// changed nothing audible (S438, field log 22.11.2026).
+  bool _speaker = false;
+  DateTime? _speakerTappedAt;
+
+  /// Takes the reported route, except right after a tap: the route switch
+  /// and the daemon's answer need a moment, and the button must not jump
+  /// back meanwhile.
+  void _syncSpeaker() {
+    final tapped = _speakerTappedAt;
+    if (tapped != null &&
+        DateTime.now().difference(tapped) < const Duration(seconds: 2)) {
+      return;
+    }
+    _speaker = _callService?.isSpeakerEnabled ?? false;
+  }
+
+  void _toggleSpeaker() {
+    setState(() {
+      _speaker = !_speaker;
+      _speakerTappedAt = DateTime.now();
+    });
+    _callService?.toggleSpeaker();
+  }
   /// Own video on? In-process the SERVICE decides (S399, O-4): it turns the
   /// state off when the rate control gives up or the video never started,
   /// which a local flag toggled only by taps could not follow. Over IPC the
@@ -187,6 +214,7 @@ class _CallScreenState extends State<CallScreen> {
     // state of its call changes (main.dart `_wireServiceCallbacks`).
     final appState = context.watch<CleonaAppState>();
     final currentCall = _callService?.currentCall;
+    _syncSpeaker();
 
     if (currentCall == null || currentCall.state == CallState.ended) {
       if (!_autoPopScheduled && !_userInitiatedPop) {
@@ -274,174 +302,184 @@ class _CallScreenState extends State<CallScreen> {
           // remote picture, and on a light picture they vanished (S429 run
           // 5, 33.G14: the remote picture on A was white where the bar
           // stands, "Mikrofon / Video / Kamera" and the duration unreadable;
-          // S429-RCA-L5-33G14.md L5-33-1). They take no touches.
-          const Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 120,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x99000000), Color(0x00000000)],
+          // S429-RCA-L5-33G14.md L5-33-1). S452 L2-A1: a scrim of a fixed
+          // height from the screen edge does not follow the bars, which
+          // stand inside the system insets — on Android, run 2 (04.12.),
+          // the labels sat where only ~41 % black was left and measured
+          // 2.2-2.9 : 1 over a white remote picture. So each bar gets its
+          // own scrim: full cover behind the bar (insets included, so it
+          // grows with them and with the text size) up past the button tops,
+          // and a short fade beyond. Paint order: scrims, then the own
+          // preview, then the bars — the preview is never darkened, and no
+          // button ever lies under the preview. [_VideoChromeLayout] sizes
+          // each scrim from its bar's laid-out height.
+          // Guard: test/smoke/smoke_video_call_bar_contrast.dart.
+          Positioned.fill(
+            child: CustomMultiChildLayout(
+              delegate: _VideoChromeLayout(),
+              children: [
+                LayoutId(
+                  id: _VideoChrome.topScrim,
+                  child: const _BarScrim(atTop: true),
+                ),
+                LayoutId(
+                  id: _VideoChrome.bottomScrim,
+                  child: const _BarScrim(atTop: false),
+                ),
+                LayoutId(
+                  id: _VideoChrome.preview,
+                  child: _buildOwnPreview(),
+                ),
+                LayoutId(
+                  id: _VideoChrome.topBar,
+                  child: _BarContent(
+                    atTop: true,
+                    child: _buildVideoTopBar(locale, currentCall),
                   ),
                 ),
-              ),
-            ),
-          ),
-          const Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            height: 180,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.bottomCenter,
-                    end: Alignment.topCenter,
-                    colors: [Color(0x99000000), Color(0x00000000)],
+                LayoutId(
+                  id: _VideoChrome.bottomBar,
+                  child: _BarContent(
+                    atTop: false,
+                    child: _buildVideoBottomBar(locale),
                   ),
                 ),
-              ),
-            ),
-          ),
-
-          // Top bar: duration + encryption
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.lock, size: 14, color: Colors.green),
-                        const SizedBox(width: 4),
-                        Text(
-                          _formatDuration(_duration),
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 14),
-                        ),
-                        const Spacer(),
-                        Text(
-                          widget.peerDisplayName,
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 14),
-                        ),
-                      ],
-                    ),
-                    // This device cannot capture and sends silence: the call
-                    // stands, but the peer does not hear the user. The same
-                    // line as in the audio layout; the colour is the one
-                    // this layout uses for a fact that is not a choice.
-                    if (currentCall?.captureUnavailable ?? false)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          locale.get('call_microphone_unavailable'),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              color: PeerVideoOffOverlay.bandwidthColor,
-                              fontSize: 14),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // Local video (PiP — bottom right corner)
-          Positioned(
-            right: 16,
-            bottom: 140,
-            child: GestureDetector(
-              onTap: _toggleCamera,
-              child: Container(
-                width: 120,
-                height: 160,
-                decoration: BoxDecoration(
-                  color: Colors.grey[900],
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.white24, width: 1),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Center(
-                  child: Icon(
-                    _videoEnabled ? Icons.videocam : Icons.videocam_off,
-                    color: Colors.white54,
-                    size: 32,
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-          // Bottom controls
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    _VideoCallButton(
-                      icon: _muted ? Icons.mic_off : Icons.mic,
-                      label: _muted ? locale.get('call_muted') : locale.get('call_microphone'),
-                      active: _muted,
-                      onPressed: () {
-                        setState(() => _muted = !_muted);
-                        _callService?.toggleMute();
-                      },
-                    ),
-                    _VideoCallButton(
-                      icon: _videoEnabled ? Icons.videocam : Icons.videocam_off,
-                      label: _videoEnabled ? locale.get('call_video') : locale.get('call_video_off_by_user'),
-                      active: !_videoEnabled,
-                      onPressed: _toggleVideo,
-                    ),
-                    _VideoCallButton(
-                      icon: Icons.cameraswitch,
-                      label: locale.get('call_switch_camera'),
-                      onPressed: _toggleCamera,
-                    ),
-                    _VideoCallButton(
-                      icon: _speaker ? Icons.volume_up : Icons.volume_down,
-                      label: locale.get('call_speaker'),
-                      active: _speaker,
-                      onPressed: () {
-                        setState(() => _speaker = !_speaker);
-                        _callService?.toggleSpeaker();
-                      },
-                    ),
-                    _VideoCallButton(
-                      icon: Icons.call_end,
-                      label: locale.get('call_hangup'),
-                      color: Colors.red,
-                      onPressed: () async {
-                        _userInitiatedPop = true;
-                        await _callService?.hangup();
-                        if (!mounted) return;
-                        Navigator.of(this.context).pop();
-                      },
-                    ),
-                  ],
-                ),
-              ),
+              ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// Top bar of the video layout: duration + encryption.
+  Widget _buildVideoTopBar(AppLocale locale, CallInfo? currentCall) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.lock, size: 14, color: Colors.green),
+              const SizedBox(width: 4),
+              Text(
+                _formatDuration(_duration),
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+              ),
+              const Spacer(),
+              Text(
+                widget.peerDisplayName,
+                style: const TextStyle(color: Colors.white70, fontSize: 14),
+              ),
+            ],
+          ),
+          // This device cannot capture and sends silence: the call
+          // stands, but the peer does not hear the user. The same
+          // line as in the audio layout; the colour is the one
+          // this layout uses for a fact that is not a choice.
+          if (currentCall?.captureUnavailable ?? false)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                locale.get('call_microphone_unavailable'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    color: PeerVideoOffOverlay.bandwidthColor, fontSize: 14),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Bottom controls of the video layout. The top padding carries the full
+  /// cover of the scrim past the button tops.
+  ///
+  /// The buttons wrap into further runs when their labels do not fit the
+  /// width (large system text, long translations) instead of running off the
+  /// screen edge (S453 V-1: at text x2 a [Row] here ran 367 dp past the edge,
+  /// "Hang up" out of reach). The bar gets a tight width from
+  /// [_VideoChromeLayout], so the [Wrap] spans the screen and
+  /// [WrapAlignment.spaceEvenly] places a single run exactly like
+  /// [MainAxisAlignment.spaceEvenly] did — at normal text the layout is
+  /// unchanged. A taller bar keeps the scrim right: [_VideoChromeLayout]
+  /// sizes the bottom scrim from the bar's laid-out height, so the full
+  /// cover lies under every run, and the bar is still painted after the own
+  /// preview, so where a second run reaches the preview the buttons lie on
+  /// top and the preview is not darkened
+  /// (test/smoke/smoke_video_call_bar_contrast.dart).
+  Widget _buildVideoBottomBar(AppLocale locale) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12, bottom: 24),
+      child: Wrap(
+        alignment: WrapAlignment.spaceEvenly,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        runSpacing: 12,
+        children: [
+          _VideoCallButton(
+            icon: _muted ? Icons.mic_off : Icons.mic,
+            label: _muted ? locale.get('call_muted') : locale.get('call_microphone'),
+            active: _muted,
+            onPressed: () {
+              setState(() => _muted = !_muted);
+              _callService?.toggleMute();
+            },
+          ),
+          _VideoCallButton(
+            icon: _videoEnabled ? Icons.videocam : Icons.videocam_off,
+            label: _videoEnabled ? locale.get('call_video') : locale.get('call_video_off_by_user'),
+            active: !_videoEnabled,
+            onPressed: _toggleVideo,
+          ),
+          _VideoCallButton(
+            icon: Icons.cameraswitch,
+            label: locale.get('call_switch_camera'),
+            onPressed: _toggleCamera,
+          ),
+          _VideoCallButton(
+            icon: _speaker ? Icons.volume_up : Icons.volume_down,
+            label: locale.get('call_speaker'),
+            active: _speaker,
+            onPressed: _toggleSpeaker,
+          ),
+          _VideoCallButton(
+            icon: Icons.call_end,
+            label: locale.get('call_hangup'),
+            color: Colors.red,
+            onPressed: () async {
+              _userInitiatedPop = true;
+              await _callService?.hangup();
+              if (!mounted) return;
+              Navigator.of(context).pop();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Local video (PiP) — placed by [_VideoChromeLayout] at the bottom right,
+  /// 16 dp from the side and 140 dp above the screen edge.
+  Widget _buildOwnPreview() {
+    return GestureDetector(
+      onTap: _toggleCamera,
+      child: Container(
+        width: 120,
+        height: 160,
+        decoration: BoxDecoration(
+          color: Colors.grey[900],
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white24, width: 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Center(
+          child: Icon(
+            _videoEnabled ? Icons.videocam : Icons.videocam_off,
+            color: Colors.white54,
+            size: 32,
+          ),
+        ),
       ),
     );
   }
@@ -528,10 +566,12 @@ class _CallScreenState extends State<CallScreen> {
 
             const Spacer(flex: 3),
 
-            // Controls
+            // Controls. Like the video bar, the buttons wrap instead of
+            // running off the screen edge when their labels do not fit
+            // (S453 V-1); the full width keeps a single run where the former
+            // Row placed it.
             if (!isRinging) ...[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              _ButtonRun(
                 children: [
                   _CallButton(
                     icon: _muted ? Icons.mic_off : Icons.mic,
@@ -546,10 +586,7 @@ class _CallScreenState extends State<CallScreen> {
                     icon: _speaker ? Icons.volume_up : Icons.volume_down,
                     label: locale.get('call_speaker'),
                     active: _speaker,
-                    onPressed: () {
-                      setState(() => _speaker = !_speaker);
-                      _appStateRef?.service?.toggleSpeaker();
-                    },
+                    onPressed: _toggleSpeaker,
                   ),
                 ],
               ),
@@ -558,8 +595,7 @@ class _CallScreenState extends State<CallScreen> {
 
             // Action buttons
             if (isRinging && isIncoming) ...[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              _ButtonRun(
                 children: [
                   _CallButton(
                     icon: Icons.call_end,
@@ -647,6 +683,106 @@ class _CallScreenState extends State<CallScreen> {
 
 // ── Button Widgets ──────────────────────────────────────────────────
 
+/// The layers of the video layout above the remote picture (S452 L2-A1), in
+/// paint order — the order of the children of [_VideoChromeLayout].
+enum _VideoChrome { topScrim, bottomScrim, preview, topBar, bottomBar }
+
+/// Lays out the video layout's layers (S452 L2-A1). The bars are laid out
+/// first, at full width and their own height (system inset and text size
+/// included); each scrim then gets exactly its bar's height plus the fade,
+/// so the full cover lies under the whole bar whatever the inset or the
+/// text size. The own preview keeps its place: 16 dp from the right, 140 dp
+/// above the bottom edge. Paint order is the child order: scrims below the
+/// preview (never darkened), bars above it (no button under the preview).
+class _VideoChromeLayout extends MultiChildLayoutDelegate {
+  @override
+  void performLayout(Size size) {
+    final barWidth =
+        BoxConstraints(minWidth: size.width, maxWidth: size.width, maxHeight: size.height);
+    final topH = layoutChild(_VideoChrome.topBar, barWidth).height;
+    positionChild(_VideoChrome.topBar, Offset.zero);
+    final bottomH = layoutChild(_VideoChrome.bottomBar, barWidth).height;
+    positionChild(_VideoChrome.bottomBar, Offset(0, size.height - bottomH));
+
+    final topScrimH = math.min(topH + _barScrimFade, size.height);
+    layoutChild(_VideoChrome.topScrim,
+        BoxConstraints.tight(Size(size.width, topScrimH)));
+    positionChild(_VideoChrome.topScrim, Offset.zero);
+    final bottomScrimH = math.min(bottomH + _barScrimFade, size.height);
+    layoutChild(_VideoChrome.bottomScrim,
+        BoxConstraints.tight(Size(size.width, bottomScrimH)));
+    positionChild(
+        _VideoChrome.bottomScrim, Offset(0, size.height - bottomScrimH));
+
+    final preview =
+        layoutChild(_VideoChrome.preview, BoxConstraints.loose(size));
+    positionChild(
+        _VideoChrome.preview,
+        Offset(size.width - 16 - preview.width,
+            size.height - 140 - preview.height));
+  }
+
+  @override
+  bool shouldRelayout(_VideoChromeLayout oldDelegate) => false;
+}
+
+/// The scrim under one bar: a full cover of [_barScrim] as high as the bar
+/// (the layout gives it the bar's height plus [_barScrimFade]) and the fade
+/// into the picture. Takes no touches. Measured over a white remote
+/// picture: labels >= 4.5 : 1, symbols >= 3 : 1
+/// (test/smoke/smoke_video_call_bar_contrast.dart).
+class _BarScrim extends StatelessWidget {
+  final bool atTop;
+
+  const _BarScrim({required this.atTop});
+
+  @override
+  Widget build(BuildContext context) {
+    const cover = Expanded(
+      child: DecoratedBox(decoration: BoxDecoration(color: _barScrim)),
+    );
+    final fade = SizedBox(
+      height: _barScrimFade,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: atTop ? Alignment.topCenter : Alignment.bottomCenter,
+            end: atTop ? Alignment.bottomCenter : Alignment.topCenter,
+            colors: const [_barScrim, Color(0x00000000)],
+          ),
+        ),
+      ),
+    );
+    return IgnorePointer(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: atTop ? [cover, fade] : [fade, cover],
+      ),
+    );
+  }
+}
+
+/// The content of one bar inside the SafeArea of its own screen edge — only
+/// that inset: the other one would stretch the bar, and with it its scrim,
+/// into the picture.
+class _BarContent extends StatelessWidget {
+  final bool atTop;
+  final Widget child;
+
+  const _BarContent({required this.atTop, required this.child});
+
+  @override
+  Widget build(BuildContext context) =>
+      SafeArea(top: atTop, bottom: !atTop, child: child);
+}
+
+/// 80 % black: white70 labels over it measure ~7 : 1 even over a white
+/// picture, the white70 symbols on their white12 buttons ~5 : 1.
+const _barScrim = Color(0xCC000000);
+
+/// Height of the fade from the cover into the picture (dp).
+const double _barScrimFade = 48;
+
 class _VideoCallButton extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -689,14 +825,40 @@ class _VideoCallButton extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
+          // Centred under the button; a label wider than the screen breaks
+          // within it instead of overflowing (S453 V-1).
           Text(
             label,
+            textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.white70, fontSize: 11),
           ),
         ],
       ),
     );
   }
+}
+
+/// A run of call buttons across the full width of the audio layout. Spread
+/// like a [Row] with [MainAxisAlignment.spaceEvenly] while they fit; when the
+/// labels do not (large system text, long translations) the buttons wrap
+/// into a further run instead of running off the screen edge (S453 V-1).
+/// The full width matters: a [Column] hands its children a loose width, in
+/// which a bare [Wrap] would shrink to its content and no longer spread.
+class _ButtonRun extends StatelessWidget {
+  final List<Widget> children;
+
+  const _ButtonRun({required this.children});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceEvenly,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 16,
+          children: children,
+        ),
+      );
 }
 
 class _CallButton extends StatelessWidget {
@@ -749,8 +911,11 @@ class _CallButton extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
+          // Centred under the button; a label wider than the screen breaks
+          // within it instead of overflowing (S453 V-1).
           Text(
             label,
+            textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

@@ -3,9 +3,11 @@
 /// other own device on ladder steps 1 and 3 only.
 ///
 /// ```
-/// own line (twin sync)   step 4 only    one deposit per other device
-/// call signal's mirror   steps 1 and 3  under ring(A→B, d), never a post box
+/// own line (twin sync)   steps 1 and 3 + step 4   the same packet, D-168
+/// call signal's mirror   steps 1 and 3 only       under ring(A→B, d), never a post box
 /// ```
+///
+/// Both take their steps 1 and 3 through [MailboxOwnSignal.ownSteps].
 ///
 /// Step 1 goes to the other device's segment address, step 3 through that
 /// device's fixed neighbours under the own-device code `ring(this → it, d)`
@@ -38,11 +40,13 @@ import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_pair.dart' show MailboxPair;
 import 'package:mycelium/memory.dart' show Reader;
 import 'package:mycelium/neighbour_list.dart';
+import 'package:mycelium/node_call.dart' show NodeCall;
 import 'package:mycelium/node_helpers.dart' show interfaces;
 import 'package:mycelium/own_address.dart' show announced, rankTheAddress;
 import 'package:mycelium/own_line.dart';
 import 'package:mycelium/own_ring.dart';
 import 'package:mycelium/pair.dart' show utcDay;
+import 'package:mycelium/wire_target.dart' show impossibleTarget;
 
 /// Where an own device is reachable: its fixed neighbours (step 3) and its
 /// segment addresses (step 1).
@@ -50,9 +54,14 @@ typedef OwnWhere = ({List<CardAddress> neighbours, List<CardAddress> segment});
 
 final Expando<Map<String, OwnWhere>> _where = Expando('ownWhere');
 final Expando<List<CardAddress>> _watched = Expando('ownWhereWatched');
+final Expando<Map<String, String>> _nodes = Expando('ownNode');
 
 /// What [i] knows of where its other own devices are, by DeviceID (hex).
 Map<String, OwnWhere> ownWhereOf(Identity i) => _where[i] ??= {};
+
+/// The node identifier (hex) of the current run each other own device of
+/// [i] named, by DeviceID (hex) — §14.7, D-169.
+Map<String, String> ownNodeOf(Identity i) => _nodes[i] ??= {};
 
 extension MailboxOwnSignal on Mailbox {
   /// Where THIS device is reachable for its siblings: the fixed neighbours
@@ -64,7 +73,9 @@ extension MailboxOwnSignal on Mailbox {
 
   /// Takes where the own device [device] is — from its deposit, or from the
   /// application's records at start. Lists of more than three are cut.
-  void ownWhereTake(Uint8List device, OwnWhere where) {
+  /// [node]: its node identifier of the current run, when known
+  /// ([ownNodeTake]).
+  void ownWhereTake(Uint8List device, OwnWhere where, {Uint8List? node}) {
     if (device.length != kDeviceIdLength) {
       throw ArgumentError('a DeviceID is $kDeviceIdLength B');
     }
@@ -72,6 +83,21 @@ extension MailboxOwnSignal on Mailbox {
       neighbours: neighbourListClean(where.neighbours),
       segment: neighbourListClean(where.segment),
     );
+    if (node != null) ownNodeTake(device, node);
+  }
+
+  /// The node identifier of THIS node's current run (§7.2) — what every
+  /// own-line deposit carries besides [ownWhereHere] (§14.7, D-169).
+  Uint8List ownNodeHere() => node.nodeIdentifier;
+
+  /// Takes the node identifier of the current run the own device [device]
+  /// named in its deposit (§14.7, D-169): no deposit to it is held at an
+  /// address that named this identifier (§8.2). Kept in memory only — it is
+  /// new at every start of that device. Not 16 B: ignored.
+  void ownNodeTake(Uint8List device, Uint8List nodeId) {
+    if (nodeId.length != 16) return;
+    _nodes[identity] ??= {};
+    _nodes[identity]![_hex(device)] = _hex(nodeId);
   }
 
   /// Calls [changed] whenever the fixed neighbours this device names change
@@ -110,7 +136,7 @@ extension MailboxOwnSignal on Mailbox {
     if (line == null || !line.active) return false;
     if (!line.others.any((o) => _same(o, device))) return false;
     final where = ownWhereOf(identity)[_hex(device)];
-    final lan = where?.segment.where((a) => node.ladder.speaks(a)).firstOrNull;
+    final lan = where == null ? null : _writable(where.segment);
     if (lan == null) return false;
     final s = node.ladder.send(ownLinePacket(identity.postBox, content),
         Target(lan: lan, postBoxApplicable: false),
@@ -127,8 +153,6 @@ extension MailboxOwnSignal on Mailbox {
       report?.call('own signal: line inactive — nothing sent');
       return 0;
     }
-    final kOwn = ownKey(identity.postBox);
-    final day = utcDay(node.codeRoute.now());
     var sent = 0;
     for (final device in toDevices ?? line.others) {
       if (!line.others.any((o) => _same(o, device))) {
@@ -136,29 +160,57 @@ extension MailboxOwnSignal on Mailbox {
             'device — skipped');
         continue;
       }
-      final where = ownWhereOf(identity)[_hex(device)];
-      final lan = where?.segment.where((a) => node.ladder.speaks(a)).firstOrNull;
-      final target = Target(
-        lan: lan,
-        neighbour: where?.neighbours.firstOrNull,
-        neighbours: where?.neighbours ?? const [],
-        code: ringCode(kOwn, line.device, device, day),
-        postBoxApplicable: false,
-        signal: true,
-      );
-      if (target.empty) {
+      // Sealed per device, as on the own line: one envelope to several
+      // devices would tell a forwarder that they belong together.
+      if (!ownSteps(line, device, ownLinePacket(identity.postBox, content))) {
         report?.call('own signal: no segment address and no fixed neighbour '
             'known for ${_short(device)} — not carried (§17.2)');
         continue;
       }
-      // Sealed per device, as on the own line: one envelope to several
-      // devices would tell a forwarder that they belong together.
-      node.ladder.send(ownLinePacket(identity.postBox, content), target);
       sent++;
     }
     report?.call('own signal: mirrored to $sent own device(s), steps 1 and 3');
     return sent;
   }
+
+  /// The own-line [packet] to the own device [device] of [line] on steps 1
+  /// and 3 at once (§14.7 "Stage", D-46, D-168): step 1 to its segment
+  /// address step 1 can take ([_writable]), step 3 through the fixed
+  /// neighbours it named under `ring(this → it, d)`. A [Target.signal]: no
+  /// proof of work, no holder, no repeat — each step leaves once. `false`:
+  /// this device knows neither a segment address nor a fixed neighbour of
+  /// [device], nothing left.
+  bool ownSteps(OwnLine line, Uint8List device, Uint8List packet) {
+    final where = ownWhereOf(identity)[_hex(device)];
+    final lan = where == null ? null : _writable(where.segment);
+    final target = Target(
+      lan: lan,
+      neighbour: where?.neighbours.firstOrNull,
+      neighbours: where?.neighbours ?? const [],
+      code: ringCode(ownKey(identity.postBox), line.device, device,
+          utcDay(node.codeRoute.now())),
+      postBoxApplicable: false,
+      signal: true,
+    );
+    if (target.empty) return false;
+    node.ladder.send(packet, target);
+    return true;
+  }
+
+  /// The first of a sibling's segment addresses [segment] step 1 can take:
+  /// a family this node speaks, and a target the wire writes to — a private
+  /// address outside the own segment is discarded there (§7.2,
+  /// `wire_target.dart`), so choosing it only waits for an answer that
+  /// cannot come (S456 00Z09-3).
+  CardAddress? _writable(List<CardAddress> segment) => segment
+      .where((a) =>
+          node.ladder.speaks(a) &&
+          impossibleTarget(
+                  InternetAddress.fromRawAddress(Uint8List.fromList(a.address)),
+                  a.port,
+                  0) ==
+              null)
+      .firstOrNull;
 }
 
 /// The segment addresses of THIS device with [port]: the best address of

@@ -77,6 +77,44 @@ abstract class DurableStock {
   void rememberCapable(List<String> nodes);
 }
 
+/// Optional for a [DurableStock] (S442 B1): whether it would keep an object
+/// by its identifier alone — channel and kind byte — BEFORE fetching it
+/// (§16.0: a holder fetches an identifier "that it would keep under the
+/// channel's rules"). A phone holds only part of the moderation channel
+/// (owner E-6 N-5 a); without this it would fetch every kind and refuse most.
+/// A stock that does not implement it would keep every kind it holds.
+abstract interface class DurableKindFilter {
+  bool wouldKeep(DurableId id);
+}
+
+/// Optional for a [DurableStock] (S448 P2b; v4_2 §16.0 "The recovery
+/// channel", §13.4.6 "Bounds"): objects with an OPEN PART a node holds
+/// without the rest. "Every device, a phone too, holds the open part of
+/// every call within 2 MB; a desktop also holds the sealed part …, and a
+/// phone fetches the sealed part only of a call whose tag matches."
+///
+/// A named identifier the stock wants only by its open part is fetched with
+/// `0x9A` and answered `0x9B` (one packet each, no fountain); the stock then
+/// says whether it wants the whole object, and the whole is fetched from
+/// the same namer with `0x92`. `0x9A` goes only to the node that named the
+/// identifier — only a holder of its channel names one (§16.0) — so a node
+/// that never showed the channel (4.2.8, 4.2.9) never gets one.
+abstract interface class DurableOpenPart {
+  /// Whether a named [id] is fetched by its open part only.
+  bool fetchOpenPart(DurableId id);
+
+  /// The open part of a held object for handing out (`0x9B`), or `null`.
+  Uint8List? openPartOf(DurableId id);
+
+  /// The open part of [id] fetched from [fromNode]. Returns whether the
+  /// whole object is now wanted from that node.
+  bool offerOpenPart(DurableId id, Uint8List open, {required String fromNode});
+}
+
+/// [stock] as a [DurableOpenPart], or `null`.
+DurableOpenPart? durableOpenPartOf(DurableStock stock) =>
+    switch (stock) { final DurableOpenPart o => o, _ => null };
+
 /// One step of a deposit (§16.7 "How a report leaves the device").
 class DepositEvent {
   /// Holders that acknowledged so far (`0x91`).

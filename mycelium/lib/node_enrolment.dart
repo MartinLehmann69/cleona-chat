@@ -35,6 +35,7 @@ import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_silence.dart';
 import 'package:mycelium/silence.dart' show kSendingsAtMost;
+import 'package:mycelium/wire_target.dart' show impossibleTarget;
 
 /// The length of a value (§8.2) and of a piece digest in `0x83`.
 const int kEnrolValueLength = 16;
@@ -113,6 +114,14 @@ extension NodeEnrolment on Node {
       CardAddress to, Uint8List value, List<Uint8List> pieces,
       {Duration deadline = kEnrolDirectDeadline}) async {
     final ip = InternetAddress.fromRawAddress(Uint8List.fromList(to.address));
+    // §7.2: a target the wire discards (a private address outside the own
+    // segment) acknowledges nothing — no wait on it, the pieces go on to the
+    // next address or the post box at once (S456 NT3-00Z4-2).
+    final never = impossibleTarget(ip, to.port, 0);
+    if (never != null) {
+      report('enrolment: no direct try to $never');
+      return pieces;
+    }
     final waits = <Future<bool>>[];
     for (final p in pieces) {
       final key = '${_hex(value)}:${_hex(enrolDigest(p))}';

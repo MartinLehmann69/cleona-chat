@@ -17,8 +17,9 @@
  *
  * Unlike Android (V1.14), all platform APIs needed here have C or Objective-C
  * bindings available directly — no JNI facade, no Kotlin counterpart. The
- * texture id path still requires Flutter's TextureRegistry, which is the one
- * piece not available below this ABI; see cleona_video_get_texture_id().
+ * texture id path requires Flutter's TextureRegistry, which is the one piece
+ * not available below this ABI: the app registers the texture and hands it in
+ * with cleona_video_apple_attach_texture() (S442 V-3, declaration below).
  *
  * ---------------------------------------------------------------------------
  * iOS vs macOS
@@ -38,10 +39,11 @@
  * NO PIXELS CROSS THIS FILE (I10)
  * ---------------------------------------------------------------------------
  * The capture callback receives CVPixelBuffers and feeds them directly to
- * VTCompressionSession. The decoder's output callback receives CVPixelBuffers
- * and (when a texture path exists) pushes them to a CVMetalTextureCache or
- * IOSurface-backed buffer for Flutter's external texture. Dart never sees a
- * pixel; only the encoded bitstream (Annex-B H.264) and a texture id cross.
+ * VTCompressionSession. The decoder's output callback receives IOSurface-backed
+ * CVPixelBuffers and (when a texture is attached) hands each one to the app's
+ * Flutter texture object, which Flutter maps through its CVMetalTextureCache.
+ * Dart never sees a pixel; only the encoded bitstream (Annex-B H.264), a
+ * texture id and the two opaque addresses of the attach call cross.
  *
  * ---------------------------------------------------------------------------
  * ANNEX-B / AVCC CONVERSION
@@ -124,6 +126,39 @@ _Static_assert(offsetof(cleona_video_report_t, frames_captured) ==
 /* ---- forward declarations ---- */
 @class CleonaVideoCaptureDelegate;
 
+/* ---- Apple-only extension: the Flutter texture (S442 V-3) ----
+ *
+ * The frozen ABI promises a texture id (cleona_video_get_texture_id), but on
+ * Apple only the app can register a Flutter texture: FlutterTextureRegistry
+ * lives in the Runner, not below this ABI. Android solves the same gap by
+ * installing the engine's registry into its Kotlin backend at app start
+ * (MainActivity.kt, FlutterVideoTextureProvider). Here the app registers one
+ * texture object per session (ios/Runner/AppDelegate.swift,
+ * macos/Runner/MainFlutterWindow.swift, channel `chat.cleona/video_texture`)
+ * and the Dart layer hands it to the session with this one call, from the
+ * isolate that owns the session — so no session pointer ever reaches the
+ * platform thread, and attach can never race with close().
+ *
+ * on_frame(ctx, pixel_buffer) is called for every decoded picture, under
+ * the session lock, on a VideoToolbox thread. pixel_buffer is a
+ * CVPixelBufferRef at +0, valid for the duration of the call; the callee
+ * retains it if it keeps it. The callee must return quickly and must not
+ * call any cleona_video_* function on this session.
+ *
+ * ctx is a CoreFoundation/Objective-C object (the app's texture object). The
+ * session CFRetains it on success and CFReleases it in stop(); on failure it
+ * is not retained.
+ *
+ * Returns CLEONA_VIDEO_OK, ERR_INVALID (NULL argument) or ERR_STATE (not
+ * running, or a texture is already attached for this run). After OK,
+ * cleona_video_get_texture_id() returns texture_id until stop(). */
+typedef void (*cleona_video_apple_frame_fn)(void *ctx, CVPixelBufferRef pixel_buffer);
+
+CLEONA_VIDEO_API int32_t cleona_video_apple_attach_texture(cleona_video_session_t *s,
+                                                            int64_t texture_id,
+                                                            cleona_video_apple_frame_fn on_frame,
+                                                            void *ctx);
+
 /* ==========================================================================
  * Session structure
  * ========================================================================== */
@@ -177,12 +212,17 @@ struct cleona_video_session {
     /* Decoded CVPixelBuffer for texture path (latest decoded frame). */
     CVPixelBufferRef decodedPixelBuffer;
 
-    /* Texture id. On Apple, the actual Flutter texture registration happens
-     * outside this ABI (requires FlutterTextureRegistry), so we store a
-     * placeholder until wired up. A real integration sets this via a
-     * platform-channel callback from Dart. */
+    /* Texture id. On Apple the Flutter texture is registered by the app
+     * (FlutterTextureRegistry is not reachable below this ABI) and handed in
+     * with cleona_video_apple_attach_texture(); valid from that call until
+     * stop(). */
     int64_t texture_id;
     int32_t texture_id_valid;
+
+    /* The app's texture object (CFRetained while attached) and its frame
+     * callback. Called under `lock` for every decoded picture. */
+    cleona_video_apple_frame_fn frame_fn;
+    void *frame_ctx;
 
     /* ----- counters (monotonic, never reset) ----- */
     int64_t frames_captured;
@@ -538,6 +578,12 @@ static void decompression_output_callback(void *decompressionOutputRefCon,
     }
     s->decodedPixelBuffer = CVPixelBufferRetain(imageBuffer);
     s->frames_decoded++;
+    /* Hand the picture to the app's Flutter texture. Under the lock, so the
+     * pictures arrive in decode order and stop() can release frame_ctx
+     * knowing no call is in flight (contract at the declaration above). */
+    if (s->frame_fn) {
+        s->frame_fn(s->frame_ctx, s->decodedPixelBuffer);
+    }
     pthread_mutex_unlock(&s->lock);
 }
 
@@ -1150,11 +1196,19 @@ CLEONA_VIDEO_API void cleona_video_stop(cleona_video_session_t *s) {
     VTDecompressionSessionRef decToRelease = s->decompressionSession;
     CMVideoFormatDescriptionRef fmtToRelease = s->decoderFormatDesc;
     CVPixelBufferRef pixBufToRelease = s->decodedPixelBuffer;
+    void *frameCtxToRelease = s->frame_ctx;
 
     s->compressionSession = NULL;
     s->decompressionSession = NULL;
     s->decoderFormatDesc = NULL;
     s->decodedPixelBuffer = NULL;
+
+    /* The texture id is stable between start() and stop() only (ABI); the
+     * app unregisters its texture after this call returns. */
+    s->frame_fn = NULL;
+    s->frame_ctx = NULL;
+    s->texture_id = -1;
+    s->texture_id_valid = 0;
 
     s->has_pending = 0;
     s->pending_size = 0;
@@ -1182,6 +1236,10 @@ CLEONA_VIDEO_API void cleona_video_stop(cleona_video_session_t *s) {
     }
     if (pixBufToRelease) {
         CVPixelBufferRelease(pixBufToRelease);
+    }
+    /* Outside the lock: the last reference may run the app object's dealloc. */
+    if (frameCtxToRelease) {
+        CFRelease(frameCtxToRelease);
     }
 }
 
@@ -1375,12 +1433,13 @@ CLEONA_VIDEO_API int32_t cleona_video_submit_encoded(cleona_video_session_t *s,
                     kCVPixelBufferPixelFormatTypeKey, pixFmtRef);
                 CFRelease(pixFmtRef);
 
-#if TARGET_OS_IPHONE
-                /* On iOS, request IOSurface-backed buffers for Metal textures. */
+                /* IOSurface-backed buffers: Flutter's external texture maps
+                 * them through a CVMetalTextureCache, which needs an
+                 * IOSurface on iOS and macOS alike (S442 V-3; until then
+                 * iOS only, while no texture existed). */
                 CFDictionarySetValue(destAttrs,
                     kCVPixelBufferIOSurfacePropertiesKey,
                     (__bridge CFDictionaryRef)@{});
-#endif
 
                 OSStatus decStatus = VTDecompressionSessionCreate(
                     NULL, s->decoderFormatDesc, NULL, destAttrs,
@@ -1499,21 +1558,41 @@ CLEONA_VIDEO_API int32_t cleona_video_get_texture_id(cleona_video_session_t *s,
         return CLEONA_VIDEO_ERR_STATE;
     }
 
-    /* The Flutter texture id must be registered via FlutterTextureRegistry
-     * from the Dart/platform-channel side. This backend produces decoded
-     * CVPixelBuffers; the actual texture registration is a platform
-     * integration concern above this ABI.
-     *
-     * Until the texture path is wired from the Flutter side
-     * (FlutterTextureRegistry.register → CVPixelBufferRef copyPixelBuffer),
-     * we return ERR_UNSUPPORTED. A real integration would set texture_id_valid
-     * after registration. */
+    /* The Flutter texture is registered by the app and handed in with
+     * cleona_video_apple_attach_texture() (S442 V-3). Until then — and in
+     * every process without a Flutter engine (daemon, tests) — there is no
+     * texture path: ERR_UNSUPPORTED, as the ABI prescribes. */
     if (!s->texture_id_valid) {
         pthread_mutex_unlock(&s->lock);
         return CLEONA_VIDEO_ERR_UNSUPPORTED;
     }
 
     *out_id = s->texture_id;
+    pthread_mutex_unlock(&s->lock);
+    return CLEONA_VIDEO_OK;
+}
+
+CLEONA_VIDEO_API int32_t cleona_video_apple_attach_texture(cleona_video_session_t *s,
+                                                            int64_t texture_id,
+                                                            cleona_video_apple_frame_fn on_frame,
+                                                            void *ctx) {
+    if (!s || !on_frame || !ctx) return CLEONA_VIDEO_ERR_INVALID;
+
+    pthread_mutex_lock(&s->lock);
+    /* One texture per run: the id is stable between start() and stop(). */
+    if (s->state != ST_RUNNING || s->texture_id_valid) {
+        pthread_mutex_unlock(&s->lock);
+        return CLEONA_VIDEO_ERR_STATE;
+    }
+    s->texture_id = texture_id;
+    s->texture_id_valid = 1;
+    s->frame_fn = on_frame;
+    s->frame_ctx = (void *)CFRetain(ctx);
+    /* A picture decoded before the texture existed is shown at once, not
+     * only with the next one (the peer may have paused its camera). */
+    if (s->decodedPixelBuffer) {
+        s->frame_fn(s->frame_ctx, s->decodedPixelBuffer);
+    }
     pthread_mutex_unlock(&s->lock);
     return CLEONA_VIDEO_OK;
 }

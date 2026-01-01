@@ -45,9 +45,45 @@ final class DeviceKeyPackage {
     required this.mlKemSk,
     required this.remaining,
     required this.atMs,
+    this.renewalRoot,
+    this.renewalNumber = 0,
+    this.prekeyRound,
   });
 
   final KeyPackageReason reason;
+
+  /// V4.2 §14.3 "At lock-out", §14.7 Type 16 (D-155, U-0 P9a): the prekey
+  /// round the rotating device raised — present only in the packet to a
+  /// device that has sent a Type 15, which takes exactly this round
+  /// (`mycelium/lib/prekey_handover.dart`). To any other device the packet
+  /// is byte for byte what 4.2.8/4.2.9 send; whether their reader passes the
+  /// field over is measured in `mycelium/test/smoke_own_line.dart`.
+  final int? prekeyRound;
+
+  /// This packet with [round] as its prekey round, `null` taking it out.
+  DeviceKeyPackage withPrekeyRound(int? round) => DeviceKeyPackage(
+        reason: reason,
+        chain: chain,
+        ed25519Sk: ed25519Sk,
+        mlDsaSk: mlDsaSk,
+        x25519Pk: x25519Pk,
+        x25519Sk: x25519Sk,
+        mlKemPk: mlKemPk,
+        mlKemSk: mlKemSk,
+        remaining: remaining,
+        atMs: atMs,
+        renewalRoot: renewalRoot,
+        renewalNumber: renewalNumber,
+        prekeyRound: round,
+      );
+
+  /// V4.2 §14.7 Type 16, §4.3 "Renewal of the pair secret" (D-161): the
+  /// renewal root with the number of its rotation — present only where the
+  /// identity renews at this rotation, i.e. every remaining device has sent
+  /// a Type 15 (§4.3 "Within 4.2"); the receiving device forms the same own
+  /// parts from it. A 4.2.8/4.2.9 reader passes the JSON field over.
+  final Uint8List? renewalRoot;
+  final int renewalNumber;
 
   /// The whole rotation chain, founding first; its last link ends at the new
   /// signing keys.
@@ -80,6 +116,9 @@ final class DeviceKeyPackage {
         'mlKemSk': _hex(mlKemSk),
         'remaining': remaining,
         'at': atMs,
+        if (renewalRoot != null) 'renewalRoot': _hex(renewalRoot!),
+        if (renewalRoot != null) 'renewalNumber': renewalNumber,
+        if (prekeyRound != null) 'prekeyRound': prekeyRound,
       })));
 
   /// Reads a package body, or `null` if it is not one (never throws). The
@@ -104,7 +143,19 @@ final class DeviceKeyPackage {
         mlKemSk: _bytes(j['mlKemSk']),
         remaining: [for (final r in j['remaining'] as List) r as String],
         atMs: j['at'] as int,
+        renewalRoot: j['renewalRoot'] == null ? null : _bytes(j['renewalRoot']),
+        renewalNumber: j['renewalNumber'] as int? ?? 0,
+        prekeyRound: j['prekeyRound'] as int?,
       );
+      final round = p.prekeyRound;
+      if (round != null && round < 1) return null;
+      final root = p.renewalRoot;
+      if (root != null &&
+          (root.length != 32 ||
+              p.renewalNumber < 1 ||
+              p.renewalNumber > chain.length)) {
+        return null;
+      }
       if (chain.isEmpty ||
           p.ed25519Sk.length != 64 ||
           p.x25519Pk.length != 32 ||

@@ -166,7 +166,9 @@ extension CleonaServiceLockOut on CleonaService {
     return required > 0 && approvers.length >= required;
   }
 
-  /// This device was locked out: every identity on it is deleted as Type 17
+  /// This device was locked out — by Type 11 naming it, or by a device that
+  /// holds the words, whose bundle continues this device's keys (§13.3.4,
+  /// `_recoveryLockedOut`): every identity on it is deleted as Type 17
   /// deletes one (§21.5.2) — post held first, the note for the interface
   /// written (indices NOT noted as deleted, see the file head), then the
   /// local data cleared and the host removes the identity.

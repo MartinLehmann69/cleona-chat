@@ -34,12 +34,10 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cleona/core/crypto/file_sha256.dart';
-import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/util/hex.dart' show bytesToHex, hexToBytes;
 import 'package:cleona/core/update/update_binary_store.dart';
@@ -109,9 +107,12 @@ class ForeignBinaryAcquirer {
   /// Injected clock so tests can drive TTL and cooldown without sleeping.
   final DateTime Function() _now;
 
-  /// The key the binary signatures are checked against — the maintainer's;
-  /// injectable so a smoke can sign a test object with its own pair.
-  final Uint8List _maintainerKey;
+  /// The keys the binary signatures are checked against — the maintainer's
+  /// Ed25519 and ML-DSA-65 keys; injectable so a smoke can sign a test
+  /// object with its own pair. `null` = the built-in key
+  /// ([BinarySignature.verify]).
+  final Uint8List? _maintainerKey;
+  final Uint8List? _maintainerMlDsaKey;
 
   ForeignBinaryAcquirer({
     required this._store,
@@ -119,11 +120,10 @@ class ForeignBinaryAcquirer {
     required String profileDir,
     CLogger? logger,
     DateTime Function()? now,
-    Uint8List? maintainerKey,
+    this._maintainerKey,
+    this._maintainerMlDsaKey,
   })  : _log = logger ?? CLogger.get('foreign-bin', profileDir: profileDir),
-        _now = now ?? DateTime.now,
-        _maintainerKey = maintainerKey ??
-            hexToBytes(UpdateChecker.maintainerPublicKeyHex);
+        _now = now ?? DateTime.now;
 
   // --- Status --------------------------------------------------------------
 
@@ -193,16 +193,17 @@ class ForeignBinaryAcquirer {
   Future<bool> _acquire(String platform, UpdateManifest manifest) async {
     final version = manifest.version;
     final expectedHash = manifest.binaryHashes?[platform];
-    final signatureB64 = manifest.binarySignatures?[platform];
     final expectedSize = manifest.binarySizes?[platform];
-    if (expectedHash == null || signatureB64 == null || expectedSize == null) {
+    if (expectedHash == null ||
+        manifest.binarySignatures?[platform] == null ||
+        expectedSize == null) {
       return _fail(platform,
           'The signed manifest carries no hash/signature/size for $platform.');
     }
-    final Uint8List signature;
-    try {
-      signature = base64Decode(signatureB64);
-    } catch (e) {
+    // Ed25519 always, ML-DSA-65 where the manifest carries `binSigPq`; a
+    // broken entry of either is refused here (S437).
+    final signature = manifest.binarySignatureFor(platform);
+    if (signature == null) {
       return _fail(platform, 'Malformed signature in manifest for $platform.');
     }
 
@@ -249,7 +250,8 @@ class ForeignBinaryAcquirer {
       return _fail(platform, 'Could not read the collected binary: $e');
     }
     if (bytesToHex(hash).toLowerCase() != expectedHash.toLowerCase() ||
-        !SodiumFFI().verifyEd25519(hash, signature, _maintainerKey)) {
+        !signature.verify(hash,
+            ed25519Key: _maintainerKey, mlDsaKey: _maintainerMlDsaKey)) {
       carrier.foreignTaken(object);
       _log.warn('Collected $platform binary does not match the signed '
           'manifest — discarded');

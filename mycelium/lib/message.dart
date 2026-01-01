@@ -4,8 +4,12 @@ import 'dart:typed_data';
 import 'package:mycelium/first_contact.dart' show Report;
 import 'package:mycelium/card.dart';
 import 'package:mycelium/envelope.dart';
+import 'package:mycelium/envelope_key_signature.dart' show envelopeShipped;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/message_plaintext.dart';
+import 'package:mycelium/message_receipt.dart';
+import 'package:mycelium/neighbour_list.dart' show PairPart;
+import 'package:mycelium/prekey_rider.dart' show messagePrekeysOf, prekeyKeyFields;
 
 export 'package:mycelium/message_plaintext.dart' show messagePlaintext;
 
@@ -22,10 +26,9 @@ export 'package:mycelium/message_plaintext.dart' show messagePlaintext;
 /// is fed with incoming packets.
 ///
 /// ── IT CARRIES BYTES, IT DOES NOT INTERPRET THEM ───────────────────────────
-/// The content is a [Uint8List] and nothing else (until S385 a [String],
-/// which broke the application's protobuf frames). Text is encoded ABOVE, at
-/// exactly one place (`MailboxOutbound.sendText`). NO byte here says what the
-/// content is: the application brings its own typing, a second would drift.
+/// The content is a [Uint8List] and nothing else (until S385 a [String], which broke the
+/// application's protobuf frames). Text is encoded ABOVE, at exactly one place
+/// (`MailboxOutbound.sendText`); the application brings its own typing.
 ///
 /// ── THE SEALED PLAINTEXT ───────────────────────────────────────────────────
 /// ```
@@ -33,7 +36,8 @@ export 'package:mycelium/message_plaintext.dart' show messagePlaintext;
 /// acknowledgement (0x11):   identifier 8 ‖ fixed neighbours
 /// ```
 /// "Fixed neighbours" is the list of `neighbour_list.dart` (count 0..3 +
-/// addresses, ≤ 58 B; keyed only to a contact that reads it, S407): the
+/// addresses, ≤ 58 B; keyed and stamped only to a contact that reads it,
+/// S407, F10): the
 /// sender's fixed neighbours as its identity names them (D3) — a contact
 /// learns them only here, so a change costs no packet (§9.2). BEHIND the
 /// identifier (every kind keeps its first 8 bytes), IN FRONT of the content
@@ -87,23 +91,20 @@ class Outbound {
 
 /// How an ANSWER goes to the sender — the delivery receipt.
 ///
-/// Separate from [Out] because it answers a different question. [Out]
-/// names only the packet and an address suggestion; here the IDENTITY
-/// of the recipient stands in front, and [origin] is only a suggestion for the first
-/// route.
+/// Separate from [Out] because it answers a different question. [Out] names only the packet
+/// and an address suggestion; here the IDENTITY of the recipient stands in front, and
+/// [origin] is only a suggestion for the first route.
 ///
 /// [origin] is `null` if the packet was fetched from a post box: then the
 /// sender address is the HOLDER's, who cannot unseal a receipt (measured
 /// 14.09.2026, `berichte/S384-QUITTUNG-BRIEFKASTEN.md`).
-typedef Back = void Function(
-    Uint8List packet, Address to, CardAddress? origin);
+typedef Back = void Function(Uint8List packet, Address to, CardAddress? origin);
 
 /// The way out for an OWN message.
 ///
-/// [destination] is the SUGGESTION for the first ladder step and may be `null`
-/// (§8.2: the post box depends on the OWN neighbours, not on an address of
-/// the recipient; until S390 step 4 was unreachable without one —
-/// `berichte/S390-EVAL-NACHRICHT.md`, finding B-2).
+/// [destination] is the SUGGESTION for the first ladder step and may be `null` (§8.2: the post
+/// box depends on the OWN neighbours, not on an address of the recipient; until S390 step 4
+/// was unreachable without one — `berichte/S390-EVAL-NACHRICHT.md`, finding B-2).
 typedef Out = void Function(Uint8List packet, CardAddress? destination);
 
 /// A received message as the recipient sees it.
@@ -126,6 +127,10 @@ class Inbound {
   final int? kind;
   final CardAddress? origin; // came DIRECTLY from there; null: forwarded or collected (§6.3)
 
+  /// [tagged]: the envelope was the tagged form; then only with [keySigned] (a
+  /// key signature that held) does a signature cover [from]'s keys (§4.4.3, D-161).
+  final bool tagged, keySigned;
+
   Inbound({
     required this.identifier,
     required this.content,
@@ -134,6 +139,8 @@ class Inbound {
     required this.at,
     this.kind,
     this.origin,
+    this.tagged = false,
+    this.keySigned = false,
   });
 }
 
@@ -158,10 +165,9 @@ class Messages {
   /// pair counts as sent only with its receipt (§9.2, §8.2; S398 N-1a).
   void Function(Outbound)? onReceiptToMailbox;
 
-  /// A receipt for no open outbound — after a restart the one the history
-  /// still holds (§9.2, OP-30). [from] is the proven sender; the application
-  /// decides, without it the receipt is discarded. `true`: it took this
-  /// receipt as the FIRST for its message — only then is its list heard.
+  /// A receipt for no open outbound — after a restart the one the history still holds (§9.2,
+  /// OP-30). [from] is the proven sender; the application decides, without it the receipt is
+  /// discarded. `true`: it took this receipt as the FIRST for its message — only then is its list heard.
   bool Function(Uint8List identifier, Address from)? onReceiptUnknown;
 
   /// `true`: this identity already took a message under [identifier] — this
@@ -173,16 +179,24 @@ class Messages {
   void Function(Address from)? onWhereAreYouAnswer;
 
   /// The fixed neighbours this identity names to [to] (D3, `host_codes.dart`)
-  /// — sealed into every message and acknowledgement; [keys]: keyed (S407).
-  ({List<CardAddress> list, bool keys}) Function(Address to) ownNeighbours =
-      (_) => (list: const [], keys: false);
+  /// — sealed into every message and acknowledgement; [keys]: keyed (S407);
+  /// [stamp]: the list stamp, only to a reader of it (§9.2, F10).
+  ({List<CardAddress> list, bool keys, int? stamp}) Function(Address to)
+      ownNeighbours = (_) => (list: const [], keys: false, stamp: null);
 
   /// A peer's fixed neighbours came in the FIRST copy of a message or
-  /// acknowledgement — a duplicate's list is ignored (§9.2 "duplicate
-  /// acknowledgement — ignored", owner 14.11.2026, S423); [from] is the
+  /// acknowledgement, or in any copy with a list stamp — an unstamped
+  /// duplicate's list is ignored (§9.2, owner 14.11.2026 "B", S423; step 2
+  /// S440 E-3: the receiver's rule compares the stamp); [from] is the
   /// sender inside the seal; [keyed]: the list carried the S407 bit.
-  /// An empty list is reported only with the bit.
-  void Function(Address from, List<CardAddress> neighbours, bool keyed)? onNeighbours;
+  /// An empty list is reported only with the bit or a stamp.
+  void Function(Address from, List<CardAddress> neighbours, bool keyed, int? stamp)?
+      onNeighbours;
+
+  /// D-161 (§4.3, §9.2): [ownPart] names the own renewal part behind the list of a
+  /// sealing to [to] under [identifier], or `null`; [onPart]: a peer's part came, [signed] its form.
+  PairPart? Function(Address to, Uint8List identifier)? ownPart;
+  void Function(Address from, PairPart part, bool signed)? onPart;
 
   /// Q1: the node keeps the way of a held-back copy ([onHeld], [origin] as
   /// fed) and sends its receipt that way ([heldBack]; `node_receipt.dart`).
@@ -192,6 +206,11 @@ class Messages {
   /// Q1 (§9.4, D-29): `true` holds the receipt of this copy back (asked
   /// before [onInbound]); the application sends it with [receiptSend].
   bool Function(Inbound)? receiptLater;
+
+  /// `true`: the application still holds back the receipt of [identifier]
+  /// ([receiptLater]) — a known copy, which cannot be opened again, is then
+  /// not acknowledged "again" (§4.6 item 3, §9.4; `envelope_copy.dart`).
+  bool Function(Uint8List identifier)? receiptHeld;
 
   /// `false`: this copy gets no receipt — one went for this message at this
   /// edge ([NodeReceipt.receiptWays], §9.2, S411).
@@ -227,21 +246,26 @@ class Messages {
     if (kind != null && !kinds.isPairNotice(kind)) {
       throw MessageError('not a pair notification: $kind');
     }
-    final k = identifier ?? _roll(kIdentifierLength, _dice);
-    final outbound = (_open[_key(k)] ?? Outbound(identifier: k, content: content, to: to))
+    final k = identifier ?? identifierRoll(kIdentifierLength, _dice);
+    final outbound = (_open[identifierKey(k)] ?? Outbound(identifier: k, content: content, to: to))
       ..carriedChain = me.carriesChainTo(to);
-
+    final pk = messagePrekeysOf(me), batch = pk?.batchTo(to, outbound); // §4.6 rider
     final envelope = Envelope.seal(
-      plaintext: _head(k, content, to),
+      plaintext: _head(k, content, to, batch),
       recipient: to,
-      sender: me, pairTag: true, // §4.4.3: a pair that reads it gets the tag
+      sender: me, pairTag: !envelopeShipped(me, outbound), // §4.4.3; §16.2.5 signed
+      keyFields: prekeyKeyFields(batch, kind == kinds.kDayKey ? content : null), // key signature
     );
+    pk?.sealed(outbound); // which capsule rode along (§4.3)
 
-    if (!once) _open[_key(k)] = outbound;
+    if (!once) _open[identifierKey(k)] = outbound;
     // §9.1 (V11, S403): `in transit` begins only once a way demonstrably
     // carried the packet or a post box took it — until then it rests.
-    report?.call('message ${_short(k)} on the ladder (${envelope.length} B)');
-    send(_withKind(kind ?? kKindMessage, envelope), destination);
+    report?.call('message ${identifierShort(k)} on the ladder (${envelope.length} B)');
+    // S451 OL-1 measurement (§14.3): names the message the "leaves" line of
+    // `prekey_rider.dart` (just before) belongs to. Log only.
+    if (batch != null) report?.call('message ${identifierShort(k)} carries an own batch (§14.3)');
+    send(withKind(kind ?? kKindMessage, envelope), destination);
     return outbound;
   }
 
@@ -256,7 +280,7 @@ class Messages {
       case kKindMessage:
         _messageCame(packet, origin, arrivedAt);
       case kKindReceipt:
-        _receiptCame(packet, origin);
+        receiptCame(packet, origin); // `message_receipt.dart`
       case final s when kinds.isPairNotice(s):
         _messageCame(packet, origin, arrivedAt, kind: s);
       default:
@@ -266,15 +290,18 @@ class Messages {
 
   void _messageCame(Uint8List packet, CardAddress? origin, DateTime? arrivedAt,
       {int? kind}) {
-    final (plaintext, sender) = Envelope.unseal(
-      envelope: Uint8List.sublistView(packet, 1),
-      recipient: me,
-    );
-    final p = messagePlaintextRead(plaintext);
+    final env = Uint8List.sublistView(packet, 1);
+    final o = Envelope.open(
+        envelope: env, recipient: me, keyFields: (t) => messageKeyFields(t, kind));
+    final sender = o.sender;
+    final p = messagePlaintextRead(o.plaintext);
     final identifier = p.identifier, content = p.rest;
-    // Asked BEFORE [onInbound], which keeps the identifier as taken.
-    if (!(known?.call(identifier) ?? false)) _heard(sender, p);
-    report?.call('Message ${_short(identifier)} arrived');
+    if (p.part case final r?) onPart?.call(sender, r, !o.tagged); // before the receipt
+    batchHeard(sender, p, o); // §4.6: before the receipt, which may already use it
+    // Asked BEFORE [onInbound], which keeps the identifier as taken. A
+    // stamped list counts from any copy (§9.2, F10): the stamp decides.
+    if (p.stamp != null || !(known?.call(identifier) ?? false)) heard(sender, p);
+    report?.call('Message ${identifierShort(identifier)} arrived');
     final inbound = Inbound(
       identifier: identifier,
       content: content,
@@ -283,10 +310,18 @@ class Messages {
       at: arrivedAt ?? DateTime.now(),
       kind: kind,
       origin: origin,
+      tagged: o.tagged,
+      keySigned: o.keySigned,
     );
     final later = receiptLater?.call(inbound) ?? false;
     if (later) onHeld?.call(identifier, origin);
-    onInbound(inbound);
+    try {
+      onInbound(inbound);
+    } catch (_) {
+      messagePrekeysOf(me)?.dropped(env); // not handed over: the key stays (§4.6 item 3)
+      rethrow;
+    }
+    messagePrekeysOf(me)?.stored(env, identifier); // §4.6 item 3: before the receipt
     // Twin sync from an own device carries no acknowledgement (§9.2, D-37).
     if (!later &&
         !sender.sameIdentity(me.address) &&
@@ -299,102 +334,47 @@ class Messages {
   void receiptSend(Uint8List identifier, Address sender, [CardAddress? origin]) {
     // The receipt is sealed: otherwise a third party could forge it
     // and fake a tick to the sender that does not exist.
+    final pk = messagePrekeysOf(me), batch = pk?.batchTo(sender, null); // §4.6, §9.2
     final receipt = Envelope.seal(
-      plaintext: _head(identifier, const [], sender),
+      plaintext: _head(identifier, const [], sender, batch),
       recipient: sender,
-      sender: me, pairTag: true,
+      sender: me, pairTag: true, keyFields: batch,
     );
+    pk?.sealed(null);
     // Via the LADDER to the sender's IDENTITY, not to `origin` — for collected
     // post `origin` is the holder, who cannot unseal it. A held-back one
     // takes the way its message came ([heldBack], §9.2).
-    final p = _withKind(kKindReceipt, receipt);
+    final p = withKind(kKindReceipt, receipt);
     final held = heldBack;
     if (held == null) return back(p, sender, origin);
     held(identifier, (o) => back(p, sender, o ?? origin));
   }
 
-  void _receiptCame(Uint8List packet, CardAddress? origin) {
-    final (plaintext, sender) = Envelope.unseal(
-      envelope: Uint8List.sublistView(packet, 1),
-      recipient: me,
-    );
-    final p = messagePlaintextRead(plaintext);
-    final identifier = p.identifier;
-    if (p.rest.isNotEmpty) {
-      throw MessageError('Receipt with ${p.rest.length} B after the list');
-    }
-    final outbound = _open[_key(identifier)];
-    if (outbound == null) {
-      final late = onReceiptUnknown;
-      report?.call('Receipt ${_short(identifier)} without open outbound '
-          '— ${late == null ? 'discarded' : 'handed to the application'}');
-      // Eight zero bytes: the answer to an own `0x23` — its list is the
-      // point (§8.1), heard before the edge it starts.
-      if (identifier.every((b) => b == 0)) {
-        _heard(sender, p);
-        onWhereAreYouAnswer?.call(sender);
-      }
-      if (late?.call(identifier, sender) ?? false) _heard(sender, p);
-      return;
-    }
-    // Only the one to whom the message went may receipt — the IDENTITY, not
-    // the KEM generation: whoever rotated between sending and receipting
-    // receipts with a new address (S385, E1).
-    if (!sender.sameIdentity(outbound.to)) {
-      report?.call('Receipt ${_short(identifier)} from someone else '
-          '— discarded');
-      return;
-    }
-    _heard(sender, p); // the first: it closes the open outbound below
-    outbound.state = DeliveryState.delivered;
-    outbound..acknowledgedAt = DateTime.now()..acknowledgedFrom = origin;
-    if (outbound.carriedChain) me.book.chainArrived(sender);
-    _open.remove(_key(identifier));
-    report?.call('message ${_short(identifier)} delivered');
-    onReceipt?.call(outbound);
-    onReceiptToMailbox?.call(outbound);
-  }
+  /// The open outbound under [identifier], or null; [openEnd] closes it — for
+  /// the receipt path (`message_receipt.dart`).
+  Outbound? openOf(Uint8List identifier) => _open[identifierKey(identifier)];
+  void openEnd(Uint8List identifier) => _open.remove(identifierKey(identifier));
 
-  /// identifier ‖ own fixed neighbours ‖ [rest] — see the file header.
-  Uint8List _head(Uint8List identifier, List<int> rest, Address to) {
+  /// identifier ‖ own fixed neighbours [‖ [batch]] ‖ [rest] — see the file header.
+  Uint8List _head(Uint8List identifier, List<int> rest, Address to, [Uint8List? batch]) {
     final n = ownNeighbours(to);
-    return messagePlaintext(identifier, n.list, rest, keys: n.keys);
+    return messagePlaintext(identifier, n.list, rest,
+        keys: n.keys, stamp: n.stamp, batch: batch, part: ownPart?.call(to, identifier));
   }
 
   /// The list read by [messagePlaintextRead] goes to [onNeighbours] (only
-  /// for the first copy, see there).
-  void _heard(Address sender,
-      ({Uint8List identifier, List<CardAddress> neighbours, bool keyed, Uint8List rest}) p) {
-    if (p.neighbours.isNotEmpty || p.keyed) {
-      onNeighbours?.call(sender, p.neighbours, p.keyed);
+  /// for the first copy or with a stamp, see there).
+  void heard(Address sender, MessagePlaintext p) {
+    if (p.neighbours.isNotEmpty || p.keyed || p.stamp != null) {
+      onNeighbours?.call(sender, p.neighbours, p.keyed, p.stamp);
     }
   }
 
   /// No route has carried — the caller gives up.
   void giveUp(Uint8List identifier) {
-    final a = _open.remove(_key(identifier));
+    final a = _open.remove(identifierKey(identifier));
     if (a == null) return;
     a.state = DeliveryState.failed;
-    report?.call('message ${_short(identifier)} failed');
+    report?.call('message ${identifierShort(identifier)} failed');
   }
-}
-
-Uint8List _withKind(int kind, Uint8List rest) {
-  final b = Uint8List(1 + rest.length);
-  b[0] = kind;
-  b.setRange(1, b.length, rest);
-  return b;
-}
-
-String _key(Uint8List k) => k.join(',');
-
-String _short(Uint8List k) =>
-    k.take(3).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-
-Uint8List _roll(int n, Random r) {
-  final b = Uint8List(n);
-  for (var i = 0; i < n; i++) {
-    b[i] = r.nextInt(256);
-  }
-  return b;
 }

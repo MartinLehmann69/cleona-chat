@@ -28,7 +28,9 @@ import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
 import 'package:mycelium/mailbox_pair.dart' show suchContentOpen;
-import 'package:mycelium/pair.dart' show foundingPk, pairCode, pairSecretWith;
+import 'package:mycelium/node_bundle_plea_signed.dart' show NodeBundlePleaSigned;
+import 'package:mycelium/pair.dart'
+    show foundingPk, pairCode, pairSecretWith, utcDay;
 
 /// A contact restored from the rescue bundle that waits for its first
 /// envelope (§13.2.1, E7-b): the `s_AB` and the founding Ed25519 key the
@@ -37,6 +39,13 @@ typedef RecoveryPair = ({Uint8List sAB, Uint8List foundingPk});
 
 final Expando<Map<String, RecoveryPair> Function()> _pairs =
     Expando('restored pairs waiting for their anchor');
+
+/// D-161 (§4.3, §13.3.2): the renewal parts of a waiting pair — the own part
+/// in effect and the peer's — that its `K_AB` is formed with.
+typedef RecoveryParts = ({Uint8List? own, Uint8List? peer});
+
+final Expando<Map<String, RecoveryParts> Function()> _parts =
+    Expando('renewal parts of restored pairs');
 
 extension MailboxRecoveryPairs on Mailbox {
   /// The application's restored contacts that wait for their anchor, by
@@ -56,15 +65,24 @@ extension MailboxRecoveryPairs on Mailbox {
   RecoveryPair? recoveryPairOf(String identifier) =>
       contactOrNull(identifier) != null ? null : _pairs[this]?.call()[identifier];
 
-  /// `K_AB` of a waiting pair — the formula of an anchored contact (§4.3).
-  Uint8List recoveryKey(RecoveryPair p) =>
-      pairSecretWith(identity.postBox, p.foundingPk, p.sAB);
+  /// The application's renewal parts of the waiting pairs (D-161), by
+  /// identifier (hex); read live like [recoveryPairs].
+  set recoveryParts(Map<String, RecoveryParts> Function() all) =>
+      _parts[this] = all;
+
+  /// `K_AB` of the waiting pair [id] — the formula of an anchored contact,
+  /// with the renewal parts the bundle carried (§4.3); without [id] none.
+  Uint8List recoveryKey(RecoveryPair p, [String? id]) {
+    final r = id == null ? null : _parts[this]?.call()[id];
+    return pairSecretWith(identity.postBox, p.foundingPk, p.sAB,
+        ownPart: r?.own, peerPart: r?.peer);
+  }
 
   /// The codes contact → this identity on UTC day [day] of every waiting
   /// pair (§8.1): registered and recognised like a contact's.
   List<Uint8List> recoveryInboundCodes(int day) => [
-        for (final p in recoveryPairsWaiting.values)
-          pairCode(recoveryKey(p),
+        for (final MapEntry(key: id, value: p) in recoveryPairsWaiting.entries)
+          pairCode(recoveryKey(p, id),
               fromPk: p.foundingPk,
               toPk: foundingPk(identity.postBox.address),
               day: day),
@@ -93,7 +111,7 @@ extension MailboxRecoveryPairs on Mailbox {
       Uint8List code, Uint8List content, int today) {
     final me = foundingPk(identity.postBox.address);
     for (final MapEntry(key: id, value: p) in recoveryPairsWaiting.entries) {
-      final kAB = recoveryKey(p);
+      final kAB = recoveryKey(p, id);
       for (var day = today - 1; day <= today + 1; day++) {
         final c = pairCode(kAB, fromPk: p.foundingPk, toPk: me, day: day);
         if (!_same(c, code)) continue;
@@ -115,6 +133,24 @@ extension MailboxRecoveryPairs on Mailbox {
     if (list.isEmpty || recoveryPairOf(id) == null) return false;
     _heard[this]?.call(id, list);
     return true;
+  }
+
+  /// The device asks the waiting contact [identifier] (hex) for the keys it
+  /// lost: the signed bundle request (§15.1 "Two forms of the bundle
+  /// request", owner S436 E-9), under the pair's code to [neighbours] — the
+  /// contact's fixed neighbours as the application holds them. [onBundle]
+  /// gets the contact's address from its signed bundle; the application
+  /// anchors it as with a first envelope (E7-b). `false`: no waiting pair
+  /// or no neighbour — nothing sent.
+  bool recoveryBundleAsk(String identifier, List<CardAddress> neighbours,
+      void Function(Address contact) onBundle) {
+    final p = recoveryPairOf(identifier);
+    if (p == null) return false;
+    final code = pairCode(recoveryKey(p, identifier),
+        fromPk: foundingPk(identity.postBox.address),
+        toPk: p.foundingPk,
+        day: utcDay(node.codeRoute.now()));
+    return node.signedPleaSend(identity, identifier, code, neighbours, onBundle);
   }
 }
 

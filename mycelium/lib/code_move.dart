@@ -34,7 +34,48 @@ void codeMoveAsk(Node k, Uint8List device, InternetAddress a, int p,
       .join();
   k.report('Device $who seen at ${a.address}:$p, not its entry in that family '
       '— path request before the entry moves (§11.8.9)');
+  final key = '${a.address}:$p';
+  final open = _openOf(k).putIfAbsent(key, () => _Open(who));
   unawaited(nodePathAnswered(k, a, p).then((ok) {
     if (ok) answered!();
+    // The first answer of the question settles what was held for it.
+    if (_openOf(k)[key] != open) return;
+    _openOf(k).remove(key);
+    final held = open.held;
+    if (held == null) return;
+    ok ? held.run() : held.drop();
   }));
+}
+
+/// The one `0x48` held for a device while the path request to its sender is
+/// open (S448 FE-P2-4): [run] once the answer moved the entry, [drop] when
+/// the question ended without one.
+typedef HeldAsk = ({void Function() run, void Function() drop});
+
+class _Open {
+  final String device;
+  HeldAsk? held;
+  _Open(this.device);
+}
+
+final Expando<Map<String, _Open>> _open = Expando();
+
+Map<String, _Open> _openOf(Node k) => _open[k] ??= {};
+
+/// A `0x48` came from [a]:[p], which no entry holds. If the one path request
+/// to that address is open, the `0x48` is held — one per device, the
+/// youngest — and `true`; the registration was acknowledged (`0x25`) before
+/// the entry follows (§11.8.6: the packet is handled, nothing is adopted
+/// until the answer). `false`: nothing is open for that address.
+bool codeMoveHold(Node k, InternetAddress a, int p, HeldAsk ask) {
+  final open = _openOf(k)['${a.address}:$p'];
+  if (open == null) return false;
+  for (final o in _openOf(k).values) {
+    if (o.device == open.device && o.held != null) {
+      o.held!.drop();
+      o.held = null;
+    }
+  }
+  open.held = ask;
+  return true;
 }

@@ -4,6 +4,7 @@ import 'package:cleona/core/storage/message_store.dart';
 import 'package:cleona/core/storage/channel_index.dart';
 import 'package:cleona/core/moderation/moderation_config.dart';
 import 'package:cleona/core/identity/identity_context.dart';
+import 'package:cleona/core/service/harvest_event.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/generated/proto/app_payloads.pb.dart' as proto;
 import 'package:cleona/generated/proto/transport.pb.dart' as proto;
@@ -80,10 +81,9 @@ abstract class ServiceContext {
     // Effective ONLY on the Secure path — the Speed onion stores nothing
     // that would have a deadline.
     bool management = false,
-    // When non-null, receives one [SendLeg] per successfully built fan-out
-    // leg so the caller can retransmit the identical packet without
-    // re-running the inner crypto pipeline (see [SendLeg]).
-    List<SendLeg>? outLegs,
+    // S438 (inventory W3 C8): `outLegs` (a list of [SendLeg] with the
+    // V3 `NetworkPacket`) fell — no implementation ever filled it; the
+    // last reader went in S357 (`call_manager.dart`).
     // No key overrides (B-3, S398, E6; v4_2 §22.5.1): a co-member who is not
     // a contact is reached as a group pair (§4.3), found by the UserID.
   });
@@ -134,6 +134,16 @@ abstract class ServiceContext {
   /// pairwise legs here.
   Future<Set<String>?> sharedKeyServe(
       String groupIdHex, proto.MessageType messageType, Uint8List payload);
+
+  /// §16.2.2 (D-152): the epoch and hash a frame into [entityIdHex] carries
+  /// (fields 18/19), so that a member that does not see the sender's role
+  /// yet waits for it.
+  ({int? epoch, Uint8List? hash}) roleRoster(String entityIdHex);
+
+  /// §16.2.2 (D-152): the authority gate refused [event] for
+  /// [entityIdHex] — it waits when it names a newer epoch than this device
+  /// holds, and is discarded otherwise.
+  void roleRefused(String entityIdHex, HarvestEvent event);
 
   /// §16.2.1, §18.4.3: whether an anonymous poll can be built in the group
   /// or channel [entityIdHex] — only on pairwise legs.

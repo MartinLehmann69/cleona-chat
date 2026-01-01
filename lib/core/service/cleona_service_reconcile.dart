@@ -17,7 +17,7 @@
 // Automatically: the header and the newest [kReconcileNewest] messages of
 // each conversation (fetch NEWEST). The full history of a conversation is a
 // deliberate user decision: it is offered with its size and way
-// ([reconcileOffers]) and fetched only on [reconcileFetchHistory] (manifest,
+// ([olderHistoryOnOwnDevices]) and fetched only on [reconcileFetchHistory] (manifest,
 // then the missing records). A record never overwrites what arrived
 // meanwhile (`insertMessageIfAbsent`). While a fetch is open the interface
 // shows "reconciling state" ([reconcileRunning]).
@@ -1324,13 +1324,13 @@ extension CleonaServiceReconcile on CleonaService {
     return true;
   }
 
-  /// The offer of the full history (§14.6.3 "offered with its size and
-  /// way, not taken"): per conversation whose source holds more than this
-  /// device — the source device's name, the count and size it announced,
-  /// what this device holds, the way (`postBox`: the own line through the
-  /// post box; the direct LAN carrier is not built), and how many records
-  /// were too large.
-  List<Map<String, dynamic>> get reconcileOffers {
+  /// The older history held on another own device (§14.6.3 "offered with
+  /// its size and way, not taken"), shown at the top of the chat: per
+  /// conversation whose source holds more than this device — the source
+  /// device's name, the count and size it announced, what this device
+  /// holds, the way (`postBox`: the own line through the post box; the
+  /// direct LAN carrier is not built), and how many records were too large.
+  List<Map<String, dynamic>> get olderHistoryOnOwnDevices {
     final out = <Map<String, dynamic>>[];
     for (final t in _takes.values) {
       for (final e in t.chats.entries) {
@@ -1350,7 +1350,8 @@ extension CleonaServiceReconcile on CleonaService {
         final direct = _reconcileWayDirect(t.fromHex);
         out.add({
           'conversationId': e.key,
-          'device': _devices[t.fromHex]?.deviceName ?? t.fromHex.substring(0, 8),
+          'holder': 'own_device',
+          'name': _devices[t.fromHex]?.deviceName ?? t.fromHex.substring(0, 8),
           'count': c.count.toInt(),
           'bytes': c.bytes.toInt(),
           'held': held,

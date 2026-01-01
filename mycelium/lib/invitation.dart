@@ -53,18 +53,14 @@ const int kDifficultyOpen = 22;
 const int kAtMostStanding = 10;
 
 /// Grace period: this long after expiry the ISSUER still accepts a request
-/// that presents the code of this invitation.
-///
-/// §15.3: "The issuer therefore accepts requests bearing a given code until
-/// **expiry + 7 d**" — the flip side of the post box's holding period: a
-/// request sent on the last valid day and rested seven days is meant exactly
-/// as it arrives. It sits with the ISSUER, who alone knows how long it still
-/// listens; the card promises the expiry, not expiry plus seven days (the
+/// that presents the code of this invitation. §15.3: "The issuer therefore
+/// accepts requests bearing a given code until **expiry + 7 d**" — the flip
+/// side of the post box's holding period: a request sent on the last valid
+/// day and rested seven days is meant exactly as it arrives. It sits with the
+/// ISSUER; the card promises the expiry, not expiry plus seven days (the
 /// reader's warning period is a separate constant in `card_expiry.dart`).
 const int kGracePeriodDays = 7;
-
-/// Seconds of the grace period.
-const int kGracePeriodSeconds = kGracePeriodDays * 86400;
+const int kGracePeriodSeconds = kGracePeriodDays * 86400; // in seconds
 
 /// The expiry value of an indefinitely valid invitation (§15.3: "Unlimited is
 /// written as `0xFFFFFFFF`"). The number is not assigned here but taken from
@@ -73,8 +69,7 @@ const int kGracePeriodSeconds = kGracePeriodDays * 86400;
 const int kExpiryUnlimited = Card.expiryMax;
 
 /// How many bytes the label carries at most. **SUGGESTION, not a default
-/// from the document** — §15.3 names no length; a cap, so ten invitations
-/// cannot make the file arbitrarily large.
+/// from the document** — §15.3 names no length; a cap for the file.
 const int kLabelAtMostBytes = 64;
 
 class Invitation {
@@ -128,6 +123,10 @@ class Invitation {
   /// The invitation box key pair `pk_inv`/`sk_inv` (§15.1, E-A4): random, kept
   /// and dropped exactly like [kem] — never derived from the signing key.
   ({Uint8List pk, Uint8List sk})? box;
+
+  /// The record of a distress call (§13.4.3, `invitation_box_values.dart`):
+  /// outside the cap, F-1, bulk revocation and the bundle request (0).
+  bool distress = false;
 
   Invitation._({
     required this.code,
@@ -304,10 +303,11 @@ class Invitations {
   List<Invitation> get all => List.unmodifiable(_list);
 
   /// Those still valid — the set that the cap [kAtMostStanding]
-  /// bounds and that the user sees as "my open invitations".
+  /// bounds and that the user sees as "my open invitations"; a distress
+  /// record is none of them (§13.4.3).
   List<Invitation> standing({int? now}) {
     final t = now ?? _now();
-    return _list.where((e) => e.validAt(t)).toList();
+    return _list.where((e) => !e.distress && e.validAt(t)).toList();
   }
 
   /// The set against which a proof of work is checked: the standing ones
@@ -326,8 +326,9 @@ class Invitations {
   /// check-cost upper bound that grows with time.
   List<Invitation> accepting({int? now}) {
     final t = now ?? _now();
-    final out = _list.where((e) => e.validAt(t)).toList();
-    out.addAll(_list.where((e) => e.inGracePeriodAt(t) && e.acceptanceWindowOpenAt(t)));
+    final out = standing(now: t);
+    out.addAll(_list.where((e) =>
+        !e.distress && e.inGracePeriodAt(t) && e.acceptanceWindowOpenAt(t)));
     return out.length <= kAtMostStanding
         ? out
         : out.sublist(0, kAtMostStanding);
@@ -364,11 +365,11 @@ class Invitations {
   }
 
   /// Withdraws everything at once — the emergency exit when a user
-  /// no longer knows what they have distributed.
+  /// no longer knows what they have distributed; a distress record stays.
   int allWithdraw() {
     var n = 0;
     for (final e in _list) {
-      if (!e.revoke) {
+      if (!e.revoke && !e.distress) {
         e.withdraw();
         n++;
       }

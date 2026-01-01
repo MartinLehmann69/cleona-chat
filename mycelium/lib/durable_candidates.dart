@@ -18,6 +18,8 @@ library;
 
 import 'package:mycelium/bulk_piece.dart' show BulkClass;
 import 'package:mycelium/card_address.dart' show CardAddress;
+import 'package:mycelium/durable_channel_capability.dart' show ownCapability;
+import 'package:mycelium/durable_fetch.dart' show nodeKey;
 import 'package:mycelium/neighbourhood.dart';
 
 /// The candidates, one address per node: the one it answered under in this
@@ -48,3 +50,15 @@ List<CardAddress> durableCandidates(Neighbourhood hood,
   });
   return [for (final p in picked) p.$4];
 }
+
+/// The holders of [order] a deposit in [channel] may ask (S442 B1, E-9):
+/// for a system channel all of them; for a channel with its own capability
+/// (`durable_channel_capability.dart`) only the nodes that showed THAT
+/// channel — a 4.2.8/4.2.9 node holds no such channel and would answer
+/// `0x94` (§16.0 "Older 4.2 versions"). None known: the deposit rests until
+/// the next edge (§16.7, D-47).
+List<CardAddress> durableChannelHolders(List<CardAddress> order, int channel,
+        bool Function(int channel, String node) showed) =>
+    ownCapability(channel)
+        ? [for (final c in order) if (showed(channel, nodeKey(c))) c]
+        : order;

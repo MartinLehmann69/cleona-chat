@@ -34,6 +34,7 @@ import 'package:cleona/ui/theme/skins.dart';
 import 'package:cleona/ui/theme/character_profile.dart';
 import 'package:cleona/ui/theme/theme_access.dart';
 import 'package:cleona/ui/components/group_alone_dialog.dart';
+import 'package:cleona/ui/components/channel_collect_notice.dart';
 import 'package:cleona/ui/components/leaves_protection_notice.dart';
 import 'package:cleona/ui/components/forward_picker.dart';
 import 'package:cleona/ui/components/media_consent_dialog.dart';
@@ -56,6 +57,20 @@ import 'package:cleona/ui/components/archive_preview_cache.dart';
 import 'package:cleona/ui/components/media_missing_tile.dart';
 import 'package:cleona/ui/components/transfer_progress_state.dart';
 import 'package:cleona/ui/components/poll_card.dart';
+import 'package:cleona/ui/components/report_evidence_picker.dart';
+import 'package:cleona/ui/components/moderation_notices.dart';
+import 'package:cleona/ui/components/moderation_requests.dart'
+    show
+        ChannelModerationView,
+        CsamAdminView,
+        CsamAppealPanel,
+        ObjectionPanel,
+        OwnReportLines;
+import 'package:cleona/ui/components/post_report_panel.dart'
+    show OpenPostReport, PostReportPanel, openPostReportsOf;
+import 'package:cleona/core/moderation/moderation_config.dart' show ReportCategory;
+import 'package:cleona/core/service/channel_moderation_service.dart'
+    show channelReportEvidenceValid, channelReportNeedsEvidence, kChannelReportMaxEvidence;
 import 'package:cleona/ui/components/calendar_event_card.dart';
 import 'package:cleona/ui/screens/poll_editor_screen.dart';
 import 'package:cleona/core/channels/system_channels.dart' as sys_ch;
@@ -665,9 +680,10 @@ class _ChatScreenState extends State<ChatScreen> {
         children: [
           Column(
             children: [
-              // §14.6.3 (S422): the full history and the attachments of this
-              // conversation, offered with size and way — never taken.
-              if (service != null) _buildReconcileOffer(context, service),
+              // §14.6.3 (S422), §13.5.2 (S445): the older history and the
+              // attachments of this chat held elsewhere, named with size and
+              // way — fetched only on the user's button.
+              if (service != null) _buildOlderHistoryNotice(context, service),
               // Pending DM config proposal banner (show when PEER proposed, not when WE proposed)
               if (!widget.isGroup && !widget.isChannel && conv?.pendingConfigProposal != null && conv?.pendingConfigProposer == widget.conversationId)
                 _buildConfigProposalBanner(context, conv!, service),
@@ -675,6 +691,12 @@ class _ChatScreenState extends State<ChatScreen> {
               if (widget.isGroup &&
                   service?.groups[widget.conversationId]?.joined == false)
                 _buildGroupJoinBanner(context, service!),
+              // §16.3, §8.1 (S446 K8a): a reader of a public channel whose
+              // last collection found no fixed neighbour relay.
+              if (widget.isChannel &&
+                  (service?.channelCannotCollect(widget.conversationId) ??
+                      false))
+                const ChannelCannotCollectNotice(),
               Expanded(
                 child: GestureDetector(
                   onTap: () => _inputFocusNode.unfocus(),
@@ -1142,12 +1164,20 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _copyMediaToClipboard(UiMessage msg) async {
     if (msg.filePath == null) return;
+    // The menu offers the item only where it has an effect (S436, S414-12
+    // 2b); this guard keeps any other caller to the same rule.
+    if (!ClipboardHelper.canCopyMedia(msg.mimeType)) return;
     // S362: read decrypted.
     final data = MediaStore.instance.readAll(msg.filePath!);
     if (data == null) return;
 
-    // On Linux: use xclip/wl-copy for image clipboard
-    if (Platform.isLinux) {
+    final bool ok;
+    if (Platform.isWindows) {
+      // The decrypted image goes from memory to the clipboard as a bitmap;
+      // no file is written (§21.4.2).
+      ok = await ClipboardHelper.copyImageWindows(data, msg.mimeType!);
+    } else {
+      // Linux (canCopyMedia admits no other platform): xclip/wl-copy.
       final mimeType = msg.mimeType ?? 'image/png';
       // ── THE BYTES GO VIA STDIN, NOT VIA A PATH (S362) ──
       //
@@ -1179,16 +1209,17 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }
 
-      final ok = await feed('wl-copy', ['--type', mimeType]) ||
+      ok = await feed('wl-copy', ['--type', mimeType]) ||
           await feed(
               'xclip', ['-selection', 'clipboard', '-t', mimeType, '-i']);
-      if (!ok) {
-        // Fallback: copy filename to clipboard
-        await Clipboard.setData(ClipboardData(text: msg.filePath!));
-      }
-    } else {
-      // Android/iOS: copy file path as text (system clipboard for images is complex)
-      await Clipboard.setData(ClipboardData(text: msg.filePath!));
+    }
+    // No fallback to the file name as text: under that name there is no
+    // file, the medium lies encrypted under `<name>.cmenc` (S414-12 2b).
+    // And no "copied" when nothing was copied.
+    if (!ok) {
+      CLogger.get('clipboard', profileDir: AppPaths.dataDir)
+          .warn('copy medium to clipboard failed (${msg.mimeType})');
+      return;
     }
 
     if (mounted) {
@@ -1942,45 +1973,89 @@ class _ChatScreenState extends State<ChatScreen> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  // Bad Badge warning
-                  if (currentChannel.badBadgeLevel > 0) ...[
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: currentChannel.badBadgeLevel >= 3
-                            ? Colors.red.shade50
-                            : Colors.orange.shade50,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: currentChannel.badBadgeLevel >= 3
-                              ? Colors.red.shade200
-                              : Colors.orange.shade200,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.warning_amber,
-                              color: currentChannel.badBadgeLevel >= 3
-                                  ? Colors.red
-                                  : Colors.orange,
-                              size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '${locale.get('moderation_badge_level')}: ${currentChannel.badBadgeLevel == 1 ? locale.get('bad_badge_questionable') : currentChannel.badBadgeLevel == 2 ? locale.get('bad_badge_misleading') : locale.get('bad_badge_permanent')}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: currentChannel.badBadgeLevel >= 3
-                                    ? Colors.red.shade800
-                                    : Colors.orange.shade800,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  // Tombstone and bad badge (§16.4; B13 `moderation_notices.dart`)
+                  if (currentChannel.tombstoned) ...[
+                    const ChannelTombstoneNotice(),
                     const SizedBox(height: 8),
                   ],
+                  if (currentChannel.badBadgeLevel > 0) ...[
+                    ChannelBadgeNotice(level: currentChannel.badBadgeLevel),
+                    const SizedBox(height: 8),
+                  ],
+                  // §16.6: the operator is informed of a CSAM hiding (without
+                  // the category) and may appeal (B9 state, B13 panel).
+                  // §16.4 "The objection": owner and admins object to a first
+                  // tombstone verdict within its period; "Feedback to the
+                  // reporter": every reporter sees the state of its own
+                  // reports (S444 K5 info, K7).
+                  if (currentChannel.isPublic && !isSysChannel)
+                    FutureBuilder<Map<String, dynamic>>(
+                      future: service.getChannelModerationInfo(widget.conversationId),
+                      builder: (_, snap) {
+                        if (!snap.hasData) return const SizedBox.shrink();
+                        final csam = canManage
+                            ? CsamAdminView.fromInfo(snap.data!)
+                            : null;
+                        final mod = ChannelModerationView.fromInfo(snap.data!);
+                        final until = canManage ? mod.objectionUntil : null;
+                        // §16.4 "Reports": owner and admins settle an
+                        // individual-post report (S446 P3).
+                        final postReports = canManage
+                            ? openPostReportsOf(snap.data!)
+                            : const <OpenPostReport>[];
+                        String fmt(DateTime at) => formatModerationInstant(context, at);
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (csam != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: CsamAppealPanel(
+                                  view: csam,
+                                  onAppeal: () => service.contestCsamHide(widget.conversationId),
+                                  onChanged: () => setDialogState(() {}),
+                                  formatInstant: fmt,
+                                ),
+                              ),
+                            if (until != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: ObjectionPanel(
+                                  until: until,
+                                  onObject: () => service.fileObjection(widget.conversationId),
+                                  onChanged: () => setDialogState(() {}),
+                                  formatInstant: fmt,
+                                ),
+                              ),
+                            if (mod.ownReports.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: OwnReportLines(view: mod),
+                              ),
+                            if (postReports.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: PostReportPanel(
+                                  reports: postReports,
+                                  onResolve: (id) => service.dismissPostReport(
+                                      widget.conversationId, id),
+                                  postText: (postId) {
+                                    final msgs = service
+                                            .conversations[widget.conversationId]
+                                            ?.messages ??
+                                        const <UiMessage>[];
+                                    for (final m in msgs) {
+                                      if (m.id.toLowerCase() == postId) return m.text;
+                                    }
+                                    return null;
+                                  },
+                                  onChanged: () => setDialogState(() {}),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
                   if (currentChannel.description != null && currentChannel.description!.isNotEmpty) ...[
                     Text(currentChannel.description!,
                         style: Theme.of(context).textTheme.bodySmall),
@@ -2190,6 +2265,11 @@ class _ChatScreenState extends State<ChatScreen> {
     if (service == null) return;
     final locale = AppLocale.read(context);
     int selectedCategory = 0;
+    // §16.4 evidence: 3-10 posts of this channel (S440 F14-1). Whether the
+    // chosen category needs them is asked of `channelReportNeedsEvidence`.
+    final evidenceCandidates = reportEvidenceCandidates(
+        service.conversations[channelId]?.messages ?? const <UiMessage>[]);
+    final selectedEvidence = <String>{};
     final categories = [
       locale.get('report_cat_nsfw'),
       locale.get('report_cat_false'),
@@ -2202,11 +2282,17 @@ class _ChatScreenState extends State<ChatScreen> {
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
+        builder: (ctx, setDialogState) {
+          final category = ReportCategory.values[selectedCategory];
+          final needsEvidence = channelReportNeedsEvidence(category);
+          final canSend =
+              channelReportEvidenceValid(category, selectedEvidence.length);
+          return AlertDialog(
           title: Text(locale.get('report_channel')),
           content: SizedBox(
             width: 300,
-            child: Column(
+            child: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -2226,7 +2312,23 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                 ),
+                if (needsEvidence) ...[
+                  const SizedBox(height: 8),
+                  ReportEvidencePicker(
+                    candidates: evidenceCandidates,
+                    selected: selectedEvidence,
+                    onToggle: (id, ticked) => setDialogState(() {
+                      if (!ticked) {
+                        selectedEvidence.remove(id);
+                      } else if (selectedEvidence.length <
+                          kChannelReportMaxEvidence) {
+                        selectedEvidence.add(id);
+                      }
+                    }),
+                  ),
+                ],
               ],
+            ),
             ),
           ),
           actions: [
@@ -2235,16 +2337,37 @@ class _ChatScreenState extends State<ChatScreen> {
               child: Text(locale.get('cancel')),
             ),
             FilledButton(
-              onPressed: () async {
+              onPressed: !canSend ? null : () async {
                 Navigator.pop(ctx);
-                final outcome = await service.reportChannel(channelId, selectedCategory, []);
+                // The ticked posts still listed, newest first. CSAM ticks
+                // none: the newest posts the device holds go along, at most
+                // 10, unseen (§16.4, D-143).
+                final evidence = needsEvidence
+                    ? evidenceCandidates
+                        .map((m) => m.id)
+                        .where(selectedEvidence.contains)
+                        .toList()
+                    : evidenceCandidates
+                        .take(kChannelReportMaxEvidence)
+                        .map((m) => m.id)
+                        .toList();
+                final outcome = await service.reportChannel(channelId, selectedCategory, evidence);
                 if (!context.mounted) return;
                 // S398-W4 (seam report B-9): the truth per outcome. Before, every
                 // failure read "limit reached" and a report kept only on
                 // this device read "submitted".
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text(locale.get(switch (outcome) {
-                    ChannelReportOutcome.notSent => 'report_not_sent',
+                    // S444 K5: the report is an object of the moderation
+                    // channel now (§16.4 "Reports").
+                    ChannelReportOutcome.fedIn => 'report_fed_in',
+                    ChannelReportOutcome.notRegistered => 'report_not_registered',
+                    ChannelReportOutcome.notInDirectory => 'report_not_in_directory',
+                    ChannelReportOutcome.bondActive => 'report_bond_active',
+                    // §16.4 "Reports": exactly one report per pseudonym counts
+                    // per channel and category until a case of them closes —
+                    // not the daily limit.
+                    ChannelReportOutcome.alreadyReported => 'report_already_reported',
                     ChannelReportOutcome.rateLimited => 'report_limit_reached',
                     ChannelReportOutcome.notQualified => 'report_not_qualified',
                     ChannelReportOutcome.evidenceInvalid => 'report_evidence_hint',
@@ -2255,23 +2378,25 @@ class _ChatScreenState extends State<ChatScreen> {
               child: Text(locale.get('send')),
             ),
           ],
-        ),
+          );
+        },
       ),
     );
   }
 
-  /// §14.6.3 (S422): the offer card of this conversation, or nothing.
-  Widget _buildReconcileOffer(BuildContext context, ICleonaService service) {
-    final offers = service.reconcileView['offers'];
-    if (offers is! List) return const SizedBox.shrink();
-    final offer = offers
+  /// §14.6.3 (S422), §13.5.2 (S445): the box at the top of this chat that
+  /// names its older history held elsewhere, or nothing.
+  Widget _buildOlderHistoryNotice(BuildContext context, ICleonaService service) {
+    final all = service.reconcileView['olderHistory'];
+    if (all is! List) return const SizedBox.shrink();
+    final entry = all
         .whereType<Map>()
         .where((o) => o['conversationId'] == widget.conversationId)
         .firstOrNull;
-    if (offer == null) return const SizedBox.shrink();
-    final o = Map<String, dynamic>.from(offer);
-    return ReconcileOfferCard(
-      offer: o,
+    if (entry == null) return const SizedBox.shrink();
+    final o = Map<String, dynamic>.from(entry);
+    return OlderHistoryNotice(
+      entry: o,
       onFetchHistory: () =>
           service.reconcileFetchHistoryOf(widget.conversationId),
       onFetchAttachments: () async {
@@ -3577,6 +3702,22 @@ class _AudioPlayerWidgetState extends State<_AudioPlayerWidget> {
                 _url ?? widget.filePath],
             );
       _playStartedAt = DateTime.now();
+      // Measurement S453 NT2-2/NT2-1: start and end of the player in the log
+      // file (debugPrint reaches no file on Windows). No path, no URL.
+      final player = _ffplayProcess!;
+      final startedAt = _playStartedAt!;
+      _log.info('desktop player started (pid ${player.pid}, '
+          'offset ${_playStartOffset.inMilliseconds} ms)');
+      // cleona-play names a stop at a type change on stderr (numbers only);
+      // ffplay's stderr may carry the loopback URL and is not read.
+      final stderrBytes = <int>[];
+      if (Platform.isWindows) {
+        player.stderr.listen((chunk) {
+          if (stderrBytes.length < _playerStderrMaxBytes) {
+            stderrBytes.addAll(chunk);
+          }
+        }, onError: (_) {}, cancelOnError: true);
+      }
       setState(() => _playing = true);
       _positionTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
         if (!mounted || _playStartedAt == null) return;
@@ -3588,17 +3729,41 @@ class _AudioPlayerWidgetState extends State<_AudioPlayerWidget> {
           setState(() => _position = elapsed);
         }
       });
-      _ffplayProcess!.exitCode.then((code) {
+      player.exitCode.then((code) {
         // A player that ends with an error leaves a line — S422: the missing
         // player on Windows left none, and the position just stood at 00:00.
         if (code != 0) debugPrint('[audio] desktop player exit $code');
+        final detail = _playerStderrDetail(stderrBytes);
+        _log.info('desktop player exit $code after '
+            '${DateTime.now().difference(startedAt).inMilliseconds} ms'
+            '${detail.isEmpty ? '' : ' — stderr: $detail'}');
         if (!mounted) return;
         _positionTimer?.cancel();
         if (_playing) setState(() { _playing = false; _position = Duration.zero; _playStartOffset = Duration.zero; });
       });
     } catch (e) {
       debugPrint('[audio] desktop player could not be started: $e');
+      // Only the type: the exception text would carry the argument list
+      // (loopback URL).
+      _log.warn('desktop player could not be started: ${e.runtimeType}');
     }
+  }
+
+  // Measurement S453: log file of the desktop player (pattern of the
+  // `clipboard` logger above, no identity reference -> AppPaths.dataDir).
+  static final _log = CLogger.get('audio', profileDir: AppPaths.dataDir);
+
+  /// Upper bound of the player's stderr kept for the exit line.
+  static const int _playerStderrMaxBytes = 2048;
+
+  /// [bytes] of the player's stderr as one trimmed line, at most 600 chars.
+  static String _playerStderrDetail(List<int> bytes) {
+    if (bytes.isEmpty) return '';
+    final text = utf8
+        .decode(bytes, allowMalformed: true)
+        .trim()
+        .replaceAll(RegExp(r'\s*[\r\n]+\s*'), ' | ');
+    return text.length <= 600 ? text : '${text.substring(0, 600)}…';
   }
 
   Future<void> _desktopStop() async {
@@ -3978,6 +4143,11 @@ class _MessageBubbleState extends State<_MessageBubble> {
       message.filePath != null && !_localCopyLost &&
       (chatConfig?.allowDownloads ?? true);
 
+  /// "Copy to clipboard" on a medium: only where it puts the medium on the
+  /// clipboard — Linux every medium, Windows images (S436, S414-12 2b).
+  bool get _canCopyMedia =>
+      _canSaveMedia && ClipboardHelper.canCopyMedia(message.mimeType);
+
   /// S399 O-1: a received file whose local copy is gone (not archived —
   /// the archive tile covers that, §21.6).
   bool get _localCopyLost =>
@@ -4051,7 +4221,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
                   title: Text(locale.get('share')),
                   onTap: () { Navigator.pop(sheetCtx); onMessageAction?.call('share_media', message); },
                 ),
-              if (_canSaveMedia)
+              if (_canCopyMedia)
                 ListTile(
                   leading: const Icon(Icons.copy_all),
                   title: Text(locale.get('copy_to_clipboard')),
@@ -4164,7 +4334,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
         !isSearchHighlight &&
         !(isGroup && !isOutgoing && senderDisplayName.isNotEmpty);
     if (isSimpleText) {
-      final ts = '${message.timestamp.hour.toString().padLeft(2, '0')}:${message.timestamp.minute.toString().padLeft(2, '0')}';
+      final ts = df.formatBubbleTime(message.timestamp, locale);
       final String? ticks = isOutgoing ? MessageBubble.statusTicksFor(message.status) : null;
       return MessageBubble(
         text: messageShownText(locale, message),
@@ -4301,10 +4471,13 @@ class _MessageBubbleState extends State<_MessageBubble> {
                 _buildMediaContent(context),
                 // §22.5.1 (S398-W4): the running lane 2/3 transfer as
                 // progress BESIDE the delivery state, never instead of it.
-                // Draws nothing while no transfer runs for this message.
+                // Draws nothing while no transfer runs for this message,
+                // nothing for a failed file (S436 D-1-A) and nothing for a
+                // file the recipient holds complete (S437 N-10).
                 TransferProgressLine(
                   messageId: message.id,
                   translate: locale.get,
+                  ended: transferLineEnded(message),
                 ),
               ]
               else if (message.pollId != null)
@@ -4440,6 +4613,12 @@ class _MessageBubbleState extends State<_MessageBubble> {
                     ],
                   ),
                 ),
+              // S437 N-10: a received file that failed after the one request
+              // made by itself — each tap asks the sender exactly once more.
+              if (!isOutgoing &&
+                  message.requestAgain &&
+                  mediaFileFailed(message))
+                _requestAgainButton(context),
               const SizedBox(height: 2),
               Align(
                 alignment: Alignment.centerRight,
@@ -4458,7 +4637,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
                     const SizedBox(width: 4),
                   ],
                   Text(
-                    '${message.timestamp.hour.toString().padLeft(2, '0')}:${message.timestamp.minute.toString().padLeft(2, '0')}',
+                    df.formatBubbleTime(message.timestamp, locale),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: _captionColor(context),
                           fontSize: 10,
@@ -4519,7 +4698,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
                         PopupMenuItem(value: 'save_media', child: Row(children: [const Icon(Icons.save_alt, size: 18), const SizedBox(width: 8), Text(locale.get('save_file'))])),
                       if (_canSaveMedia && (Platform.isIOS || Platform.isAndroid || Platform.isMacOS))
                         PopupMenuItem(value: 'share_media', child: Row(children: [const Icon(Icons.share, size: 18), const SizedBox(width: 8), Text(locale.get('share'))])),
-                      if (_canSaveMedia)
+                      if (_canCopyMedia)
                         PopupMenuItem(value: 'copy_media', child: Row(children: [const Icon(Icons.copy_all, size: 18), const SizedBox(width: 8), Text(locale.get('copy_to_clipboard'))])),
                       if (_canForward)
                         PopupMenuItem(value: 'forward', child: Row(children: [const Icon(Icons.forward, size: 18), const SizedBox(width: 8), Text(locale.get('forward'))])),
@@ -5271,6 +5450,23 @@ class _MessageBubbleState extends State<_MessageBubble> {
     );
   }
 
+  /// S437 N-10: "request again" under a received file that failed after
+  /// its automatic request. The tap takes the path of the download button
+  /// (`acceptMediaDownload`), which sends exactly one request.
+  Widget _requestAgainButton(BuildContext context) {
+    final locale = AppLocale.read(context);
+    return TextButton.icon(
+      key: ValueKey('request-again-${message.id}'),
+      onPressed: () => onMessageAction?.call('download', message),
+      icon: const Icon(Icons.refresh, size: 16),
+      label: Text(locale.get('media_request_again')),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        textStyle: const TextStyle(fontSize: 12),
+      ),
+    );
+  }
+
   IconData _fileIcon(String mimeType) {
     if (mimeType.startsWith('audio/')) return Icons.audiotrack;
     if (mimeType.startsWith('video/')) return Icons.videocam;
@@ -5302,11 +5498,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
   /// `null` when the message is not a failed file with a reason.
   String? _failureText(BuildContext context) {
     final reason = message.failureReason;
-    if (reason == null) return null;
-    final failed = message.isOutgoing
-        ? message.status == MessageStatus.failed
-        : message.mediaState == MediaDownloadState.failed;
-    if (!failed) return null;
+    if (reason == null || !mediaFileFailed(message)) return null;
     final locale = AppLocale.read(context);
     var text = locale.get('failure_reason_${reason.wireName}');
     final detail = message.failureDetail;

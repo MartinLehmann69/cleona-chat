@@ -15,6 +15,14 @@
 /// an unanswered wanted form is therefore the from-stripe form, and that
 /// holder gets only that form from then on ([WantedSpeakers]) — the repeat
 /// is the one clock, no wait of its own.
+///
+/// MEASUREMENT (S436 D-1-A, local log only, no packet): a round closes only
+/// when every named holder ended it; until then a collection makes no
+/// progress and does not fail. Three lines name which holder kept it open:
+/// a holder silent to the round after its repeats, an answer from an
+/// address that is no named holder (it never closes the round), and — when
+/// the next round starts, at an edge — the round left open, holder by
+/// holder.
 library;
 
 import 'dart:async';
@@ -27,41 +35,105 @@ import 'package:mycelium/card.dart' show CardAddress;
 import 'package:mycelium/silence.dart';
 
 /// The answers a round waits for, per collection and holder (`$holder`),
-/// and the speakers that learn from them.
-final Expando<({Map<String, Completer<void>> waits, WantedSpeakers speakers})>
-    _heard = Expando('bulkHeard');
+/// the speakers that learn from them, and for the measurement: who
+/// answered at all, which non-holder addresses answered, the log.
+typedef _Round = ({
+  Map<String, Completer<void>> waits,
+  WantedSpeakers speakers,
+  Set<String> answered,
+  Set<String> ended,
+  Set<String> strangers,
+  void Function(String)? report,
+});
+final Expando<_Round> _heard = Expando('bulkHeard');
 
 /// Sends [ask] to every holder of [c], each as a request with repeats;
 /// [old] is the from-stripe form of the same round for an older holder.
+/// [report]: the collector's log (measurement lines, see the header).
 void bulkAskRound(Silence silence, BulkCollection c, Uint8List ask,
     Uint8List old, WantedSpeakers speakers,
-    void Function(Uint8List packet, CardAddress to) send) {
+    void Function(Uint8List packet, CardAddress to) send,
+    [void Function(String)? report]) {
+  _roundLeftOpen(c);
   bulkAskEnd(c); // a new round: the waits of the old one end
   final heard = <String, Completer<void>>{};
-  _heard[c] = (waits: heard, speakers: speakers);
+  _heard[c] = (
+    waits: heard,
+    speakers: speakers,
+    answered: <String>{},
+    ended: <String>{},
+    strangers: <String>{},
+    report: report,
+  );
   for (final h in c.holders) {
     final w = heard['$h'] = Completer<void>();
     var sending = 0;
-    unawaited(silence.ask(w.future,
-        to: InternetAddress.fromRawAddress(Uint8List.fromList(h.address)),
-        port: h.port,
-        send: (_, __) => send(speakers.packet(ask, old, '$h', sending++), h),
-        others: false,
-        // A round that ended or was replaced ([bulkAskEnd]) completes its
-        // waits without an answer: that is no answer and stamps nothing
-        // (§11.8.4, S407-LB-P1 O-1).
-        cancelled: () => !identical(_heard[c]?.waits, heard),
-        what: 'media collect 0x54'));
+    unawaited(silence
+        .ask(w.future,
+            to: InternetAddress.fromRawAddress(Uint8List.fromList(h.address)),
+            port: h.port,
+            send: (_, __) =>
+                send(speakers.packet(ask, old, '$h', sending++), h),
+            others: false,
+            // A round that ended or was replaced ([bulkAskEnd]) completes
+            // its waits without an answer: that is no answer and stamps
+            // nothing (§11.8.4, S407-LB-P1 O-1).
+            cancelled: () => !identical(_heard[c]?.waits, heard),
+            what: 'media collect 0x54')
+        .then((a) {
+      // Still this round and no answer after the repeats: the round stays
+      // open until the next edge (§9.4 "A holder that sends no end mark").
+      if (a != null || !identical(_heard[c]?.waits, heard)) return;
+      report?.call('Bulk: collection ${c.short}: holder $h silent to this '
+          "round's 0x54 after its repeats — ${c.complete} of ${c.stripes} "
+          'stripes; the round stays open until the next edge');
+    }));
   }
 }
 
 /// [from] answered [c] in this round.
 void bulkHeard(BulkCollection c, CardAddress from) {
   final r = _heard[c];
-  final w = r?.waits['$from'];
-  if (w == null || w.isCompleted) return;
-  r!.speakers.heard('$from');
+  if (r == null) return;
+  final w = r.waits['$from'];
+  if (w == null) {
+    // Not a named holder: its answer never closes the round (`ended` is
+    // compared with the named addresses). Once per address and round.
+    if (r.strangers.add('$from')) {
+      r.report?.call('Bulk: collection ${c.short}: answer from $from, which '
+          'is no named holder (${c.holders.join(', ')}) — it does not close '
+          'the round');
+    }
+    return;
+  }
+  r.answered.add('$from');
+  if (w.isCompleted) return;
+  r.speakers.heard('$from');
   w.complete();
+}
+
+/// [from] ended [c]'s round — end of pass or "nothing here". The round
+/// keeps its own copy: the collector clears [BulkCollection.ended] before
+/// it starts the next round, the measurement reads the old one.
+void bulkEnded(BulkCollection c, CardAddress from) {
+  c.ended.add('$from');
+  _heard[c]?.ended.add('$from');
+}
+
+/// Measurement: the round [c] had before a new one starts, when not every
+/// named holder ended it — holder by holder: ended, answered without an end
+/// of pass, or silent.
+void _roundLeftOpen(BulkCollection c) {
+  final r = _heard[c];
+  if (r == null || c.holders.every((h) => r.ended.contains('$h'))) return;
+  String state(CardAddress h) => r.ended.contains('$h')
+      ? 'ended'
+      : r.answered.contains('$h')
+          ? 'pieces, no end of pass'
+          : 'silent';
+  r.report?.call('Bulk: collection ${c.short}: the last round was left open '
+      'at ${c.complete} of ${c.stripes} stripes — '
+      '${[for (final h in c.holders) '$h ${state(h)}'].join(', ')}');
 }
 
 /// [c] is done, failed or asks anew: nothing is repeated for it any more.

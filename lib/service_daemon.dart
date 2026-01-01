@@ -1,3 +1,4 @@
+import 'package:cleona/core/archive/windows_audio_decoder.dart';
 import 'package:cleona/core/calls/plane_d_host.dart';
 import 'package:cleona/core/calls/voice_lab_tone.dart';
 import 'package:cleona/core/service/mycelium_seam.dart';
@@ -9,6 +10,7 @@ import 'package:cleona/core/util/host_interfaces.dart';
 import 'package:cleona/core/platform/process_hardening.dart';
 import 'package:mycelium/host.dart';
 import 'package:mycelium/host_codes.dart' show HostCodes;
+import 'package:mycelium/start_step.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -22,7 +24,7 @@ import 'package:cleona/core/identity/identity_remote_deletion.dart';
 import 'package:cleona/core/identity/identity_context.dart';
 import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/service/notification_content.dart'
-    show notificationProductName;
+    show notificationProductName, reactionNotificationId;
 import 'package:cleona/core/ipc/ipc_probe.dart';
 import 'package:cleona/core/ipc/ipc_secret.dart';
 import 'package:cleona/core/ipc/ipc_server.dart';
@@ -645,6 +647,22 @@ class _MultiServiceDaemon {
   /// stop it, otherwise a timer keeps the Dart VM alive.
   Host? _host;
 
+  /// The stop of `_host` under way or done ([_hostStop]).
+  Future<void>? _hostStopping;
+
+  /// The start of a host under way ([_hostAttach]) — a second identity that
+  /// needs a host meanwhile waits for it instead of starting another one on
+  /// the same port (§11.1).
+  Future<Host>? _hostStarting;
+
+  /// The host whose last mailbox left ([onLastMailboxLeft]) — it stops in a
+  /// later event; no new mailbox is registered at it (S449 P10R-3).
+  Host? _hostLeft;
+
+  /// The port the last host bound — the device's one data port (§11.1), on
+  /// which a host started again at runtime binds ([_hostAttach]).
+  int? _hostPort;
+
   /// The seed of `_host`'s key (`hostKey`, set on start) — held for the
   /// methods without the start method's local `masterSeedForHost`. The port
   /// mapping at the network change no longer needs it: the one entry
@@ -697,6 +715,17 @@ class _MultiServiceDaemon {
   /// reports its own (the same edge as the tray, `onUiLocale`).
   String _notificationLocale = trayLocaleCode();
 
+  /// Windows: the audio decoder of voice transcription is the bundled
+  /// cleona-play (`--decode-wav`, Media Foundation). Windows ships no
+  /// `ffmpeg`, and §27.7 allows it only the bundled helpers (S436 R-11b).
+  /// Linux keeps `ffmpeg`. Set BEFORE `startService()`, which hands the
+  /// decoder to the transcription service it creates.
+  void _bindAudioDecoder(CleonaService service) {
+    if (Platform.isWindows) {
+      service.setPlatformAudioDecoder(WindowsAudioDecoder.decodeToWav);
+    }
+  }
+
   /// One way for incoming messages and due reminders (§22.8 "What a system
   /// notification shows"): the title and the text the service decided on —
   /// the same two the Android notification gets — go to the platform's
@@ -712,6 +741,19 @@ class _MultiServiceDaemon {
     if (notifier == null) return;
     service.onPostDesktopNotification = (title, body, notificationId) =>
         notifier.post(summary: title, body: body, key: notificationId);
+    // §22.8 "A reaction" (S437 E-4 K-3): one reaction notification per
+    // conversation, the newest replaces the one before (Signal-Desktop's one
+    // slot). Its own key, so it never replaces the message notification. A
+    // removal or reading takes nothing away here — the desktop notifiers
+    // cannot withdraw a shown notification, for messages neither.
+    service.onReactionNotification = (u) {
+      final line = u.addedLine;
+      if (line == null) return;
+      notifier.post(
+          summary: line.title,
+          body: line.body,
+          key: reactionNotificationId(u.conversationId));
+    };
   }
 
   CalDAVServer? _caldavServer;
@@ -763,11 +805,12 @@ class _MultiServiceDaemon {
     // §4.5.2: Initialize crypto subsystem (shared sequence — S106 fix)
     await IdentityContext.initCrypto(config.baseDir);
 
-    // Load all identities
+    // Load all identities. S451 (W-2): each start step says its duration
+    // ([startStep], a measurement — `mycelium/berichte/S451-RCA-WIN-START.md`).
     final mgr = IdentityManager(baseDir: config.baseDir);
     final List<Identity> identities;
     try {
-      identities = mgr.loadIdentities();
+      identities = startStep('load identities', log.info, mgr.loadIdentities);
     } on KeyringEntryUnreadable catch (e) {
       // S413 (finding D): the master seed is present but the keyring does
       // not open it (Windows: DPAPI refuses `master_seed.dpapi`). The
@@ -807,7 +850,8 @@ class _MultiServiceDaemon {
     // identity silently changed the bound port of the whole device,
     // along with firewall exception, port mapping and every published
     // entry hint.
-    final nodePort = config.port ?? mgr.deviceDataPort;
+    final nodePort = config.port ??
+        startStep<int>('device data port', log.info, () => mgr.deviceDataPort);
 
     // Routing table stored in base dir (shared across identities)
     final routingDir = config.baseDir;
@@ -815,13 +859,14 @@ class _MultiServiceDaemon {
 
     // Create primary identity context (shared sequence — S106 fix)
     final primaryId = identities.first;
-    final masterSeed = mgr.loadMasterSeed();
+    final masterSeed = startStep('master seed', log.info, mgr.loadMasterSeed);
 
-    final primaryCtx = await IdentityContext.createFromIdentity(
+    final primaryCtx = await startStepAsync('primary identity context',
+        log.info, () => IdentityContext.createFromIdentity(
       identity: primaryId,
       baseDir: config.baseDir,
       masterSeed: masterSeed,
-    );
+    ));
 
     // The directory is now only needed for the entry pool and the
     // node keys; the V3 routing table for which it was originally
@@ -842,7 +887,8 @@ class _MultiServiceDaemon {
         masterSeed: masterSeed,
       ));
     }
-    final secondaryCtxs = await Future.wait(secondaryFutures);
+    final secondaryCtxs = await startStepAsync('further identity contexts',
+        log.info, () => Future.wait(secondaryFutures));
     for (final ctx in secondaryCtxs) {
       _contexts[ctx.userIdHex] = ctx;
     }
@@ -941,11 +987,9 @@ class _MultiServiceDaemon {
     // would be wrong here: it would give one envelope PER IDENTITY for a
     // file of which there is exactly one.
     //
-    // The existing files migrate in `KeyMigration.migrateDeviceScopedFiles`
-    // (called in `IdentityContext.initCrypto`) from the old key to this
-    // one — BEFORE this call, because `NodeKeys.loadOrCreate` is
-    // fail-loud and would turn a container that did not migrate along into
-    // a start error instead of silently regenerating it.
+    // (Until S438 existing files migrated from a found `db.key` to this key
+    // in `KeyMigration.migrateDeviceScopedFiles`; that fell with `NodeKeys`
+    // and the `db.key` paths, inventory W3 C1/C7, v4_2 §4.5.2.)
     //
     // `null` means "no master seed" (linked device, §7.6.2) and
     // deliberately falls back to the legacy path: there is nothing to derive
@@ -1063,26 +1107,8 @@ class _MultiServiceDaemon {
       _bindRemoteDeletion(ctx.userIdHex, service);
       service.onIdentityFound = _startRecoveredIdentity; // §13.7
       _bindDesktopNotifications(service);
-      // Update callbacks BEFORE startService(): the start reports a
-      // cached manifest itself. Sequence (S387): manifest →
-      // collect automatically → `ready` → banner in the GUI → click →
-      // `apply_update` → installation. A state never installs.
-      service.onUpdateAvailable = (manifest, inNetworkAvailable) {
-        log.info('Update available: v${manifest.version} (inNetwork=$inNetworkAvailable)');
-        updateOffer.onManifest(service, manifest, inNetworkAvailable);
-      };
-      service.onUpdateStateChanged = (state, progress) {
-        updateOffer.onState(service, state);
-        if (state == BinaryUpdateState.failed) {
-          log.warn('Update: collecting without result — the next occasion '
-              'tries again');
-        }
-        if (state == BinaryUpdateState.ready &&
-            identical(updateOffer.source, service)) {
-          log.info('Update v${service.binaryUpdateManager?.targetVersion} '
-              'checked and ready — waiting for the click');
-        }
-      };
+      _bindAudioDecoder(service);
+      _bindUpdateOffer(service, updateOffer);
       await service.startService();
       _services[ctx.userIdHex] = service;
       // ── S369: THE NAME MOVED FROM `info` TO `debug` ───────
@@ -1122,48 +1148,7 @@ class _MultiServiceDaemon {
     // cover filling (`naechsterTarnfuellungsBlock`/`nimmTarnfuellungsBlock`)
     // here. Neither has a carrier at the mycelium host; since S388 the update
     // goes via `attachUpdateToService` (manifest slot + fetch path, §26.5.4/§26.6.1).
-    final deviceKey = hostKey(config.baseDir, masterSeedForHost);
-    final host = await hostStart(
-      services: _services.values.toList(),
-      baseDir: config.baseDir,
-      key: deviceKey,
-      port: nodePort,
-      // Lane 3 (§21.3.3, D-30, D-32): the user's tier, else desktop 1 GB,
-      // phone 100 MB.
-      bulkCacheBytes: bulkCacheBytesConfigured(config.baseDir, deviceKey),
-      bulkClass: bulkClassForPlatform(),
-      bulkServeAllowed: bulkServeAllowedNow,
-      askRouter: true, // §7.3: the host asks the router at its edges
-      report: log.info,
-      traceReport: log.trace, // beta diagnosis: log file only (S406)
-      errorReport: log.error, // S427: e.g. no IP address of any kind (§11.1)
-    );
-    _host = host;
-    // Plane D (§17, S398-W2): the call frames use this host's one data port
-    // (§11.1), beside its shell (§17.1). Until S398 only `attachV41` did
-    // this, and it has no caller — every call was rejected.
-    planeDAttach(host, _services.values, report: log.info);
-    // The moment "start" (S388): ONE service per process carries the update.
-    attachUpdateToService(host, _services.values.first,
-        moment: (m) => _updateManifestAsk(moment: m), report: log.info);
-    log.info('mycelium host started on port ${host.port}, '
-        '${host.mailboxes.length} mailbox(es)');
-
-    // The port mapping (task D, §7.3) is the host's own since S408 P15
-    // (A-4): asked at its edge start inside `hostStart`, not awaited.
-
-    // The port marker for Guard 3 of the NEXT start — here, because the
-    // port is demonstrably bound from here on (`hostStart` has
-    // returned); `cleona.ready` only falls after the IPC server.
-    try {
-      File('${config.baseDir}/$_udpPortFilename')
-          .writeAsStringSync('${host.port}');
-    } catch (_) { /* non-fatal — then Guard 3 is skipped on the next start */ }
-
-    // The HTTP delivery at the host port (§26.6.5, S386 part A): LAN link
-    // and invitation link depend on it, delivery does not.
-    _delivery = await deliveryForServices(host, _services.values,
-        report: log.info);
+    await _hostUp(_services.values.toList(), nodePort);
 
     // (The boot-window gate `_servicesReady` stood here. It held back the
     // V3 receive hooks during start-up and afterwards had
@@ -1451,8 +1436,7 @@ class _MultiServiceDaemon {
 
   /// Add a new identity at runtime.
   Future<CleonaService?> addIdentity(IdentityContext ctx) async {
-    final host = _host;
-    if (host == null || !_running) return null;
+    if (!_running) return null;
     if (_services.containsKey(ctx.userIdHex)) return _services[ctx.userIdHex];
 
     _contexts[ctx.userIdHex] = ctx;
@@ -1460,17 +1444,36 @@ class _MultiServiceDaemon {
     final service = CleonaService(
       identity: ctx,
       displayName: ctx.displayName,
-      port: host.port,
+      // The device port in advance, as in `_startAllInner`; the attachment
+      // sets the one actually bound.
+      port: _host?.port ?? _hostPort ?? 0,
     );
+    _bindAudioDecoder(service);
+    final offer = _updateOffer;
+    if (offer != null) _bindUpdateOffer(service, offer);
     await service.startService();
-    _services[ctx.userIdHex] = service;
 
     // CATCH UP THE MAILBOX (S387) — the same host, the same port. First
     // the service, then the attachment: the attachment collects immediately.
     // Without it an identity created at runtime would be mute, without
-    // an error appearing anywhere.
-    serviceRegister(host, service);
-    planeDRegister(host, service, report: log.info);
+    // an error appearing anywhere. Without a running host (its last mailbox
+    // left, S449 P10R-3) the attachment starts the host again.
+    try {
+      if (_running) await _hostAttach(service);
+    } catch (_) {
+      // No host could start (e.g. the port taken): the service must not
+      // run on unregistered.
+      await service.stop();
+      _contexts.remove(ctx.userIdHex);
+      rethrow;
+    }
+    if (!_running) {
+      // `stopAll` ran meanwhile; it did not know this service.
+      await service.stop();
+      _contexts.remove(ctx.userIdHex);
+      return null;
+    }
+    _services[ctx.userIdHex] = service;
 
     // §22.9: BEFORE `addService`, otherwise the IPC server does not chain our
     // edge — see the reasoning in `_bindIdentityToTray`.
@@ -1512,11 +1515,14 @@ class _MultiServiceDaemon {
     _contexts.remove(nodeIdHex);
     // DEREGISTER THIS IDENTITY'S MAILBOX (S387). Without this line
     // the host kept delivering to a stopped service. The last
-    // mailbox stays at the node until `stopAll` (`serviceDeregister`).
+    // mailbox leaving stops the host (S448 O-1, `onLastMailboxLeft`).
     final host = _host;
     if (host != null && service != null) {
       serviceDeregister(host, service, report: log.info);
     }
+    // The update carrier and the offer's source do not stay at a stopped
+    // service (S449).
+    if (service != null) _updateCarrierLeft(service);
     // And the display (S376, P8): the tray aggregates across all identities
     // — readiness as minimum, partners as maximum. If the removed
     // identity stayed in the aggregate, its last state would pull the
@@ -1529,7 +1535,8 @@ class _MultiServiceDaemon {
 
   /// IPC callback: create a new identity at runtime.
   Future<String?> _createIdentityAtRuntime(String displayName) async {
-    if (_host == null || !_running) return null;
+    // Without a running host `addIdentity` starts it again (S449 P10R-3).
+    if (!_running) return null;
 
     final mgr = IdentityManager(baseDir: config.baseDir);
     final identity = await mgr.createIdentity(displayName);
@@ -1558,7 +1565,8 @@ class _MultiServiceDaemon {
   /// device database (`createIdentityAtIndex`); it needs a context and a
   /// service.
   Future<void> _startRecoveredIdentity(Identity identity) async {
-    if (_host == null || !_running) return;
+    // Without a running host `addIdentity` starts it again (S449 P10R-3).
+    if (!_running) return;
     final mgr = IdentityManager(baseDir: config.baseDir);
     final ctx = await IdentityContext.createFromIdentity(
       identity: identity,
@@ -1620,6 +1628,11 @@ class _MultiServiceDaemon {
       // still running service would have re-created `messages.db` (and
       // `-wal`/`-shm`) in the just deleted directory.
       await removeIdentity(nodeIdHex);
+      // If this was the last mailbox, the host is stopping already (S448
+      // O-1, [onLastMailboxLeft]); its `Host.stop` saves the mailbox memory
+      // into the profile directory — the directory falls after that, not
+      // before (§21.4.1).
+      await _hostStopping;
 
       final remaining = remoteDeletionRemoveEntry(
         nodeIdHex: nodeIdHex,
@@ -1800,13 +1813,8 @@ class _MultiServiceDaemon {
     // message that nobody stores any more. `stop` saves the neighbours
     // and closes wire and state checker; an open timer would keep the
     // Dart VM alive, and the daemon would not exit after `stopAll()`.
-    await _delivery?.close();
-    _delivery = null;
-    // The port mapping is laid down by `Host.stop` itself, first (S408 P15).
-    // Plane D off before the wire closes (S398-W2).
-    if (_host != null) await planeDDetach(_host!, _services.values);
-    if (_host != null) await hostStop(_host!); // lane 2 clocks, then the host
-    _host = null;
+    // The HTTP delivery at the host port closes with it ([_hostStop]).
+    await _hostStop();
 
     // Over a copy, like `_updateManifestAsk` (S411).
     await forEachStillPresent(_services, (service) => service.stop());
@@ -1827,6 +1835,220 @@ class _MultiServiceDaemon {
 
     _trayStatus.setServiceRunning(false);
     log.info('Service stopped (tray stays active)');
+  }
+
+  /// The stop of the host — from `stopAll` and from the event "the last
+  /// mailbox left" (S448 O-1, [onLastMailboxLeft]), whichever comes first.
+  /// `_host` falls before the first `await`, so the second caller does not
+  /// stop it again but waits for the stop already under way.
+  ///
+  /// The HTTP delivery at the host port (§26.6.5) closes first, as it did in
+  /// `stopAll` — it serves the port of this host and the update server of
+  /// a service of it; a host started again ([_hostUp]) binds its own (S449
+  /// P10R-3).
+  Future<void> _hostStop() {
+    final host = _host;
+    if (host == null) return _hostStopping ?? Future.value();
+    _host = null;
+    final delivery = _delivery;
+    _delivery = null;
+    return _hostStopping = () async {
+      await delivery?.close();
+      // The port mapping is laid down by `Host.stop` itself, first (S408
+      // P15). Plane D off before the wire closes (S398-W2).
+      await planeDDetach(host, _services.values);
+      await hostStop(host); // lane 2 clocks, then the host
+    }();
+  }
+
+  /// Stops [host] if it is still the running one; otherwise waits for the
+  /// stop that took it ([_hostStop]).
+  Future<void> _hostStopIfCurrent(Host host) => identical(_host, host)
+      ? _hostStop()
+      : (_hostStopping ?? Future.value());
+
+  /// Starts THE host of this process with [services] on [port] and binds
+  /// to it what belongs to it: the event "last mailbox left", Plane D, the
+  /// update, the port marker and the HTTP delivery. The one routine of the
+  /// start ([_startAllInner]) and of a start again at runtime
+  /// ([_hostAttach], S449 P10R-3).
+  Future<Host> _hostUp(List<CleonaService> services, int port) async {
+    // S451 (W-1): each start step says its duration ([startStep]).
+    final deviceKey = startStep('host key', log.info,
+        () => hostKey(config.baseDir, _masterSeedForHost));
+    final host = await hostStart(
+      services: services,
+      baseDir: config.baseDir,
+      key: deviceKey,
+      port: port,
+      // Lane 3 (§21.3.3, D-30, D-32): the user's tier, else desktop 1 GB,
+      // phone 100 MB.
+      bulkCacheBytes: startStep('bulk cache setting', log.info,
+          () => bulkCacheBytesConfigured(config.baseDir, deviceKey)),
+      bulkClass: bulkClassForPlatform(),
+      bulkServeAllowed: bulkServeAllowedNow,
+      askRouter: true, // §7.3: the host asks the router at its edges
+      report: log.info,
+      traceReport: log.trace, // beta diagnosis: log file only (S406)
+      errorReport: log.error, // S427: e.g. no IP address of any kind (§11.1)
+    );
+    _host = host;
+    _hostPort = host.port;
+    // S448 O-1 (§14.7 Type 17, §14.4, §21.5.2): the last mailbox left — the
+    // device hosts no identity any more, the host stops now. NOT in the
+    // stack of the receive that wiped the identity: `Future(…)` runs after
+    // it returned (the pattern of `_bindRemoteDeletion`). The rest of the
+    // transition into "zero identities" stays with `_identityFernDeleted`.
+    // From this event on no mailbox is registered at this host
+    // (`_hostLeft`, S449 P10R-3): an identity that starts meanwhile waits
+    // for the stop and starts a host again ([_hostAttach]).
+    onLastMailboxLeft(host, () {
+      _hostLeft = host;
+      unawaited(Future(() => _hostStopIfCurrent(host)));
+    });
+    // Plane D (§17, S398-W2): the call frames use this host's one data port
+    // (§11.1), beside its shell (§17.1). Until S398 only `attachV41` did
+    // this, and it has no caller — every call was rejected.
+    planeDAttach(host, services, report: log.info);
+    // The moment "start" (S388): ONE service per process carries the update,
+    // and it is the offer's source ([_updateCarrierBind], S449 P10R-3).
+    _updateCarrierBind(host, services.first, momentBound: false);
+    log.info('mycelium host started on port ${host.port}, '
+        '${host.mailboxes.length} mailbox(es)');
+
+    // The port mapping (task D, §7.3) is the host's own since S408 P15
+    // (A-4): asked at its edge start inside `hostStart`, not awaited.
+
+    // The port marker for Guard 3 of the NEXT start — here, because the
+    // port is demonstrably bound from here on (`hostStart` has
+    // returned); `cleona.ready` only falls after the IPC server.
+    try {
+      File('${config.baseDir}/$_udpPortFilename')
+          .writeAsStringSync('${host.port}');
+    } catch (_) { /* non-fatal — then Guard 3 is skipped on the next start */ }
+
+    // The HTTP delivery at the host port (§26.6.5, S386 part A): LAN link
+    // and invitation link depend on it, delivery does not.
+    final delivery =
+        await deliveryForServices(host, services, report: log.info);
+    if (!identical(_host, host)) {
+      // The host stopped while the delivery bound — it goes with it.
+      await delivery?.close();
+      return host;
+    }
+    _delivery = delivery;
+    return host;
+  }
+
+  /// THE ONE RULE OF THE UPDATE CARRIER (S449): ONE service per process
+  /// carries the update (`attachUpdateToService`), and the offer collects and
+  /// installs at exactly that one (`UpdateOffer.sourceMoved`). Both move
+  /// together — here — when a host starts ([_hostUp]) and when the carrying
+  /// identity leaves while others run ([_updateCarrierLeft]).
+  ///
+  /// [momentBound]: the running [host] carried the update already, so its
+  /// moment "new neighbour" is chained onto `Host.onNewNeighbours` once;
+  /// `attachUpdateToService` would chain it a second time, and every new
+  /// neighbour would ask the manifest twice (working rule 5). The moment
+  /// function asks every running service, not the carrier, so the existing
+  /// chain stays as it is.
+  void _updateCarrierBind(Host host, CleonaService service,
+      {required bool momentBound}) {
+    final neighbours = host.onNewNeighbours;
+    attachUpdateToService(host, service,
+        moment: (m) => _updateManifestAsk(moment: m), report: log.info);
+    if (momentBound) host.onNewNeighbours = neighbours;
+    _updateOffer?.sourceMoved(service);
+  }
+
+  /// [service] left (`removeIdentity`, after its mailbox is deregistered).
+  /// Was it the carrier, its collection ends with it — it would write into a
+  /// profile folder that falls next (§21.4.1) — and the carrier with the
+  /// source goes to the next running service on the running host, or the
+  /// source is free when none runs (its last mailbox left; the next
+  /// [_hostUp] binds one). Until S449 the carrier and the source stayed at
+  /// the stopped service: the others never asked a manifest and never
+  /// collected, and a click installed nothing.
+  void _updateCarrierLeft(CleonaService service) {
+    final offer = _updateOffer;
+    if (offer == null || !identical(offer.source, service)) return;
+    service.updateCarrier?.fetchAbort();
+    final host = _host;
+    final next = _services.values.firstOrNull;
+    if (host == null || identical(host, _hostLeft) || next == null) {
+      offer.sourceMoved(null);
+      return;
+    }
+    log.info('Update: the identity that carried the update left — '
+        '${next.identity.userIdHex.substring(0, 16)}... carries it now');
+    _updateCarrierBind(host, next, momentBound: true);
+  }
+
+  /// Registers the mailbox of [service] at THE host. Is there none — its
+  /// last mailbox left while this identity was being created (S449 P10R-3,
+  /// §14.7 Type 23 "The receiving device creates an identity …"; Type 17
+  /// returns to the first start only for the LAST identity) — the host
+  /// starts again with this service, on the same data port (§11.1). Never
+  /// two hosts on one port: a stop under way ends first, and a start under
+  /// way is waited for, its host then takes this mailbox.
+  Future<void> _hostAttach(CleonaService service) async {
+    while (true) {
+      final host = _host;
+      if (host != null && !identical(host, _hostLeft)) {
+        serviceRegister(host, service);
+        planeDRegister(host, service, report: log.info);
+        return;
+      }
+      if (host != null) {
+        // Its last mailbox left; its stop is queued (`onLastMailboxLeft`).
+        // Waited for from a later event, like that stop itself.
+        await Future(() => _hostStopIfCurrent(host));
+        continue;
+      }
+      final starting = _hostStarting;
+      if (starting != null) {
+        await starting;
+        continue;
+      }
+      await _hostStopping; // a stop under way ends first (§11.1)
+      if (!_running) return;
+      if (_host != null || _hostStarting != null) continue;
+      log.warn('No host runs (its last mailbox left) while an identity '
+          'starts — the host starts again on port $_hostPort');
+      final start = _hostStarting = _hostUp([service], _hostPort ?? 0);
+      try {
+        await start;
+      } finally {
+        _hostStarting = null;
+      }
+      // `stopAll` ran meanwhile and did not see the new host.
+      if (!_running) await _hostStop();
+      return;
+    }
+  }
+
+  /// The update callbacks of [service] (§26.5.4) — BEFORE `startService()`:
+  /// the start reports a cached manifest itself. Sequence (S387): manifest →
+  /// collect automatically → `ready` → banner in the GUI → click →
+  /// `apply_update` → installation. A state never installs.
+  void _bindUpdateOffer(
+      CleonaService service, UpdateOffer<CleonaService> updateOffer) {
+    service.onUpdateAvailable = (manifest, inNetworkAvailable) {
+      log.info('Update available: v${manifest.version} (inNetwork=$inNetworkAvailable)');
+      updateOffer.onManifest(service, manifest, inNetworkAvailable);
+    };
+    service.onUpdateStateChanged = (state, progress) {
+      updateOffer.onState(service, state);
+      if (state == BinaryUpdateState.failed) {
+        log.warn('Update: collecting without result — the next occasion '
+            'tries again');
+      }
+      if (state == BinaryUpdateState.ready &&
+          identical(updateOffer.source, service)) {
+        log.info('Update v${service.binaryUpdateManager?.targetVersion} '
+            'checked and ready — waiting for the click');
+      }
+    };
   }
 
   Future<void> shutdownAll() async {

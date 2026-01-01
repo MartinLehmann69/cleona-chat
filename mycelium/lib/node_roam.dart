@@ -154,6 +154,7 @@ Future<bool> _request(
       return false;
     }
     if (identical(asked[key], f)) asked.remove(key);
+    final memo = k.readiness.dropped.memo(key); // S451 OL-1: before `returned` forgets it
     if (adopt) {
       if (movedFrom case (final old, final oldPort)) {
         _moved(k, a, p, old, oldPort);
@@ -161,7 +162,8 @@ Future<bool> _request(
         k.readiness.returned(a, p);
       }
     }
-    k.report('Roam: $key answered — confirmed (§11.8.6)');
+    k.report('Roam: $key answered — confirmed (§11.8.6), was in removal memory: $memo'
+        '${adopt ? '' : ' (not adopted)'}');
     return true;
   });
   asked[key] = f;

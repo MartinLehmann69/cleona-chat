@@ -1,4 +1,6 @@
 // ignore_for_file: depend_on_referenced_packages, use_build_context_synchronously, deprecated_member_use
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -15,6 +17,9 @@ import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/ui/components/language_selector.dart';
 import 'package:cleona/ui/components/reconcile_widgets.dart';
 import 'package:cleona/ui/components/app_screenshot_button.dart';
+import 'package:cleona/core/config/network_channel.dart';
+import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/ui/focus_trace.dart';
 
 class SetupScreen extends StatefulWidget {
   /// S413 (finding D): the master seed is present but not readable and no
@@ -191,10 +196,14 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
                 ],
                 const SizedBox(height: 16),
+                // §13.0 (S449 E-10 way a): the words make this a further
+                // device while another one lives, and recover otherwise —
+                // the button names what the user has, not what follows.
                 OutlinedButton.icon(
+                  key: const Key('setup_have_words'),
                   onPressed: _loading ? null : _showRestore,
                   icon: const Icon(Icons.restore),
-                  label: Text(locale.get('restore')),
+                  label: Text(locale.get('join_have_words')),
                 ),
               ],
             ),
@@ -471,13 +480,25 @@ class _RestoreScreenState extends State<_RestoreScreen> {
   final List<TextEditingController> _wordControllers =
       List.generate(24, (_) => TextEditingController());
   final _nameController = TextEditingController();
+  // S435 E-11 measurement M-1 (00w.05): length and number of text changes
+  // per word field on leaving it, never the text — beta desktop builds
+  // only, the same switch as the key trace in `main.dart`. Null elsewhere:
+  // the fields then keep the focus nodes `TextField` creates itself.
+  late final WordFieldTrace? _wordTrace =
+      (Platform.isLinux || Platform.isWindows || Platform.isMacOS) &&
+              activeNetworkChannel == NetworkChannel.beta
+          ? WordFieldTrace(
+              CLogger.get('gui-input', profileDir: AppPaths.dataDir).info,
+              _wordControllers,
+              label: 'restore word field')
+          : null;
   bool _loading = false;
   String? _error;
   bool _restoreStarted = false;
-  // B-4b (§13.0, D-39, D-40): no question up front any more — whether this
-  // is an added device or a recovery is decided by the bundle the device
-  // finds and, without a window, by the user's explicit choice afterwards
-  // (the enrolment banner on the home screen).
+  // §13.0 (D-40; S449 E-10 way a): no question up front — while another
+  // device lives, the words make this one a further device; otherwise the
+  // user chooses "Lock out other devices" afterwards (the enrolment banner
+  // on the home screen).
 
   @override
   Widget build(BuildContext context) {
@@ -530,6 +551,7 @@ class _RestoreScreenState extends State<_RestoreScreen> {
                   itemBuilder: (ctx, i) {
                     return TextField(
                       controller: _wordControllers[i],
+                      focusNode: _wordTrace?.node(i),
                       decoration: InputDecoration(
                         labelText: '${i + 1}',
                         border: const OutlineInputBorder(),
@@ -694,6 +716,7 @@ class _RestoreScreenState extends State<_RestoreScreen> {
 
   @override
   void dispose() {
+    _wordTrace?.dispose();
     for (final c in _wordControllers) {
       c.dispose();
     }

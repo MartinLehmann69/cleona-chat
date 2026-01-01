@@ -304,6 +304,24 @@ class PostBox {
   bool carriesChainTo(Address recipient) =>
       !_address.chain.isEmpty && !book.chainAcked(recipient.identifier);
 
+  /// Per peer (identifier, hex): the highest own `state` it acknowledged an
+  /// envelope carrying (§4.5.4 "Announcement and its mode"; D-161). Held in
+  /// memory: after a start no peer counts as having acknowledged one, and
+  /// the next envelopes to a peer with the bit bear the key signature until
+  /// its first receipt (`envelope_key_signature.dart`).
+  final Map<String, int> _stateAcked = {};
+
+  /// Does an envelope to [recipient] carry a KEM generation of this post box
+  /// that [recipient] has not acknowledged yet?
+  bool carriesKeyStateTo(Address recipient) =>
+      (_stateAcked[_hexOf(recipient.identifier)] ?? -1) < _address.state;
+
+  /// [peer] acknowledged an envelope that carried [state].
+  void keyStateAcked(Address peer, int state) {
+    final k = _hexOf(peer.identifier);
+    if (state > (_stateAcked[k] ?? -1)) _stateAcked[k] = state;
+  }
+
   /// [sign]: hybrid (Ed25519 AND ML-DSA-65), for packets that travel signed
   /// outside an envelope (bundle of first contact).
   /// [signEd25519]: only Ed25519 (64 B), for proofs to a holder
@@ -315,6 +333,9 @@ class PostBox {
   Uint8List signEd25519(Uint8List data) =>
       SodiumFFI().signEd25519(data, _ed25519Sk);
 }
+
+String _hexOf(Uint8List b) =>
+    b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
 
 bool _equal(Uint8List x, Uint8List y) {
   if (x.length != y.length) return false;

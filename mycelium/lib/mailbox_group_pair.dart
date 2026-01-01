@@ -25,10 +25,7 @@
 /// address is known (§16.2.2 "only then are its group pairs formed"). The
 /// application forms the pair ([groupPairRemember]) and ends it per group
 /// ([groupPairLeave]); with the last group the pair, its codes and its day
-/// keys are gone.
-///
-/// A separate file because `mailbox.dart` stands at the line limit; it gets
-/// by with the public side of [Mailbox].
+/// keys are gone. (A separate file: `mailbox.dart` stands at the line limit.)
 library;
 
 import 'dart:typed_data';
@@ -43,12 +40,14 @@ import 'package:mycelium/mailbox_envelope_tag.dart';
 import 'package:mycelium/mailbox_inbound.dart' show MailboxInbound;
 import 'package:mycelium/mailbox_outbound.dart' show MailboxOutbound;
 import 'package:mycelium/mailbox_pair.dart';
+import 'package:mycelium/mailbox_pair_renewal.dart' show MailboxPairRenewal;
 import 'package:mycelium/mailbox_start.dart' show MailboxDetails;
 import 'package:mycelium/memory.dart' show MemoryError, kDayKeyAtMost;
 import 'package:mycelium/memory_enforcer.dart' show legacyDataClear;
 import 'package:mycelium/memory_group_pair.dart';
 import 'package:mycelium/message.dart' show Inbound, Outbound;
 import 'package:mycelium/neighbour_list.dart';
+import 'package:mycelium/node_bundle_plea_signed.dart' show IdentityGroupPairHeld;
 import 'package:mycelium/pair.dart';
 
 export 'package:mycelium/memory_group_pair.dart' show GroupPair;
@@ -76,6 +75,7 @@ extension MailboxGroupPair on Mailbox {
     }
     identity.messages.onReceiptToMailbox = receiptArrived; // §6.3, then day keys
     envelopeTagWire(); // §4.4.3: the pairs' tag for the envelope (S407)
+    identity.groupPairHeld = (id) => groupPairOrNull(_hex(id))?.address; // §15.1, N-FD-1
   }
 
   /// All group pairs of THIS identity.
@@ -118,17 +118,19 @@ extension MailboxGroupPair on Mailbox {
 
   /// The `K_AB` of every seed the group pair [id] (hex) may arrive under —
   /// the tag of a tagged envelope from it is checked against these (§4.4.3,
-  /// `mailbox_envelope_tag.dart`); empty for no group pair.
+  /// `mailbox_envelope_tag.dart`); empty for no group pair. With its renewal parts (D-161).
   List<Uint8List> groupPairInboundKeys(String id) => switch (_store?.pairs[id]) {
         final p? when p.address.foundingEd25519Pk != null => [
-            for (final s in _groupPairInboundSeeds(p).values)
-              pairSecret(identity.postBox, p.address, s),
+            for (final s in _groupPairInboundSeeds(p).values) pairKey(p.address, s),
           ],
         _ => const [],
       };
 
+  /// Writes the store — after a renewal state changed (`mailbox_pair_renewal.dart`).
+  void groupPairsSave() => _store?.save();
+
   /// A tagged envelope from the group pair [id] (hex) held under [kAB]
-  /// (`mailbox_envelope_tag.dart`): the group whose seed formed it is one the
+  /// (`mailbox_envelope_tag.dart`; a signed one by its code, `mailbox_group_pair_heard.dart`): the group whose seed formed it is one the
   /// co-member carries — the pair may send under it now (§4.3, S431 D-131,
   /// [GroupPair.pairRandom]). Only groups not heard yet are tried. No edge:
   /// the inbound codes hang on every seed it may arrive under, not on the
@@ -140,7 +142,7 @@ extension MailboxGroupPair on Mailbox {
     for (final e in p.groupSeeds.entries) {
       if (p.heard.contains(e.key)) continue;
       // Both values are own secrets — no foreign input is compared here.
-      if (_hex(pairSecret(identity.postBox, p.address, e.value)) != _hex(kAB)) continue;
+      if (_hex(pairKey(p.address, e.value)) != _hex(kAB)) continue;
       p.heard.add(e.key);
       if (_hex(p.pairRandom) != before) {
         report?.call('group pair ${id.substring(0, 8)} sends under group '
@@ -262,7 +264,7 @@ extension MailboxGroupPair on Mailbox {
     }
     for (final id in ended) {
       store.pairs.remove(id);
-      histories.drop(id); // its history ends with the pair (S401, U-11)
+      peerEnd(id); // its history and prekeys end with it (S401 U-11, §4.6)
       report?.call('group pair ${id.substring(0, 8)} ended');
     }
     final before = store.seeds.length;
@@ -304,7 +306,7 @@ extension MailboxGroupPair on Mailbox {
   bool groupPairInbound(Inbound e) {
     final p = groupPairOrNull(identifierFrom(e.from));
     if (p == null) return false;
-    if (_adopt(p, e.from)) _store!.save();
+    if (!keysPassedOver(e) && _adopt(p, e.from)) _store!.save(); // D-161
     // The content is the application's (§21.4.2); of the delivery only
     // the identifier is kept — no peer, no time (V-2 = b, V-4).
     histories.store.incomingKeep(e.identifier);
@@ -315,6 +317,7 @@ extension MailboxGroupPair on Mailbox {
   bool groupPairNoticeAccept(Inbound e, int today) {
     final p = groupPairOrNull(identifierFrom(e.from));
     if (p == null || e.kind != kinds.kDayKey) return false;
+    if (keysPassedOver(e)) return true; // D-161 (§8.2): only under a signature
     final first = p.dayKey.isEmpty;
     p.dayKey = dayKeysMerge(p.dayKey, dayKeyRead(e.content), today);
     _store!.save();
@@ -368,7 +371,7 @@ extension MailboxGroupPair on Mailbox {
   }
 
   bool _adopt(GroupPair p, Address fresh) {
-    if (!Address.adopt(p.address, fresh)) return false;
+    if (!Address.adoptStored(p.address, fresh)) return false;
     p.address = fresh;
     return true;
   }

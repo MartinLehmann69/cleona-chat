@@ -44,6 +44,12 @@ class CalendarManager {
   /// listens here (§18.1.6: withdrawn when its event changes or is cancelled).
   void Function()? onChanged;
 
+  /// Called with the id of the one event a write changed ([persistEvent]),
+  /// or with null when the whole stock was written ([save]). The calendar
+  /// copy at contacts listens here (§18.1.5: "every change to an event
+  /// appends to every copy it concerns").
+  void Function(String? eventId)? onEventChanged;
+
   bool _loaded = false;
 
   CalendarManager({
@@ -145,6 +151,7 @@ class CalendarManager {
   /// [persistEvent].
   void save() {
     onChanged?.call();
+    onEventChanged?.call(null);
     final store = _store;
     if (store == null) return; // Proxy mode
     // DATA-LOSS LATCH (S366): it now asks the STORE, no longer
@@ -188,6 +195,7 @@ class CalendarManager {
   /// `PollManager.persistPoll`.
   void persistEvent(String eventId) {
     onChanged?.call();
+    onEventChanged?.call(eventId);
     final store = _store;
     if (store == null) return; // Proxy mode
     final event = events[eventId];
@@ -374,44 +382,22 @@ class CalendarManager {
     return next.millisecondsSinceEpoch;
   }
 
-  // ── Free/Busy ───��──────────────────────────────────────────────────────
+  // ── Free/Busy ───────────────────────────────────────────────────────────
 
-  /// Generate Free/Busy blocks for a querier within [queryStart, queryEnd].
-  ///
-  /// [querierNodeIdHex] determines the visibility level.
-  /// [allIdentityManagers] enables cross-identity merge (§23.4).
-  List<FreeBusyBlockResult> generateFreeBusyResponse({
-    required int queryStart,
-    required int queryEnd,
-    required String querierNodeIdHex,
-    List<CalendarManager>? allIdentityManagers,
-  }) {
-    final managers = allIdentityManagers ?? [this];
-    final blocks = <FreeBusyBlockResult>[];
-
-    for (final mgr in managers) {
-      final occurrences = mgr.getEventsInRange(queryStart, queryEnd);
-      for (final occ in occurrences) {
-        final event = occ.event;
-        // Determine visibility for this querier
-        final level = event.visibilityOverrides[querierNodeIdHex] ??
-            mgr.freeBusySettings.contactOverrides[querierNodeIdHex] ??
-            event.freeBusyVisibility;
-
-        if (level == FreeBusyLevel.hidden) continue;
-
-        blocks.add(FreeBusyBlockResult(
-          start: occ.occurrenceStart,
-          end: occ.occurrenceEnd,
-          level: level,
-          title: level == FreeBusyLevel.full ? event.title : null,
-          location: level == FreeBusyLevel.full ? event.location : null,
-        ));
-      }
+  /// The Free/Busy level of [event] for the contact [contactHex] (§18.1.5
+  /// item 1: "by the event's visibility (FULL, TIME_ONLY; HIDDEN events are
+  /// left out) and the per-contact override, title and location"): the
+  /// event's own override for that contact decides first; a HIDDEN event
+  /// stays out whatever the per-contact override says; otherwise the
+  /// per-contact override, then the event's visibility.
+  FreeBusyLevel freeBusyLevelFor(CalendarEvent event, String contactHex) {
+    final own = event.visibilityOverrides[contactHex];
+    if (own != null) return own;
+    if (event.freeBusyVisibility == FreeBusyLevel.hidden) {
+      return FreeBusyLevel.hidden;
     }
-
-    blocks.sort((a, b) => a.start.compareTo(b.start));
-    return blocks;
+    return freeBusySettings.contactOverrides[contactHex] ??
+        event.freeBusyVisibility;
   }
 
   // ── Birthday Auto-Generation ──────────────────────────────────────────
@@ -537,31 +523,6 @@ class CalendarOccurrence {
         ...event.toJson(),
         'occurrenceStart': occurrenceStart,
         'occurrenceEnd': occurrenceEnd,
-      };
-}
-
-/// A Free/Busy block for query responses.
-class FreeBusyBlockResult {
-  final int start;
-  final int end;
-  final FreeBusyLevel level;
-  final String? title;
-  final String? location;
-
-  FreeBusyBlockResult({
-    required this.start,
-    required this.end,
-    required this.level,
-    this.title,
-    this.location,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'start': start,
-        'end': end,
-        'level': level.index,
-        if (title != null) 'title': title,
-        if (location != null) 'location': location,
       };
 }
 

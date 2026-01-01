@@ -63,6 +63,62 @@ const _kCallSignalsTerminal = <proto.MessageType>{
   proto.MessageType.MT_CALL_GROUP_LEAVE,
 };
 
+/// The kinds of a file and of its transfer. "A file keeps its own rule
+/// (§9.4)" (§9.3): none of them is parked for a restored contact that waits
+/// for its anchor ([RecoveryBundleOps._recoveryRestsForAnchor]).
+const _kFileTypes = <proto.MessageType>{
+  proto.MessageType.MT_MEDIA_INLINE,
+  proto.MessageType.MT_MEDIA_ANNOUNCE,
+  proto.MessageType.MT_MEDIA_REQUEST,
+  proto.MessageType.MT_MEDIA_CHUNK,
+  proto.MessageType.MT_MEDIA_REJECT,
+  proto.MessageType.MT_MEDIA_STREAM_REQUEST,
+  proto.MessageType.MT_MEDIA_STREAM_OFFER,
+  proto.MessageType.MT_MEDIA_HOLDERS,
+  proto.MessageType.MT_MEDIA_ABORT,
+  proto.MessageType.MT_VOICE_MESSAGE,
+  proto.MessageType.MT_FILE_EXCHANGE,
+};
+
+/// §9.3 "The application's limit for a message that found no way: 14 days",
+/// for a message parked for a restored contact that waits for its anchor:
+/// without an address the delivery layer's history (`kOutboundDeadline`)
+/// does not hold it yet. Checked only where it would leave again — at the
+/// start edge (the attach) and at the anchor —, never on a clock.
+const Duration _kNoWayLimit = Duration(days: 14);
+
+/// The text `_myceliumJoin` hands to the join for a card this device READ
+/// (S452 N-3; §8.1, §9.2, §15.6, D-141): the `cleona:2:` line when the
+/// reading carried its keys, else the `cleona:1:` line — the key suffix as
+/// always, and only `.s` follows the issuer (`read: true`, `withNeighbourKey`
+/// in `mycelium/lib/card_text_key.dart`). Until S452 the own `.s` went behind
+/// it, so a 4.2.8/4.2.9, QR or NFC card made its issuer a stamp reader, and
+/// that release dropped every list stamped for it. Public for
+/// `test/smoke/smoke_join_line_marks.dart`, which checks this very step.
+String myceliumJoinText(mycelium.Card card,
+        {Uint8List? pkInv,
+        Uint8List? keyBundle,
+        Uint8List? lineSignature,
+        Uint8List? lineChain}) =>
+    pkInv != null && keyBundle != null && lineSignature != null
+        ? mycelium.asInvitationLine(card, pkInv, keyBundle, lineSignature,
+            chain: lineChain, read: true)
+        : mycelium.asInvitationText(card, read: true);
+
+/// The marks a card shows, for the trace of a join (S452 N-3).
+String _myceliumCardMarks(mycelium.Card card) =>
+    '${card.readsKeys ? 'suffix' : 'no suffix'}${card.readsStamps ? ' .s' : ''}';
+
+/// The marks behind a line: the key suffix (`.` and 46 characters), `.s`,
+/// `.p` (`card_text_key.dart`).
+String _myceliumLineMarks(String line) {
+  final dot = line.indexOf('.');
+  if (dot < 0) return 'no suffix';
+  final behind = dot + 47 > line.length ? '' : line.substring(dot + 47);
+  return 'suffix${behind.startsWith('.s') ? ' .s' : ''}'
+      '${behind.startsWith('.s.p') ? ' .p' : ''}';
+}
+
 extension CleonaServiceMycelium on CleonaService {
   // ── Connection ────────────────────────────────────────────────────────
 
@@ -96,8 +152,14 @@ extension CleonaServiceMycelium on CleonaService {
     _bulkResume(); // lane 3: announced objects of the last run (§9.4)
     _profileUpdateDue(); // a profile change the last run still owed (§15.8)
     // Q1 (§9.4, D-29): the receipt of a lane 3 announcement waits for the
-    // decoded object (`cleona_service_bulk.dart`).
-    p.identity.messages.receiptLater = _bulkReceiptLater;
+    // decoded object (`cleona_service_bulk.dart`); D-152 (§16.2.2): that of
+    // a frame of a sender at the bound of frames waiting for their role
+    // waits until the application took it (`cleona_service_role_wait.dart`).
+    p.identity.messages.receiptLater = _receiptLater;
+    // The same for a second copy of an envelope opened against a one-time
+    // prekey (§4.6 item 3): it is acknowledged "again" only once the first
+    // copy's receipt went (`envelope_copy.dart`).
+    p.identity.messages.receiptHeld = _receiptHeldBack;
     // OP-30 (§9.2): a receipt for a message of the last run (no shipment
     // open any more) is decided by the app (`cleona_service_msgstate.dart`).
     p.identity.messages.onReceiptUnknown = _myceliumReceiptLate;
@@ -121,6 +183,14 @@ extension CleonaServiceMycelium on CleonaService {
     // §4.4.3 (S407-UMSCHLAG): group pairs read the tag again from the member
     // state; an own entry from before this release is renewed once.
     _pairTagAttach(p);
+    // §4.3 "Handing over", §14.7 Type 0/6 (D-161): a renewal part this device
+    // took goes to the other own devices; a renewal that waited for the own
+    // devices takes effect when the set allows it.
+    pairPartTaken[p] = _pairPartTakenReport;
+    _pairRenewalSettle();
+    // §25.9 (S440 F13): the assistant's offer hangs on the end of the
+    // router's answer at the host's edges — wired once per host.
+    _natOfferAttach(p);
     onStateChanged?.call();
   }
 
@@ -237,11 +307,22 @@ extension CleonaServiceMycelium on CleonaService {
   /// observed: the message is closed `failed (noRoute)` and leaves the
   /// compartment — a `failed` message must not go out at a later attach.
   /// Every other refused entry stays, as before, for the next attach.
-  void _myceliumParkedHandedOver() {
+  ///
+  /// §9.3 (S449): an entry for a restored contact that still waits for its
+  /// anchor stays — it has no address the mailbox could take it under —
+  /// unless it has rested longer than [_kNoWayLimit] since it was written:
+  /// then it is closed `failed` ("no way for 14 days"). [only]: the drain at
+  /// the anchor of that contact ([RecoveryBundleOps._recoveryAnchor]), the
+  /// same 14-day check first, then handed over.
+  void _myceliumParkedHandedOver({String? only}) {
     if (localOutbox.length == 0) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     var handedOver = 0;
     var closed = 0;
+    var waiting = 0;
     for (final e in localOutbox.entries.toList()) {
+      final hex = e.recipientUserId.hex;
+      if (only != null && hex != only) continue;
       // A call signal parked before S407-B6CALL (a 4.2.3 compartment) rings
       // now or never (§17.2): it leaves the compartment unsent.
       if (_kCallSignalTypes.any((t) => t.name == e.messageType)) {
@@ -251,7 +332,23 @@ extension CleonaServiceMycelium on CleonaService {
             'a call signal is not sent late (§17.2)');
         continue;
       }
-      final contact = _contacts[e.recipientUserId.hex];
+      final waits = _recoveryAnchors.containsKey(hex);
+      if ((waits || only != null) &&
+          !_kFileTypes.any((t) => t.name == e.messageType) &&
+          nowMs - e.createdAtMs > _kNoWayLimit.inMilliseconds) {
+        localOutbox.remove(e.messageIdHex);
+        closed++;
+        final owner = _parkedOwner(e);
+        if (owner != null) {
+          _seamRefused(owner, 'no way for ${_kNoWayLimit.inDays} days');
+        }
+        continue;
+      }
+      if (waits) {
+        waiting++;
+        continue;
+      }
+      final contact = _contacts[hex];
       final a = _myceliumFrameSend(
         recipientUserId: e.recipientUserId,
         contact: contact,
@@ -274,7 +371,11 @@ extension CleonaServiceMycelium on CleonaService {
       saveLocalOutbox();
       _log.event('mycelium:$handedOver parked message(s) handed over to the '
           'mailbox, $closed refused and closed as failed, ${localOutbox.length} '
-          'remain in the compartment');
+          'remain in the compartment ($waiting wait for the anchor of a '
+          'restored contact)');
+    } else if (waiting > 0) {
+      _log.info('mycelium: $waiting parked message(s) wait for the anchor of '
+          'a restored contact (§9.3, §13.2.1)');
     }
   }
 
@@ -372,16 +473,24 @@ extension CleonaServiceMycelium on CleonaService {
       groupMembershipHash: groupMembershipHash,
       postId: postId,
     );
-    final a = _myceliumFrameSend(
-      recipientUserId: recipientUserId,
-      contact: contact,
-      frame: Uint8List.fromList(inner.writeToBuffer()),
-      messageIdHex: id.hex,
-      typeName: messageType.name,
-      ephemeral: CleonaService.kEphemeralTypes.contains(messageType),
-      messageType: messageType,
-      groupId: groupId,
-    );
+    mycelium.Outbound? frameSend() => _myceliumFrameSend(
+          recipientUserId: recipientUserId,
+          contact: contact,
+          frame: Uint8List.fromList(inner.writeToBuffer()),
+          messageIdHex: id.hex,
+          typeName: messageType.name,
+          ephemeral: CleonaService.kEphemeralTypes.contains(messageType),
+          messageType: messageType,
+          groupId: groupId,
+        );
+    // §16.2.5 (D-161): the capability notice goes in the signed form — the
+    // bit for signed key changes counts only from a signed notice. The hand-
+    // over below is synchronous, so the signed form covers exactly it.
+    final box = myceliumMailbox;
+    final a = box != null &&
+            messageType == proto.MessageType.MT_CAPABILITY_NOTICE
+        ? box.signedWhile(frameSend)
+        : frameSend();
     return a != null;
   }
 
@@ -935,10 +1044,24 @@ extension CleonaServiceMycelium on CleonaService {
   /// Started without `await`, like `acceptV41Frame` — a throw runs into
   /// the process's zone and is classified there.
   void takeMyceliumInbound(mycelium.Inbound e) {
+    // D-152: an inbound whose receipt `_roleReceiptLater` held back. A
+    // collected piece may only be left untaken while its feed runs — then
+    // its deletion is not acknowledged (§8.2); after it, the collector has
+    // acknowledged it and it must be taken.
+    final collected = _roleReceiptsHeld.remove(bytesToHex(e.identifier));
+    if (collected != null) {
+      final feeding = myceliumMailbox?.host.node.feedingCollected ?? false;
+      unawaited(_roleInboundTake(e, mayLeave: !collected || feeding));
+      return;
+    }
     unawaited(_myceliumInboundAccept(e));
   }
 
-  Future<void> _myceliumInboundAccept(mycelium.Inbound e) async {
+  /// [receiptHeld]: the delivery layer held this inbound's receipt back
+  /// (D-152, [_roleInboundTake] sends it or, for a frame not taken, does
+  /// not).
+  Future<void> _myceliumInboundAccept(mycelium.Inbound e,
+      {bool receiptHeld = false}) async {
     if (_disposed) return;
     final proto.ApplicationFrame frame;
     try {
@@ -1031,6 +1154,17 @@ extension CleonaServiceMycelium on CleonaService {
         // memory too (§20.2) — the receive path keeps nothing for it.
         identifierKept = true;
       }
+    } else if (contact == null && _recoveryCoMemberAnchor(senderHex, e.from)) {
+      // A co-member who is not a contact, restored from the rescue bundle
+      // (§13.2.1, D-150): its first envelope proved it, and its group pair
+      // is formed again — the gate below admits it as a group pair (§15.7).
+      // NOT `inboundMark`: that remembers the sender as a mailbox CONTACT
+      // (`contactRemember`), and a group pair is no contact (§12.5,
+      // `mailbox_group_pair.dart`) — measured S445: A2 then sent Dave day keys
+      // "to contact", found him by search call, and his packets no longer
+      // reached it. A group pair's inbound keeps the identifier and adopts
+      // the newer address, nothing else.
+      if (p != null && p.groupPairInbound(e)) identifierKept = true;
     }
 
     // The answer CARRIES keys in the body, and the handler stores them as
@@ -1086,6 +1220,29 @@ extension CleonaServiceMycelium on CleonaService {
       // memory too (§20.2) — the receive path keeps nothing for it.
       identifierKept = true;
     }
+    // D-161 (§4.4.3, §4.5.4 "Within 4.2", §16.2.5): the two places where the
+    // application tells mycelium what only the frame says — the bit for signed
+    // key changes (only from a SIGNED notice, never cleared) and the routine
+    // rotation of a peer of 4.2.8/4.2.9 (exception a).
+    if (p != null) {
+      if (!e.tagged &&
+          frame.messageType == proto.MessageType.MT_CAPABILITY_NOTICE) {
+        try {
+          final n = proto.CapabilityNotice.fromBuffer(frame.payload);
+          if (n.capabilities & kCapSignedKeyChanges != 0) {
+            mycelium.MailboxInbound(p)
+                .keyChangesSignedShown(mycelium.identifierFrom(e.from));
+          }
+        } catch (_) {
+          // unreadable: the notice handler reports it
+        }
+      }
+      if (e.tagged &&
+          contact != null &&
+          frame.messageType == proto.MessageType.MT_KEY_ROTATION_BROADCAST) {
+        _kemRotationVouch(p, contact, frame.payload, e.from);
+      }
+    }
 
     _log.event('mycelium RECEIVE${frame.messageType.name} from '
         '${senderHex.substring(0, 8)} (${e.content.length} B, '
@@ -1114,7 +1271,14 @@ extension CleonaServiceMycelium on CleonaService {
         ),
       ),
       wasDirect: false,
+      receiptHeld: receiptHeld,
     );
+    // D-152 (§16.2.2): not taken at the bound — no receipt, no mirror; the
+    // sender sends it again (`_roleInboundTake`).
+    if (verdict == GroupGateVerdict.notTaken) {
+      _roleNotTakenIds.add(bytesToHex(e.identifier));
+      return;
+    }
     // §14.2: this device collected it — the other own devices get a mirror.
     // §14.7 Type 21 GROUP_LEFT (S403): a post this device DISCARDED for a
     // group the identity left is not forwarded to the other own devices —
@@ -1236,6 +1400,8 @@ extension CleonaServiceMycelium on CleonaService {
     _log.event('mycelium CARD issued (${kind.name}, ${chosen.name}'
         '${faceToFace ? ', in person' : ''}, '
         '${_invitationId(out.card.code)})');
+    // §14.7 Type 14 (S449 G-4): the list to each other own device.
+    _inviteLineIssued(out.card.code, out.card.expiryUnixSeconds);
     // §12.4: shown at once only with a way in from the open network.
     final wayIn = mycelium.invitationWayIn(p, out.card) != null;
     // §15.3 "lives 60 s": with a way in the front end shows the card as it
@@ -1416,11 +1582,18 @@ extension CleonaServiceMycelium on CleonaService {
     // S405 F-1: `true` = in transit (a way carried it or the post box took
     // it, §9.1), `false` = out-of-band request saved, resting (§12.2).
     final sent = Completer<(mycelium.Address, bool)>();
+    final text = myceliumJoinText(card,
+        pkInv: pkInv,
+        keyBundle: keyBundle,
+        lineSignature: lineSignature,
+        lineChain: lineChain);
+    // S452 N-3: what the issuer showed against what the join will read —
+    // once per join, the issuer by its fingerprint, shortened.
+    _log.trace('mycelium: join to card ${bytesToHex(card.fingerprint).substring(0, 8)}'
+        ' — read: ${_myceliumCardMarks(card)}; handed on: '
+        '${_myceliumLineMarks(text)}');
     final decided = mycelium.MailboxInvitation(p).join(
-      pkInv != null && keyBundle != null && lineSignature != null
-          ? mycelium.asInvitationLine(card, pkInv, keyBundle, lineSignature,
-              chain: lineChain)
-          : mycelium.asInvitationText(card),
+      text,
       introduction: _myceliumIntroduction(),
       onSent: (g) {
         if (!sent.isCompleted) sent.complete((g, true));
@@ -1515,6 +1688,42 @@ extension CleonaServiceMycelium on CleonaService {
     }));
   }
 
+  /// Callback `pairPartTaken` (D-161, §4.3 "The device that takes a part
+  /// reports it to the other own devices"): Type 0 for a contact, Type 6 for
+  /// every group a co-member of the group pair belongs to.
+  void _pairPartTakenReport(String id) {
+    if (_disposed) return;
+    final c = _contacts[id];
+    if (c != null && c.status == 'accepted') {
+      _log.event('mycelium:contact ${id.substring(0, 8)} renewal part taken '
+          '— reported to the own devices (§4.3, §14.7 Type 0)');
+      _sendTwinContactAdded(c);
+      return;
+    }
+    for (final g in _groups.values) {
+      if (!g.members.containsKey(id)) continue;
+      _log.event('mycelium:member ${id.substring(0, 8)} renewal part taken '
+          '— group ${g.groupIdHex.substring(0, 8)} to the own devices '
+          '(§4.3, §14.7 Type 6)');
+      _sendTwinGroupCreated(g);
+    }
+  }
+
+  /// Callback `MailboxDetails.onPairKept`, §15.5 "Simultaneous mutual
+  /// requests" (D-154): the pair keeps another
+  /// `s_AB` than the one this device gave first and may already have reported
+  /// to its other devices — the contact is reported again (§14.7 Type 0). An
+  /// own device takes a fresh CONTACT_ADDED for a known contact
+  /// (`_handleTwinContactAdded` → `_ownLineContactTake`).
+  void takeMyceliumPairKept(mycelium.Contact k) {
+    if (_disposed) return;
+    final c = _contacts[mycelium.identifierFrom(k.address)];
+    if (c == null || c.status != 'accepted') return;
+    _log.event('mycelium:contact ${c.nodeIdHex.substring(0, 8)} keeps the '
+        'other s_AB of a doubling — reported to the own devices again');
+    _sendTwinContactAdded(c);
+  }
+
   /// Callback `MailboxDetails.onJoinCompleted` (proposal E): a join that
   /// mycelium restored after a restart has been accepted — the future
   /// [_myceliumJoinTrack] waited for died with the old process. The same
@@ -1526,6 +1735,7 @@ extension CleonaServiceMycelium on CleonaService {
     final name =
         k.displayName == mycelium.contactPlaceholderName(hex) ? null : k.displayName;
     _myceliumJoinAccepted(hex, k.address, name: name);
+    _distressJoinDone(hex); // F-4 b: a distress answer accepted after a restart
   }
 
   /// The inviter's answer (3) has accepted — it IS the acceptance
@@ -1575,6 +1785,12 @@ extension CleonaServiceMycelium on CleonaService {
       // §14.7 Type 0: the requester that received the answer tells its
       // other own devices (D-28).
       _sendTwinContactAdded(c);
+      // §13.5.1, §13.5.5: an identity restored from its words without a
+      // bundle gets its contacts back by re-contact — the answer has come,
+      // so the history of the pair is asked, the re-contact as the moment.
+      if (identity.restoredFromPhrase) {
+        _catchUpRestoreAsk(hex, now.millisecondsSinceEpoch, null);
+      }
     }
     if (c.status != 'accepted') return;
     _myceliumOwnQuestionAnswer(c);
@@ -1748,15 +1964,36 @@ extension CleonaServiceMycelium on CleonaService {
   /// The ONE decision in mycelium about the waiting request that belongs
   /// to [contact] (by the anchor, `addressHeardTo`). `null`: none is
   /// waiting (no mailbox, restart, already decided). `false`: mycelium
-  /// could not decide (single-use invitation used up).
+  /// could not decide (single-use invitation used up or revoked) — or the
+  /// acceptance is held while the invitation list is reconciled
+  /// (`_inviteLineHeld` tells the two apart).
   /// [recontact]: [contact] is already accepted, with the same keys
   /// (§15.5 re-contact) — answer without consuming the invitation.
+  /// [held]: the path a held acceptance is carried out by later; default
+  /// `acceptContactRequest`, or the re-contact answer for [recontact].
   bool? _myceliumRequestDecide(ContactInfo contact,
-      {required bool accept, bool recontact = false}) {
+      {required bool accept, bool recontact = false, _InviteHeld? held}) {
     final p = myceliumMailbox;
     if (p == null) return null;
+    final hex = bytesToHex(contact.nodeId);
+    // A rejection drops an acceptance held for the same requester.
+    if (!accept) _inviteLineUnhold(hex);
     for (final a in mycelium.MailboxInvitation(p).contactRequests) {
       if (!addressHeardTo(a.who, contact)) continue;
+      // §15.3 "A device returning after a longer absence reconciles the
+      // invitation list before accepting any request" (§14.7 Type 14, S449
+      // G-4): until the answer to its "back" list arrived no waiting request
+      // is accepted. It stays in mycelium's buffer, unconsumed (§15.4); the
+      // acceptance is kept and carried out when the answer list arrives
+      // (`_inviteLineRelease`). A rejection is no acceptance and goes through.
+      if (accept && _inviteLineHolds) {
+        _inviteLineHold(hex,
+            held ?? (recontact ? _InviteHeld.recontact : _InviteHeld.accept));
+        _log.event('mycelium CONTACT REQUEST ${hex.substring(0, 8)} held — '
+            'accepted once the invitation list is reconciled after a long '
+            'absence (§15.3)');
+        return false;
+      }
       final ok = mycelium.MailboxInvitation(p).contactRequestDecide(
           mycelium.identifierFrom(a.who),
           accept: accept,
@@ -1765,6 +2002,7 @@ extension CleonaServiceMycelium on CleonaService {
           self: accept ? _myceliumIntroduction() : null);
       if (ok && accept) {
         contact.kemRotationAt = DateTime.fromMillisecondsSinceEpoch(a.who.state);
+        _distressTakenNote(a, bytesToHex(contact.nodeId)); // §13.4.3, §13.5.1
       }
       _log.event('mycelium CONTACT REQUEST ${bytesToHex(contact.nodeId).substring(0, 8)} '
           '${accept ? 'accept' : 'reject'} -> '
@@ -1825,6 +2063,14 @@ extension CleonaServiceMycelium on CleonaService {
       if (e.revoke || _invitationId(e.code) != invitationId) continue;
       mycelium.MailboxInvitation(p).invitationRevoke(e.code);
       _log.event('mycelium CARD revoked ($invitationId)');
+      // §14.7 Type 14, §15.3 (S449 G-4): not a purely local act.
+      _inviteLineRevoked([
+        _inviteItemOf(
+            code: e.code,
+            expiryUnixSeconds: e.expiryUnixSeconds,
+            open: e.kind == mycelium.Kind.open,
+            label: e.label)
+      ]);
       return InvitationRevokeOutcome.revoked;
     }
     return InvitationRevokeOutcome.unknown;
@@ -1834,8 +2080,19 @@ extension CleonaServiceMycelium on CleonaService {
   InvitationRevokeAllResult _cardAllRevoke() {
     final p = myceliumMailbox;
     if (p == null) return const InvitationRevokeAllResult.notConnected();
+    // What the bulk revocation takes — the same set as `allWithdraw`.
+    final taken = [
+      for (final e in p.identity.invitations.all)
+        if (!e.revoke && !e.distress)
+          _inviteItemOf(
+              code: e.code,
+              expiryUnixSeconds: e.expiryUnixSeconds,
+              open: e.kind == mycelium.Kind.open,
+              label: e.label)
+    ];
     final n = mycelium.MailboxInvitation(p).allInvitationsRevoke();
     _log.event('mycelium CARDS all revoked ($n)');
+    _inviteLineRevoked(taken); // §14.7 Type 14 (S449 G-4)
     return InvitationRevokeAllResult(n);
   }
 
@@ -1871,7 +2128,7 @@ extension CleonaServiceMycelium on CleonaService {
   /// remaining as a second question. The invitation is consumed in the
   /// process: the one it was issued for has been accepted.
   void _myceliumOwnQuestionAnswer(ContactInfo c) {
-    final ok = _myceliumRequestDecide(c, accept: true);
+    final ok = _myceliumRequestDecide(c, accept: true, held: _InviteHeld.mutual);
     if (ok == null) return;
     _log.event('mycelium: waiting request from '
         '${bytesToHex(c.nodeId).substring(0, 8)} answered with the acceptance '

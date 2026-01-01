@@ -12,6 +12,7 @@ import 'dart:typed_data';
 import 'package:mycelium/first_contact.dart' show Join;
 import 'package:mycelium/invitation.dart' as inv;
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_crossing.dart' show MailboxCrossing;
 import 'package:mycelium/mailbox_format_reset.dart';
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
 import 'package:mycelium/mailbox_invitation.dart';
@@ -23,6 +24,12 @@ import 'package:mycelium/node_join.dart';
 
 extension MailboxFirstContact on Mailbox {
   FirstContactStore get _store => _stores[this]!;
+
+  /// The store — for the doublings of §15.5 (`mailbox_crossing.dart`).
+  FirstContactStore get firstContactStore => _store;
+
+  /// The application's callback for a changed kept pair secret (§15.5).
+  void Function(Contact k)? get onPairKept => _onPairKept[this];
 
   /// Opens the store of this identity — in the constructor, before the
   /// invitations are restored. A store that cannot be read is reported and
@@ -51,6 +58,7 @@ extension MailboxFirstContact on Mailbox {
       _stores[this] = FirstContactStore.empty(a.directory, a.key);
     }
     _onJoinCompleted[this] = a.onJoinCompleted;
+    _onPairKept[this] = a.onPairKept;
     // The group-pair store (§4.3, B-3 E5 = b) opens at the same moment and
     // for the same reason: `mailbox.dart` has no line left for it.
     groupPairOpen(a);
@@ -177,12 +185,14 @@ extension MailboxFirstContact on Mailbox {
       report?.call('join restored — waiting for the answer '
           '(${identifierFrom(j.counterpart).substring(0, 8)})');
     }
+    crossingsAtStart([for (final j in _store.joins) j.counterpart]); // §15.5
   }
 }
 
 final Expando<FirstContactStore> _stores = Expando('firstContactStore');
 final Expando<void Function(Contact)> _onJoinCompleted =
     Expando('onJoinCompleted');
+final Expando<void Function(Contact)> _onPairKept = Expando('onPairKept');
 
 bool _equal(Uint8List a, Uint8List b) {
   if (a.length != b.length) return false;

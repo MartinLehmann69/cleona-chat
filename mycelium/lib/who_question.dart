@@ -37,7 +37,7 @@ import 'dart:typed_data';
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_call.dart';
-import 'package:mycelium/node_helpers.dart' show hexFrom;
+import 'package:mycelium/node_helpers.dart' show hexFrom, shortFrom;
 import 'package:mycelium/node_silence.dart';
 import 'package:mycelium/shell_counterpart.dart' show askedOf;
 
@@ -83,15 +83,28 @@ class WhoQuestion {
 
   WhoQuestion(this._k);
 
+  /// Addresses whose suppressed question was already reported at this edge
+  /// (S452 N-2 measurement: one line per address and edge, never a flood).
+  final Set<String> _suppressedSaid = {};
+
   /// Asks [a]:[p] unless it was asked at this edge. `true` if it went out.
   bool ask(InternetAddress a, int p) {
     final edge = _k.readiness.resets;
     if (edge != _edge) {
       _edge = edge;
       _asked.clear();
+      _suppressedSaid.clear();
     }
-    if (!_asked.add('${a.address}:$p')) return false;
+    final k = '${a.address}:$p';
+    if (!_asked.add(k)) {
+      // S452 N-2: case (i) — the question is not put twice in one edge.
+      if (_suppressedSaid.length < rememberedAtMost && _suppressedSaid.add(k)) {
+        _k.report('Who are you: $k not asked again at edge $edge (§11.8.6, D-87)');
+      }
+      return false;
+    }
     if (_asked.length > rememberedAtMost) _asked.remove(_asked.first);
+    _k.report('Who are you: asked $k at edge $edge (§11.8, D-87)'); // S452 N-2
     unawaited(_question(a, p));
     return true;
   }
@@ -109,7 +122,7 @@ class WhoQuestion {
           ..add(random))
         .toBytes();
     try {
-      await _k.silence.ask(open.done.future,
+      final at = await _k.silence.ask(open.done.future,
           to: a,
           port: p,
           send: (x, y) async => _k.outsideRoute.send(packet, x, y),
@@ -117,6 +130,12 @@ class WhoQuestion {
           evidence: false,
           cancelled: () => _pathProven(a, p),
           what: 'who question');
+      // S452 N-2: case (iii) — no answer reached this question (a discarded
+      // one is said in [_onAnswer]); "path proven" ended the repeats.
+      if (at == null && !open.done.isCompleted) {
+        _k.report('Who are you: ${a.address}:$p gave no answer '
+            '(path proven: ${_pathProven(a, p)})');
+      }
     } finally {
       _open.remove(key);
     }
@@ -151,6 +170,10 @@ class WhoQuestion {
     final asked = askedOf(_k.outsideRoute.sameCounterpart,
         (open.address, open.port), from, fromPort);
     if (asked == null) {
+      // S452 N-2: case (ii). Only an answer carrying the random bytes of an
+      // open question gets here: at most one line per sending of it.
+      _k.report('Who are you: answer for ${open.address.address}:${open.port} came from '
+          '${from.address}:$fromPort under another link — discarded (D73B-2)');
       return; // the right bytes from another address and another link: discarded
     }
     final node = hexFrom(packet.sublist(1 + kWhoRandomLength));
@@ -158,6 +181,8 @@ class WhoQuestion {
       open.done.complete();
       return; // an own former address: no neighbour
     }
+    _k.report('Who are you: ${asked.$1.address}:${asked.$2} names node '
+        '${shortFrom(node)} — learned'); // S452 N-2
     _k.readiness.dropped.forget(asked.$1, asked.$2); // its answer lifts a removal
     _k.readiness.nodeLearn(asked.$1, asked.$2, node);
     open.done.complete();

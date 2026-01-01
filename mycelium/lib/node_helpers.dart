@@ -24,11 +24,13 @@ import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/durable_node.dart' show durableDispatch;
 import 'package:mycelium/trace.dart';
 import 'package:mycelium/trace_first_contact.dart' show firstContactMatch;
+import 'package:mycelium/node_bundle_plea_signed.dart' show NodeBundlePleaSigned;
 
 /// `ownLanAddress` and `ownIpv4` were in this file until S390. They
 /// are still offered here so that the callers remain unchanged;
 /// the new place is `own_address.dart`.
 export 'package:mycelium/own_address.dart';
+export 'package:mycelium/start_step.dart'; // S451: the start's step lines
 
 /// Small helpers of the node — moved out because they have nothing to do with
 /// its wiring and the line budget would otherwise break
@@ -335,11 +337,16 @@ extension Assignment on Node {
         report('First contact packet 0x${s.toRadixString(16).padLeft(2, '0')} '
             'in (${data.length} B, '
             '${withoutReturnRoute ? "forwarded or collected" : "direct"})');
-        firstContact(data, origin, returnRoute);
+        // §15.1: the signed bundle request and its bundle first (S436 E-9).
+        if (!signedPleaTake(data, origin, returnRoute)) firstContact(data, origin, returnRoute);
       } else if (kinds.isMessage(s)) {
         toOneIdentity(data, origin, returnRoute);
       } else if (kinds.isAmendment(s)) {
         amendmentToOneIdentity(data, origin);
+      } else if (kinds.isCollectRelay(s)) {
+        // §8.1 "Collecting through the own fixed neighbour": between a device
+        // and its fixed neighbour only, never forwarded (host_channel.dart).
+        groupsReception?.call(data, from, fromPort, withoutReturnRoute);
       } else if (kinds.isForward(s)) {
         // A registration counts only from the device itself (§8.1): one
         // forwarded or collected would file codes under a stranger's address.

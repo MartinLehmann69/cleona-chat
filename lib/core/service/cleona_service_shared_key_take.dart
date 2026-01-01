@@ -20,6 +20,8 @@ extension CleonaServiceSharedKeyTake on CleonaService {
     HostChannel.of(p.host.node).onNudge[p] = _skNudge;
     unawaited(_skEdge(reason: 'start'));
     unawaited(_capabilityNoticesDue());
+    // §18.1.5: copies owed since the last start (release, holder) go out.
+    unawaited(_calendarCopy.reconcile());
   }
 
   /// An edge (start, network change): what is not placed goes out again,
@@ -57,6 +59,10 @@ extension CleonaServiceSharedKeyTake on CleonaService {
   /// when the run that serves this request has ended.
   Future<void> _skCollect(String gid,
       {required String reason, String? object, Set<String>? objects}) {
+    // A reader of a public channel (§16.3): a tombstone ends collecting, a
+    // newer directory entry brings its reading material — read here, at the
+    // edge, never on a clock.
+    if (!sharedKeyOff && !_skReaderEdge(gid)) return Future.value();
     final s = _sk(gid);
     final p = myceliumMailbox;
     if (s == null || p == null || sharedKeyOff) return Future.value();
@@ -91,6 +97,9 @@ extension CleonaServiceSharedKeyTake on CleonaService {
     try {
       final keepers = _skKeepers(s);
       if (keepers.isEmpty) return;
+      // Whether this run met no fixed neighbour relay; `null` while no
+      // generation was asked.
+      bool? noRelay;
       final today = _skToday();
       final c = HostChannel.of(p.host.node).collector;
       for (final g in s.generations.values.toList()) {
@@ -116,6 +125,7 @@ extension CleonaServiceSharedKeyTake on CleonaService {
               objects.contains(hash) ||
               _skObjectWanted(s, hash),
         ), keepers, (value, entry) => unawaited(_skTake(s, g, entry)));
+        noRelay = (noRelay ?? false) || end.noRelay;
         // A day is closed once a question after its end was answered "same".
         if (end.same) {
           for (final v in values) {
@@ -123,8 +133,20 @@ extension CleonaServiceSharedKeyTake on CleonaService {
             if (d < today) s.closed.add(chain.hexOf(v.value));
           }
         }
-        _log.info('shared key ${_skShort(gid)}: collected ($reason) — '
-            '${end.keeper == null ? 'no keeper answered' : end.same ? 'same' : '${end.got} entr(ies)'}');
+        // Measurement S447 N-4: the generation in the line.
+        _log.info('shared key ${_skShort(gid)}: collected ($reason, '
+            'gen ${g.number}) — '
+            '${end.noRelay ? 'no fixed neighbour relays' : end.keeper == null ? 'no keeper answered' : end.same ? 'same' : '${end.got} entr(ies)'}'
+            '${end.keeper == null ? '' : ' at ${end.keeper}'}'
+            '${objects.isEmpty ? '' : ', ${objects.length} object(s) asked'}');
+      }
+      // A reader of a public channel (§16.3) sees in its chat when its last
+      // collection found no fixed neighbour relay (§8.1).
+      if (noRelay != null && s.directoryCounter != null) {
+        final changed = noRelay
+            ? _skCannotCollect.add(gid)
+            : _skCannotCollect.remove(gid);
+        if (changed) onStateChanged?.call();
       }
       await sharedKeyCollectHeld?.call(gid);
       _skSave(s);
@@ -173,13 +195,49 @@ extension CleonaServiceSharedKeyTake on CleonaService {
       return;
     }
     final author = bytesToHex(Uint8List.fromList(frame.senderUserId));
-    final pk = _skMemberEdPk(s.gid, author);
     final signed = Uint8List.fromList(
         [..._kSkPostDomain, ...head.toBytes(), ...post.frame]);
-    if (pk == null ||
-        !chain.verifies(signed, Uint8List.fromList(post.signature), pk) ||
-        !_skMayPost(s.gid, author) ||
-        bytesToHex(Uint8List.fromList(frame.groupId)) != s.gid) {
+    final public = _skPublic(s.gid);
+    // §16.2.5 step 5: in a public channel against the author key the post
+    // carries and that key's certificate under the generation public key
+    // (for a reader: that of the directory entry); the post names the
+    // channel as its sender — a reader learns that the channel posted, not
+    // which of its operators did (§16.3 "Posting"). Elsewhere against the
+    // author's identity key and its right to post (§16.2.2).
+    final bool holds;
+    // §16.2.5 step 5 (D-152): the signature holds and only the right to
+    // post fails, while the post names a newer epoch than this member holds.
+    var waits = false;
+    if (public) {
+      holds = _skPublicPostHolds(g, s.gid, head, post, frame);
+    } else {
+      final pk = _skMemberEdPk(s.gid, author);
+      final signs = pk != null &&
+          chain.verifies(signed, Uint8List.fromList(post.signature), pk);
+      holds = signs && _skMayPost(s.gid, author);
+      if (signs && !holds) {
+        final w = _skPostWaits(s, value, hash, author, frame);
+        if (w == null) {
+          _skSave(s); // beyond the bound: not in the state root
+          return;
+        }
+        waits = w;
+      }
+    }
+    if (waits && bytesToHex(Uint8List.fromList(frame.groupId)) == s.gid) {
+      // It entered the state root as held (above) and goes to the receive
+      // path, whose check of the right to post keeps it waiting
+      // (`_roleRefused`). Nothing of it is taken here before that check
+      // lets it pass: no step, no keeper list, no named author key.
+      _skSave(s);
+      if (post.objects.isNotEmpty) {
+        await _skPostWithObject(s, frame, chain.hexOf(post.objects.first));
+        return;
+      }
+      await _skDispatch(s, frame);
+      return;
+    }
+    if (!holds || bytesToHex(Uint8List.fromList(frame.groupId)) != s.gid) {
       _skSave(s);
       _log.warn('shared key ${_skShort(s.gid)}: entry ${hash.substring(0, 8)} '
           'from ${_skShort(author)} — signature or right to post does not hold, '
@@ -192,11 +250,24 @@ extension CleonaServiceSharedKeyTake on CleonaService {
         ..keepers = [for (final k in post.keepers) Uint8List.fromList(k)]
         ..keepersVersion = post.keepersVersion;
     }
-    if (post.nextAuthorPk.length == 32 && _skRecords(s.gid)) {
+    if (!public && post.nextAuthorPk.length == 32 && _skRecords(s.gid)) {
       s.named[author] = bytesToHex(Uint8List.fromList(post.nextAuthorPk));
     }
+    // §16.4 "Reports" (S446 K8c): the evidence-post reference of a post of
+    // a public channel — what a report of it names.
+    if (public) {
+      s.postRefs[bytesToHex(Uint8List.fromList(frame.messageId))] =
+          bytesToHex(SodiumFFI().sha256(entry));
+    }
     _skSave(s);
-    if (author == identity.userIdHex) return; // the own post, collected back
+    // The own post, collected back: by the identity in a group or a private
+    // channel, by the own author key in a public channel.
+    final own = public
+        ? g.authorPk != null &&
+            bytesToHex(g.authorPk!) ==
+                bytesToHex(Uint8List.fromList(post.authorPk))
+        : author == identity.userIdHex;
+    if (own) return;
     if (post.objects.isNotEmpty) {
       await _skPostWithObject(s, frame, chain.hexOf(post.objects.first));
       return;
@@ -204,14 +275,41 @@ extension CleonaServiceSharedKeyTake on CleonaService {
     await _skDispatch(s, frame);
   }
 
+  /// §16.2.5 step 5 (D-152): an entry whose signature holds and that fails
+  /// only the right to post of [author]. `true`: it names a newer epoch
+  /// than this member holds and waits ("enters the state root as held and
+  /// waits as §16.2.2 provides"); `false`: refused as before; `null`: beyond
+  /// the bound of [kRoleWaitAtMost] — it leaves the state root again and is
+  /// fetched again with a later collection, nothing is refused for the
+  /// bound. Only where the post's epoch is compared at all: a channel's
+  /// owner and admins keep the complete list and check nothing against it
+  /// ([_skDispatch]), a reader of a public channel holds no member state.
+  bool? _skPostWaits(SharedKeyState s, String value, String hash,
+      String author, proto.ApplicationFrame frame) {
+    final ch = _channels[s.gid];
+    if (ch != null && (!ch.roleView || ch.isPublic)) return false;
+    final named = frame.groupMembershipEpoch.toInt();
+    final held = _roleHeldEpoch(s.gid);
+    if (held == null || named <= held) return false;
+    if (_roleWaitingCount(s.gid, author) < kRoleWaitAtMost) return true;
+    s.held[value]?.remove(hash);
+    _log.info('shared key ${_skShort(s.gid)}: entry ${hash.substring(0, 8)} '
+        'from ${_skShort(author)} names epoch $named, this member holds '
+        '$held; $kRoleWaitAtMost of its frames wait already — not taken, '
+        'collected again later (§16.2.5 step 5)');
+    return null;
+  }
+
   /// Hands the frame to the receive path as a pairwise leg would arrive —
   /// without a delivery identifier (this file keeps it once) and without a
   /// receipt (§16.2.3: no `delivered` per member, no read marks).
   Future<void> _skDispatch(SharedKeyState s, proto.ApplicationFrame frame) async {
     final ch = _channels[s.gid];
-    if (ch != null && !ch.roleView) {
-      // A post names the role state every member holds; owner and admins
-      // keep the complete list and check nothing against it.
+    // A post names the role state every member holds; owner and admins keep
+    // the complete list and check nothing against it — nor does anyone in
+    // a public channel, whose post names the channel as its sender: a
+    // reader knows no role, and a resynchronisation has no one to ask.
+    if (ch != null && (!ch.roleView || ch.isPublic)) {
       frame
         ..clearGroupMembershipEpoch()
         ..clearGroupMembershipHash();

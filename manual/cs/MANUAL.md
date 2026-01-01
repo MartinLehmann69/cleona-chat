@@ -106,6 +106,19 @@ zavřenou aplikací. To je pravidlo Applu, ne chyba v Cleoně.
    neznámých zdrojů (Android se tě zeptá automaticky).
 3. Klepni na „Instalovat" a počkej, dokud instalace neskončí.
 
+**Samsung telefony: „Automatická blokace" (Auto Blocker).** Pokud ti tvůj
+Samsung hlásí, že byla zablokována neznámá aplikace, ačkoli jsi instalaci
+povolil, je Automatická blokace zapnutá. Blokuje každou aplikaci, která
+nepochází z Play Store ani z Galaxy Store -- aktualizace Cleony taky.
+Postup:
+1. Otevři Nastavení, poté „Zabezpečení a soukromí" (Security and privacy),
+   poté „Automatická blokace" (Auto Blocker); u některých verzí ji najdeš pod
+   „Další nastavení zabezpečení" (More security settings).
+2. Vypni Automatickou blokaci.
+3. Nainstaluj Cleonu nebo aktualizaci.
+4. Poté můžeš Automatickou blokaci zase zapnout. U každé pozdější
+   aktualizace ji musíš znovu na chvíli vypnout.
+
 **iOS:**
 1. Otevři na svém iPhonu odkaz na pozvánku TestFlight.
 2. Klepni na „Instalovat". TestFlight je oficiální cesta Applu, jak distribuovat
@@ -175,6 +188,135 @@ obrazovky.
 
 Abys s někým mohl chatovat, musíš toho člověka nejprve přidat jako kontakt. K
 tomu vede několik cest -- všechny jsou vysvětleny v dalším oddílu.
+
+**Nastavit otevření portu**
+
+Po prvním spuštění se vyplatí podívat se na svůj router. U počítače a u
+telefonu ve Wi-Fi doma bys tento krok neměl vynechat.
+
+*Proč?* Tvé zprávy dorazí i bez otevření portu: Cleona staví každé
+spojení ze tvého zařízení, a zprávy pro tebe běží přes tvé pevné
+sousedy. Bez otevření tě ale nikdo zvenčí přímo nedosáhne. To má
+následky:
+
+- **Příchozí hovory** dosáhnou jen zařízení, které je dostupné
+  zvenčí.
+- **Tvé kontakty ztratí důvěryhodného souseda.** Jako pevné sousedy
+  si Cleona vybírá především zařízení tvých kontaktů -- ale jen
+  taková, která jsou dostupná zvenčí (viz kapitola 14). Není to
+  tvé, běží zprávy tvých kontaktů přes jiná zařízení v síti.
+- **Velké skupiny:** Ve skupinách s více než 16 členy ukládají zprávy
+  pro všechny počítače vlastníka, správců a členů -- ale jen
+  počítače, které jsou dostupné zvenčí.
+- **Velké soubory:** Části velkých souborů ostatních ukládá jen
+  zařízení, které je dostupné zvenčí (viz „Mezipaměť pro média
+  ostatních" v kapitole 13).
+- **Baterie a data:** Bez otevření musí tvé zařízení držet cestu ke
+  svým sousedům otevřenou malými pakety -- zpočátku každých 30
+  sekund (IPv4) a každých 60 sekund (IPv6), dokud Cleona
+  nezměří, jak dlouho drží tvůj router cestu otevřenou sám. Je tvůj
+  port zvenčí otevřený, tyto pakety odpadají.
+
+*Koho to zasahuje zvlášť:*
+
+- **Počítače** platí v Cleoně za zařízení, která běží nepřetržitě.
+  Síť se na ně opírá nejvíc: jako sousedi tvých kontaktů, ve velkých
+  skupinách a u velkých souborů. Počítač bez otevření z toho nemůže
+  nic převzít.
+- **Telefony ve Wi-Fi doma** sedí za stejným routerem jako tvůj
+  počítač. Bez otevření nejsou dostupné pro příchozí hovory a
+  posílají pakety pro držení cesty otevřené.
+- **Telefony v mobilních datech:** Tady nemůžeš nic otevřít. V
+  mobilních datech si většinou mnoho zákazníků dělí jednu adresu
+  IPv4 (CGNAT); přes ni tě nikdo zvenčí nezavolá. Má-li tvůj
+  mobilní tarif IPv6, Cleona sama zjišťuje, zda je tvůj telefon přes
+  něj zvenčí dostupný. V mobilních datech Cleona průvodce pro router
+  sama nenabízí.
+
+*Co Cleona dělá sama.* Přepínač „Mapování portu na routeru
+(UPnP/NAT-PMP)" v nastavení pod „Síť" je od začátku zapnutý. S ním
+žádá Cleona při každém spuštění a při každé změně sítě tvůj router
+otevření: pro IPv4 přesměrování, pro IPv6 výjimku ve firewallu
+routeru. Předtím Cleona přes souseda zjišťuje, zda je tvůj port
+zvenčí už otevřený -- pak se routeru vůbec neptá. Odmítne-li router,
+Cleona se ho znovu neptá až do dalšího spuštění nebo změny sítě.
+
+Dostane-li tvé zařízení takto žádné otevření a nikdo tě jinak zvenčí
+nedosáhl, otevře Cleona po spuštění jednou okno „Staň se dostupný
+zvenčí" -- nejvýše jednou za spuštění, nikdy přes mobilní data, a
+ne, dokud si zvolíš „Připomenout později" (7 dní) nebo „Už
+nezobrazovat". Ukáže ti „Port" a „Místní IP" tvého zařízení, u
+počítače navíc QR kód. S „Zobrazit návod" vybereš model svého
+routeru (například FRITZ!Box, Speedport, TP-Link, Netgear, ASUS,
+Linksys, Deutsche Glasfaser nebo „Jiný model") a klepneš na
+„Pokračovat". Pak dostaneš kroky pro přesně tento router, hodnoty
+k zadání a vlastní část „S IPv6 (např. DS-Lite)".
+
+Průvodce otevřeš kdykoli sám přes „Nastavit router":
+
+- ve **Statistikách sítě** (ikonka sloupců s číslem nahoře v liště),
+  pod řádkem, zda tě někdo zvenčí dosáhl, nebo
+- v **nastavení** pod „Síť", přímo pod přepínačem „Mapování portu na
+  routeru".
+
+Otevřeš-li ho sám, dřívější „Připomenout později" nebo „Už
+nezobrazovat" už neplatí.
+
+**Pod Windows** přibude firewall Windows. Instalace si pro něj
+jednou vyžádá práva správce. Chybí-li pravidlo, nebo nějaké pravidlo
+Cleonu blokuje, ukáže aplikace upozornění „Brána firewall systému
+Windows blokuje příchozí spojení do Cleony." s tlačítkem „Povolit ve
+firewallu"; Windows se pak jednou zeptá na tvůj souhlas.
+
+*Odmítne-li router,* máš dvě cesty:
+
+1. **Povolit routeru udělovat otevření sám (UPnP).** Mnoho routerů
+   to umožňuje jen u zařízení, která uvolníš. U FRITZ!Box:
+   „Internet" -> „Permit Access" -> „Port Sharing", kliknout u svého
+   zařízení na upravit (není-li v seznamu: „Add Device for Port
+   Sharing") a zaškrtnout „Allow separate port sharing for this
+   device". Potom v průvodci klepneš na „Zkontrolovat nyní" -- nebo
+   vypneš a zase zapneš „Mapování portu na routeru". Obojí se
+   routeru zeptá okamžitě znovu.
+2. **Vytvořit pevné otevření ručně.** To zadáš do routeru:
+   - **Protokol:** UDP.
+   - **Port:** číslo v nastavení pod „Síť" -> „Port" (stejné ukazuje
+     průvodce). Vnější a vnitřní port jsou stejné. Změníš-li port
+     později, přizpůsob otevření.
+   - **Zařízení:** tvůj počítač nebo telefon. Jeho místní IP ukazuje
+     průvodce pod „Místní IP"; všechny adresy najdeš v nastavení pod
+     „Info" -> „IP adresy".
+   - **Pevná IP adresa:** Dej zařízení v routeru vždy stejnou adresu
+     IPv4 (u FRITZ!Box: „Home Network" -> „Network", upravit
+     zařízení, „Always assign this network device the same IPv4
+     address"). To je hlavně u telefonů důležité -- jinak může
+     otevření po restartu routeru nebo telefonu mířit na jiné
+     zařízení.
+   - **IPv6:** Nemá-li tvé připojení vlastní veřejnou adresu IPv4
+     (například DS-Lite), přesměrování nepomůže. Povol pak ve
+     firewallu IPv6 tvého routeru příchozí UDP na tomto portu pro
+     toto zařízení. U FRITZ!Box je to totéž otevření portu se
+     zaškrtnutím „IPv6", je-li nabízeno. Adresu IPv6 tvého zařízení
+     ukazuje průvodce pod „IPv6 adresa tohoto zařízení".
+   - **Vlastní firewall na počítači:** Běží na tvém počítači
+     vlastní firewall, povol tam také příchozí UDP na tomto portu.
+
+*Ověřit, zda to vyšlo:*
+
+- V průvodci klepneš na **„Zkontrolovat nyní"**. Cleona se routeru
+  zeptá znovu a čeká až 30 sekund. Pak tam stojí „Dostupný zvenčí"
+  nebo „Zatím nedostupný zvenčí — zkontroluj pravidlo".
+- Vytvořil-li jsi otevření ručně, tvůj router o něm často nemůže
+  Cleoně podat informaci. „Zkontrolovat nyní" se proto ptá navíc
+  jednoho souseda, jestli je tvůj port zvenčí otevřený. Stojí-li tam
+  pak ještě „Zatím nedostupný zvenčí — zkontroluj pravidlo", není
+  otevření v routeru ještě správné. Do minuty od posledního ověření
+  se Cleona souseda znovu neptá -- chvíli počkej a klepni znovu.
+- Ve **Statistikách sítě** počítá „Adresy zvenčí, příchozí", kolik
+  zařízení tě zvenčí oslovilo samo od sebe. Pod tím stojí
+  „Dosažitelný pro ostatní", jakmile je alespoň jedno, jinak „Zatím
+  se k tobě nikdo zvenčí nedostal". Tohle číslo roste, až když tě
+  někdo doopravdy osloví -- po nastavení to může chvíli trvat.
 
 ---
 
@@ -722,21 +864,39 @@ Když identitu smažeš, tví kontakty se o tom dozví. Identita a všechny př�
 
 ## 11. Více zařízení
 
-### Jedna identita, jedno zařízení -- zatím
+### Nastavit další zařízení
 
-Jedna identita dnes běží na jednom zařízení. Druhé zařízení pro tutéž identitu
-přijde s pozdější verzí; v nastavení pod „Zařízení" -> „Spravovat zařízení"
-proto stojí „Spárovat další zařízení" zatím jako „Zatím nedostupné".
+Nainstaluj Cleonu na nové zařízení a zadej tam svých 24 slov. To je
+všechno: Jakmile je dosažitelné jedno z tvých dosavadních zařízení, vezme
+si nové k sobě -- nic tam nemusíš potvrzovat. Ve stejné síti WLAN se to
+stane hned, jinak při příštím stahování tvého druhého zařízení. Nové
+zařízení dostane všechny tvé identity, kontakty, skupiny a kanály a od
+tvého druhého zařízení 10 nejnovějších zpráv každého chatu; starší
+historii si stáhneš v chatu pomocí „Stáhnout celou historii".
 
-Přijde-li to, platí: Všechna zařízení jsou rovnocenná, neexistuje žádné
-hlavní zařízení. Další zařízení nastavíš svými 24 slovy a jedno z tvých
-dosavadních zařízení to potvrdí. Nejvýše 5 zařízení.
+Na každém z tvých zařízení se pak ukazuje „Nové zařízení ‹Jméno› se
+připojilo" s „Vyloučit". Nebyl jsi to ty, vyluč ho hned.
 
-Zadáš-li dnes na novém zařízení svých 24 slov, stěhuješ se: Identita se na
-nové zařízení obnoví a tvé dosavadní zařízení ji poté u sebe odstraní (viz
-kapitola 12).
+Všechna zařízení jsou rovnocenná, neexistuje žádné hlavní zařízení.
+Nejvýše 5 zařízení. Tvé dosavadní zařízení běží dál pořád -- 24 slov na
+novém zařízení neukončí žádné jiné.
 
-Na více zařízeních můžeš dnes používat různé identity (kapitola 10).
+Běží tvé druhé zařízení ještě se starší verzí, řekne ti to nové zařízení:
+Aktualizuj nejdřív to druhé zařízení. Nové zařízení zakládej vždy s
+aktuální verzí.
+
+### Vyloučit zařízení
+
+Pod „Spravovat zařízení" můžeš vyloučit každé zařízení. Máš dvě zařízení,
+stačí k tomu jedno -- i to nové: Tak vyloučíš ztracený mobil z nového,
+nebo naopak nové zařízení, které sis založil jen na zkoušku, ze starého.
+Od tří zařízení musí souhlasit více z nich. Vyloučené zařízení odstraní
+tvé identity u sebe, jakmile se o tom dozví.
+
+Důležité: Kdo má tvých 24 slov, může si s nimi sám založit zařízení -- a
+pak čte taky. Vidíš to u „Nové zařízení se připojilo". Vyloučení proti
+tomu pomůže jen na chvíli, protože slova otevřou i tvůj další balíček pro
+obnovu; pak pomůže jen nová identita.
 
 ### Rotovat klíče
 
@@ -755,10 +915,15 @@ obnovit se pak dá už jen spolu s tímto balíčkem.
 Když ztratíš zařízení nebo zakládáš nové:
 
 1. Nainstaluj Cleonu na nové zařízení.
-2. Vyber při startu „Obnovit".
+2. Vyber při startu „Už mám 24 slov".
 3. Zadej svých 24 slov.
 4. Cleona z nich vygeneruje všechny tvé identity zpět -- se stejnými klíči jako
    dřív. Pro tvé kontakty jsi stejný člověk.
+
+Žije-li jedno z tvých dosavadních zařízení, stane se z nového další
+zařízení (kapitola 11). Je-li tvé staré zařízení ztracené, ukazuje nové
+„Čekám na tvé druhé zařízení" a nabízí „Vyloučit ostatní zařízení". Tím
+převezme tvou identitu z balíčku pro obnovu a vyloučí stará zařízení.
 
 ### Co se vrátí -- a co ne
 
@@ -768,20 +933,29 @@ malý, šifrovaný balíček. Jen tvých 24 slov ho umí najít a otevřít. Uvn
 co tvé nové zařízení potřebuje, aby znovu dosáhlo na tvé kontakty, a co
 mezitím pro tebe v síti leželo. K tomu nemusí být žádný kontakt online.
 
-Dosavadní historii chatu obnova nepřináší zpět.
+Svou dosavadní historii konverzací dostaneš zpět od svých kontaktů:
+jakmile je kontakt znovu dostupný, pošle ti u každé společné konverzace
+jejích 10 nejnovějších zpráv a tvé vlastní zprávy se přitom znovu
+zobrazují jako tvé. Starší historii si v dané konverzaci stáhneš pomocí
+„Stáhnout celou historii" -- Cleona ti předem ukáže, kolik toho je. Co
+kontakt sám už nemá, ti nemůže dát zpět. Žije ještě jedno z tvých
+zařízení, dostaneš historii od něj místo od svých kontaktů.
 
 Balíček pro obnovu žije 7 dní a tvé zařízení ho obnovuje, dokud běží; v
 nastavení vidíš, do kdy platí. Neběželo-li žádné z tvých zařízení déle než
 7 dní, propadl. Pak 24 slov tvou identitu přesto obnoví, ale své kontakty
 musíš pozvat znovu; co mezitím pro tebe v síti leželo, je ztraceno.
 
-### Obnova znamená stěhování
+### Žádné zařízení se samo nevypne
 
-Zjistí-li tvé dosavadní zařízení později, že identita byla obnovena jinde,
-odstraní ji u sebe -- i s její historií. Proto: Kdo má tvých 24 slov, může
-tímto způsobem tvou identitu stáhnout z tvého zařízení. Dokud nejsou zpět
-všechny kontakty, připomíná ti to aplikace; s „Dokončit a obnovit klíče"
-obnovu ukončíš sám.
+24 slov nikdy neukončí jiné zařízení. Staré zařízení přestane běžet, až ho
+vyloučíš -- z jednoho z tvých zařízení nebo, pokud už žádné jiné neběží, z
+nového („Vyloučit ostatní zařízení"). Pak dostane tvé nové zařízení nové
+klíče, tví kontakty se to dozví a staré zařízení odstraní tvé identity u
+sebe, jakmile bude zase online.
+
+Kontakt, který v těch 7 dnech poté nebyl online, nevidí u svých zpráv z té
+doby žádné znaménko doručení a může je poslat znovu.
 
 ### Co nikdo nemůže obnovit
 
@@ -883,7 +1057,8 @@ přepínače:
 - **Otevření portu na routeru** (výchozí: zapnuto). Cleona požádá tvůj vlastní
   router, aby pro Cleonu otevřel dveře. Funguje-li to, je tvé zařízení pro ostatní
   lépe dostupné a síti pomáhá. Cleona přitom mluví jen s tvým routerem, ne s
-  internetem.
+  internetem. Odmítne-li to tvůj router, najdeš v kapitole 2 pod „Nastavit
+  otevření portu", co můžeš udělat.
 - **Veřejné záznamy adres** (výchozí: zapnuto). Má-li tvé zařízení ještě příliš
   málo sousedů, podívá se ve veřejném adresáři (Nostr) po dalších vstupních bodech
   a je-li samo dobře dostupné, sám se tam zapíše. Záznam obsahuje adresu, žádné
@@ -1100,6 +1275,7 @@ i tehdy, když jednotlivé distribuční cesty selžou nebo se zablokují:
    ji Cleona. Nedostaneš tedy nikdy poloviční nebo neověřenou aktualizaci.
 3. Klepneš-li na „Instalovat", spustí se instalace bez dalšího dotazu. Na
    Androidu navíc systém ukáže svůj instalační dialog.
+   Na Samsung telefonech blokuje „Automatická blokace" (Auto Blocker) instalaci, dokud je zapnutá -- viz „Nainstalovat aplikaci" v kapitole 2.
 
 Starší verze se nenabízejí -- aktualizace jde vždy jen dopředu. Je-li verze tak
 stará, že už nedokáže se sítí spolupracovat, Cleona to zřetelně ukáže a poprosí

@@ -13,6 +13,11 @@ extern "C" {
 int cleona_play_media(const wchar_t* url, int probe_only, long long start_ms,
                       double volume);
 
+// Decodes the audio at [url] (a file path or http URL) through Media
+// Foundation and writes it to [wav_path] as a 16 kHz mono 16-bit PCM WAV
+// file, the input of voice transcription (S436 R-11b). Same exit codes.
+int cleona_play_media_decode_wav(const wchar_t* url, const wchar_t* wav_path);
+
 #ifdef __cplusplus
 }
 #endif

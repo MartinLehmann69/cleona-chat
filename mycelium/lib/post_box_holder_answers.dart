@@ -133,12 +133,13 @@ class HolderLog {
         'already held — acknowledged, nothing stored — $n so far');
   }
 
-  /// One save of the held stock took [ms] for [entries] entries.
+  /// One save of the held stock took [ms] for [entries] entries. Every slow
+  /// save gets its line: it runs on the node's event loop, and for that long
+  /// this holder answers nobody (S429 NT-1A02-2, measurement).
   void saved(int ms, int entries) {
     if (ms < kSlowSave.inMilliseconds) return;
     final n = ++slowSaves;
-    if (report == null || !lineFor(n)) return;
-    report!('holder: saving $entries held packet(s) took $ms ms '
+    report?.call('holder: saving $entries held packet(s) took $ms ms '
         '— $n slow save(s) so far');
   }
 }

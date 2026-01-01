@@ -4,6 +4,7 @@ import 'package:mycelium/identity.dart';
 import 'package:mycelium/card.dart';
 import 'package:mycelium/node.dart';
 import 'package:mycelium/envelope.dart';
+import 'package:mycelium/envelope_copy.dart';
 import 'package:mycelium/parked.dart' show NodeParking;
 
 /// The amendment side of the node — reactions, edits,
@@ -22,10 +23,16 @@ extension NodeAmendments on Node {
   /// An amendment that goes to an identity but does not say
   /// which one — the same order as for a message.
   void amendmentToOneIdentity(Uint8List data, CardAddress origin) {
-    final hit = dispatcher.distribute(
-      origin.toString(),
-      (i) => i.amendments.receive(data, origin),
-    );
+    final hit = dispatcher.distribute(origin.toString(), (i) {
+      try {
+        i.amendments.receive(data, origin);
+      } on EnvelopeCopy catch (c) {
+        // §4.6 item 3: a known copy is discarded, never parked; an amendment
+        // is not acknowledged, so nothing goes back.
+        report('Amendment: a copy of an envelope opened before '
+            '(${c.pair.substring(0, 8)}…) — discarded');
+      }
+    });
     if (hit == null && !parkUnopened(data, origin)) {
       report('Amendment for none of the ${identities.length} identities');
     }
@@ -60,12 +67,16 @@ extension NodeAmendments on Node {
   /// and the address belongs to the holder.
   void toOneIdentity(
       Uint8List data, CardAddress origin, CardAddress? returnRoute) {
-    final hit = dispatcher.distribute(
-      origin.toString(),
-      (i) => i.messages.receive(data, returnRoute),
-    );
+    final hit = dispatcher.distribute(origin.toString(), (i) {
+      try {
+        i.messages.receive(data, returnRoute);
+      } on EnvelopeCopy catch (c) {
+        // §4.6 item 3: a known copy is acknowledged again, never parked.
+        envelopeCopyAcknowledge(i, data, c, returnRoute);
+      }
+    });
     // D-40: a collected cell no held generation opens may wait for Type 19
-    // (`parked.dart`); with one device nothing is parked.
+    // (`parked.dart`); with one device only a form with a selector is parked.
     if (hit == null && !parkUnopened(data, origin)) {
       report('Packet for none of the ${identities.length} identities');
     }

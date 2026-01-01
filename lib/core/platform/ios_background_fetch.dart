@@ -2,12 +2,12 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'dart:io';
-import 'package:cleona/core/crypto/key_migration.dart';
 import 'package:cleona/core/identity/identity_context.dart';
 import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/service/mycelium_seam.dart';
 import 'package:cleona/core/service/notification_content.dart';
 import 'package:cleona/core/identity/identity_manager.dart';
+import 'package:cleona/core/identity/identity_remote_deletion.dart';
 import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/platform/app_paths.dart';
 import 'package:cleona/core/platform/android_badge.dart';
@@ -73,8 +73,9 @@ class IosBackgroundFetch {
   // (`firstId.port` — until S374 `firstId.port + 1`, the offset was dropped on
   // both paths together). Without the lock
   // two nodes bind the same UDP port. `UdpSocketSet.open` leaves
-  // `reuseAddress` at Dart's default `true` (`link_io/udp_sockets.dart:166`,
-  // expressly justified there as load-bearing) -- the second bind thus does
+  // `reuseAddress` at Dart's default `true` (`link_io/udp_sockets.dart`,
+  // deleted with the V4.1 link layer in S438 `1c5dddf0f`; it was expressly
+  // justified there as load-bearing) -- the second bind thus does
   // not necessarily fail, but can succeed, and then
   // two receivers share one port. The lock is thus justified.
   //
@@ -357,6 +358,61 @@ class IosBackgroundFetch {
     // wire and the state checker; a host not stopped would keep
     // the Dart VM alive, and iOS only ends the run when it reports.
     Host? host;
+    // The stop of `host` under way or done — from the finally block below
+    // and from the event "the last mailbox left" (S448 O-1, S449 P10-Rest),
+    // whichever comes first. `host` falls before the stop starts, so the
+    // second caller does not stop it again but waits for the stop under way
+    // (the same as `_hostStop` in `service_daemon.dart`).
+    Future<void>? hostStopping;
+    Future<void> stopTheHost() {
+      final h = host;
+      if (h == null) return hostStopping ?? Future<void>.value();
+      host = null;
+      return hostStopping = hostStop(h); // lane 2 clocks, then the host
+    }
+    // Every service stops exactly once — from the finally block below or
+    // from a remote deletion, whichever comes first; the second waits for it.
+    final stops = Map<CleonaService, Future<void>>.identity();
+    Future<void> stopOnce(CleonaService s) => stops[s] ??=
+        Future<void>.sync(s.stop).catchError((Object _) {});
+    // ── REMOTE DELETION DURING THE WINDOW (P-12, S449 P10R-3 rest) ──────
+    //
+    // An identity deleted on another own device (Type 17), by a lock-out
+    // (§14.4) or by the identity list (Type 23) during this wake-up: the
+    // service has wiped its data and reports upwards. The host part is the
+    // same as in `service_daemon.dart` and `main.dart` (`_identityFernDeleted`):
+    // stop the service, deregister its mailbox, wait for a host stop under
+    // way (its `Host.stop` saves the mailbox memory into the profile
+    // directory), then remove the entry and the profile directory
+    // (`remoteDeletionRemoveEntry`). Without it the entry stayed in the list
+    // of identities until the next start. The finally block waits for every
+    // deletion reported here before the run reports to Swift.
+    final deletions = <Future<void>>[];
+    Future<void> removeDeleted(String nodeIdHex) async {
+      try {
+        final service = services
+            .where((s) => s.identity.userIdHex == nodeIdHex)
+            .firstOrNull;
+        final profileDir = service?.identity.profileDir;
+        if (service != null) {
+          services.remove(service);
+          await stopOnce(service);
+          final h = host;
+          if (h != null) serviceDeregister(h, service, report: debugPrint);
+        }
+        await (hostStopping ?? Future<void>.value());
+        remoteDeletionRemoveEntry(
+          nodeIdHex: nodeIdHex,
+          mgr: IdentityManager(),
+          profileDir: profileDir,
+          log: (m) => debugPrint('[ios-bg-fetch] $m'),
+        );
+      } catch (e, s) {
+        // Visible, not silent: this is a deletion path.
+        debugPrint('[ios-bg-fetch] Remote deletion FAILED for $nodeIdHex: '
+            '$e\n$s');
+      }
+    }
     // Conversations with new unread — for the wake-up line only; the
     // notifications come from the services (§22.8, D-124).
     var newConversations = 0;
@@ -381,19 +437,9 @@ class IosBackgroundFetch {
       // identity, and that was the only reader here.
       final baseDir = AppPaths.dataDir;
 
-      // ── THE MIGRATION HERE TOO (S362) ──────────────────────────
-      //
-      // This wake-up does NOT call `IdentityContext.initCrypto` —
-      // it builds the contexts directly. The device-wide stores
-      // (`node_keys`, `v41_entries.json`, `v41_ages.json`) lay until
-      // S362 under the legacy `db.key`; without this call the
-      // derived key below would not open the store. The node
-      // would start (`NodeKeys` heals itself), but would begin
-      // EVERY wake-up at stage 2 of the cascade — in a
-      // 20-second window on mobile data regularly a failure,
-      // exactly what the stored store was built against.
-      // Repeatable and a no-op as soon as the files have migrated.
-      KeyMigration.migrateDeviceScopedFiles(baseDir);
+      // (Until S438 the re-sealing of device-wide files that lay under a
+      // found `db.key` ran here; no loadable 4.2 profile carries one —
+      // inventory W3 C7.)
 
       // Create identity contexts for all identities
       final contexts = <String, IdentityContext>{};
@@ -434,6 +480,13 @@ class IosBackgroundFetch {
         // to the system through the same channel as the running app.
         service.setAppResumed(false, triggerNodeHarvest: false);
         service.onPostNotificationIos = systemNotificationReceiver(service);
+        service.onReactionNotification =
+            reactionNotificationReceiver(service);
+        // NOT in the stack of the receive that wiped the identity: the body
+        // stops exactly the service whose receive path is still on the
+        // stack, and `Future(…)` runs after it returned.
+        service.onIdentityDeletedRemotely =
+            (id) => deletions.add(Future(() => removeDeleted(id)));
         await service.startService();
         services.add(service);
       }
@@ -446,7 +499,7 @@ class IosBackgroundFetch {
       // step, the wake-up would run through and report zero messages
       // — the most expensive outcome this function can have.
       final deviceKey = hostKey(baseDir, masterSeed);
-      host = await hostStart(
+      final started = await hostStart(
         services: services,
         baseDir: baseDir,
         key: deviceKey,
@@ -466,7 +519,16 @@ class IosBackgroundFetch {
         // diagnosis included, goes to `debugPrint`, none into the
         // crash-report ring (S406).
       );
-      debugPrint('[ios-bg-fetch] mycelium host on port ${host.port}');
+      host = started;
+      // S448 O-1, S449 P10-Rest (§14.7 Type 17, §14.4, §21.5.2): the last
+      // mailbox left — a wipe during the window (Type 17, lock-out, Type 23)
+      // took the only identity this host served; the host stops now, as in
+      // `service_daemon.dart` and `main.dart`. NOT in the stack of the
+      // receive that wiped the identity: `Future(…)` runs after it returned.
+      // The wake-up through the app's running host (`_fetchInProcess`) needs
+      // nothing here: `main.dart` hangs its own answer on that host.
+      onLastMailboxLeft(started, () => unawaited(Future(stopTheHost)));
+      debugPrint('[ios-bg-fetch] mycelium host on port ${started.port}');
 
       // The port mapping (task D, §7.3) is the host's own since S408 P15
       // (A-4): asked inside `hostStart`, laid down by `Host.stop` ([step 7]).
@@ -515,13 +577,19 @@ class IosBackgroundFetch {
       // the run when it reports.
       // `Host.stop` lays the port mapping down first (S408 P15): its
       // renewal timer would otherwise keep the Dart VM alive.
+      // If the last mailbox left during the window, the host is stopping
+      // already: this waits for that stop instead of repeating it.
       try {
-        if (host != null) await hostStop(host); // lane 2 clocks, then the host
+        await stopTheHost();
       } on SocketException catch (_) {}
-      for (final service in services) {
-        try {
-          await service.stop();
-        } catch (_) {}
+      // Over a copy: a remote deletion takes its service out of the list.
+      for (final service in List.of(services)) {
+        await stopOnce(service);
+      }
+      // A deletion reported during the window or while the host stopped
+      // ends before the run reports — iOS suspends the process then.
+      while (deletions.isNotEmpty) {
+        await deletions.removeAt(0);
       }
       _isFetching = false;
       debugPrint('[ios-bg-fetch] Background fetch complete');
@@ -674,6 +742,47 @@ class IosBackgroundFetch {
                   soundName:
                       service.conversations[id]?.notificationSoundName),
             });
+          };
+
+  /// The receiver of a service's reaction notification on iOS (§22.8 "A
+  /// reaction", S437 E-4 K-3, Signal-iOS's form): one notification per
+  /// reaction, identifier [kIosReactionNotificationPrefix] + conversation +
+  /// line, stacked with the conversation (`threadIdentifier`) —
+  /// `BackgroundFetchHandler.swift` `postReactionNotification`. A removed
+  /// reaction takes its notification away; reading the conversation takes
+  /// all of them. Rings like a message of the conversation, only when the
+  /// update alerts.
+  static void Function(ReactionNotificationUpdate update)
+      reactionNotificationReceiver(CleonaService service) => (u) {
+            if (u.cleared) {
+              unawaited(_notificationChannel.invokeMethod(
+                  'cancelReactionNotification', {
+                'conversationId': u.conversationId,
+              }).catchError((Object _) => null));
+              return;
+            }
+            final removed = u.removed;
+            if (removed != null) {
+              unawaited(_notificationChannel.invokeMethod(
+                  'cancelReactionNotification', {
+                'conversationId': u.conversationId,
+                'key': removed,
+              }).catchError((Object _) => null));
+            }
+            final line = u.addedLine;
+            if (line == null) return;
+            unawaited(_notificationChannel.invokeMethod(
+                'postReactionNotification', {
+              'title': line.title,
+              'body': line.body,
+              'conversationId': u.conversationId,
+              'identity': service.nodeIdHex,
+              'key': line.key,
+              'soundName': iosNotificationSoundName(
+                  bySystem: u.bySystem,
+                  soundName: service
+                      .conversations[u.conversationId]?.notificationSoundName),
+            }).catchError((Object _) => null));
           };
 
   static const _notificationChannel = MethodChannel('chat.cleona/notification');

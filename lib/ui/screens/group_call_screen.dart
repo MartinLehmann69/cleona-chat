@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:cleona/main.dart';
@@ -7,9 +6,12 @@ import 'package:cleona/core/calls/group_call_manager.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/platform/app_paths.dart';
+import 'package:cleona/core/service/cleona_service.dart'
+    show CleonaService, PeerCallMediaState;
 import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/ui/components/called_identity_label.dart';
+import 'package:cleona/ui/components/peer_video_status.dart';
 
 /// Group Call Screen — shows participant video grid, timer, and controls.
 ///
@@ -51,12 +53,14 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   Duration _duration = Duration.zero;
   bool _muted = false;
   bool _speaker = false;
-  bool _videoEnabled = true;
+  DateTime? _speakerTappedAt;
   bool _autoPopScheduled = false;
   bool _showHealthDashboard = false;
 
-  /// Remote video frames: senderHex -> latest ui.Image
-  final Map<String, ui.Image> _remoteFrames = {};
+  /// The in-process service whose peer video states this screen listens to
+  /// (as `CallScreen._voiceCapableService`): `IpcClient` does not forward
+  /// `CALL_MEDIA_STATE`, and the desktop daemon has no video path anyway.
+  CleonaService? _mediaStateService;
 
   @override
   void initState() {
@@ -88,15 +92,39 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   @override
   void dispose() {
     _durationTimer?.cancel();
-    for (final img in _remoteFrames.values) {
-      img.dispose();
-    }
     super.dispose();
+  }
+
+  /// A participant announced its own video state (§17.5) — the tile shows
+  /// the reason instead of a frozen picture. Subscribed only on the
+  /// in-process service (see [_mediaStateService]).
+  void _wirePeerVideoState(ICleonaService? service) {
+    if (service is! CleonaService) return;
+    if (identical(_mediaStateService, service)) return;
+    _mediaStateService = service;
+    service.onPeerCallMediaStateChanged = (PeerCallMediaState state) {
+      if (!mounted) return;
+      final call = service.currentGroupCall;
+      if (call == null || state.callIdHex != call.callId) return;
+      setState(() {});
+    };
   }
 
   /// The service this group call lives on — see [GroupCallScreen.callService].
   ICleonaService? _callService(CleonaAppState appState) =>
       widget.callService ?? appState.service;
+
+  /// The speaker button shows the route the service reports, never an
+  /// assumed state (S438, as in `CallScreen`) — except right after a tap,
+  /// while the route switch and the daemon's answer are under way.
+  void _syncSpeaker(CleonaAppState appState) {
+    final tapped = _speakerTappedAt;
+    if (tapped != null &&
+        DateTime.now().difference(tapped) < const Duration(seconds: 2)) {
+      return;
+    }
+    _speaker = _callService(appState)?.isSpeakerEnabled ?? false;
+  }
 
   String _formatDuration(Duration d) {
     final h = d.inHours;
@@ -104,16 +132,6 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
     if (h > 0) return '$h:$m:$s';
     return '$m:$s';
-  }
-
-  /// Called by parent to update a participant's video frame.
-  void updateRemoteFrame(String senderHex, ui.Image frame) {
-    if (mounted) {
-      setState(() {
-        _remoteFrames[senderHex]?.dispose();
-        _remoteFrames[senderHex] = frame;
-      });
-    }
   }
 
   /// Determine the active speaker: the joined participant with the highest
@@ -136,6 +154,8 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     // state of its group call changes (main.dart `_wireServiceCallbacks`).
     final appState = context.watch<CleonaAppState>();
     final currentCall = _callService(appState)?.currentGroupCall;
+    _syncSpeaker(appState);
+    _wirePeerVideoState(_callService(appState));
     final locale = AppLocale.read(context);
 
     if (currentCall == null || currentCall.state == GroupCallState.ended) {
@@ -205,6 +225,23 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
               ),
             ),
 
+            // S451 LG-3: this device has no usable voice session — the same
+            // line as the 1:1 call (`call_screen.dart`, captureUnavailable),
+            // at the TOP like there: the bottom-anchored control row
+            // ("Mikrofon" …) stays the only "Mikrofon" near the bottom.
+            if (!isRinging && (currentCall?.captureUnavailable ?? false))
+              Padding(
+                key: const ValueKey('group-call-microphone-unavailable'),
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
+                child: Text(
+                  locale.get('call_microphone_unavailable'),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                ),
+              ),
+
             // Health dashboard (RTT per participant)
             if (_showHealthDashboard && currentCall?.state == GroupCallState.inCall)
               _buildHealthDashboard(context, locale, joinedParticipants),
@@ -213,7 +250,8 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
             Expanded(
               child: (isRinging || isInviting)
                   ? _buildRingingLayout(context, locale, isRinging, allParticipants)
-                  : _buildVideoGrid(context, locale, joinedParticipants, activeSpeaker),
+                  : _buildVideoGrid(context, locale, appState, currentCall,
+                      joinedParticipants, activeSpeaker),
             ),
 
             // §17.7: video switched off past the video limit
@@ -332,19 +370,27 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   }
 
   /// Video grid: 1=fullscreen, 2-4=2x2, 5+=3-column scrollable grid.
-  Widget _buildVideoGrid(BuildContext context, AppLocale locale,
-      List<GroupCallParticipantInfo> joinedParticipants, String? activeSpeaker) {
+  Widget _buildVideoGrid(
+      BuildContext context,
+      AppLocale locale,
+      CleonaAppState appState,
+      GroupCallInfo? call,
+      List<GroupCallParticipantInfo> joinedParticipants,
+      String? activeSpeaker) {
     if (joinedParticipants.isEmpty) {
       return Center(child: Text(locale.get('group_call_no_participants')));
     }
 
     final count = joinedParticipants.length;
+    final textures = appState.groupVideoTextures;
 
     if (count <= 1) {
       // Single participant: fullscreen
-      return _buildParticipantVideo(
-          context, joinedParticipants.first,
-          isActiveSpeaker: activeSpeaker == joinedParticipants.first.nodeIdHex);
+      final p = joinedParticipants.first;
+      return _buildParticipantVideo(context, p,
+          isActiveSpeaker: activeSpeaker == p.nodeIdHex,
+          textureId: textures[p.nodeIdHex],
+          peerState: _peerState(call, p.nodeIdHex));
     }
 
     // Grid layout
@@ -371,7 +417,9 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
         itemBuilder: (_, i) {
           final p = joinedParticipants[i];
           return _buildParticipantVideo(context, p,
-              isActiveSpeaker: activeSpeaker == p.nodeIdHex);
+              isActiveSpeaker: activeSpeaker == p.nodeIdHex,
+              textureId: textures[p.nodeIdHex],
+              peerState: _peerState(call, p.nodeIdHex));
         },
       ),
       ),
@@ -396,12 +444,27 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
             .replaceAll('{name}', p.displayName),
       };
 
-  /// Single participant video tile: shows video frame or avatar, with active
-  /// speaker highlighting and mute indicator.
+  /// What [peerHex] last said about its own video in [call] (§17.5), or
+  /// null — "nothing yet" is not "video off".
+  PeerCallMediaState? _peerState(GroupCallInfo? call, String peerHex) {
+    final service = _mediaStateService;
+    if (service == null || call == null) return null;
+    return service.peerCallMediaState(call.callId, peerHex);
+  }
+
+  /// Single participant video tile: shows the participant's picture (a
+  /// Flutter texture from the group receiver, S442 GV-2) or the avatar, with
+  /// active speaker highlighting and mute indicator. A participant that said
+  /// its video is off shows the reason (§17.5) instead of a frozen picture.
   Widget _buildParticipantVideo(BuildContext context,
       GroupCallParticipantInfo participant,
-      {bool isActiveSpeaker = false}) {
-    final frame = _remoteFrames[participant.nodeIdHex];
+      {bool isActiveSpeaker = false,
+      int? textureId,
+      PeerCallMediaState? peerState}) {
+    final videoOff = peerState != null && !peerState.sendingVideo;
+    final showPicture = textureId != null && !videoOff;
+    final offOverlay =
+        videoOff ? PeerVideoOffOverlay(reason: peerState.videoOffReason) : null;
     final notice = _reachNotice(AppLocale.read(context), participant);
 
     return AnimatedContainer(
@@ -417,9 +480,11 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // Video frame or avatar
-          if (frame != null)
-            RawImage(image: frame, fit: BoxFit.contain)
+          // Picture or avatar
+          if (showPicture)
+            Texture(
+                key: ValueKey('group_call_video_${participant.nodeIdHex}'),
+                textureId: textureId)
           else
             Center(
               child: CircleAvatar(
@@ -433,6 +498,27 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
                     fontSize: 24,
                     color: Theme.of(context).colorScheme.onPrimaryContainer,
                   ),
+                ),
+              ),
+            ),
+          // §17.5: why this participant sends no picture, as it said itself.
+          if (offOverlay != null)
+            Positioned(
+              top: 4,
+              right: 4,
+              child: Tooltip(
+                message: AppLocale.read(context)
+                    .get(offOverlay.i18nKey(offOverlay.reason)),
+                child: Container(
+                  key: ValueKey(
+                      'group_call_video_off_${participant.nodeIdHex}'),
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Icon(offOverlay.icon,
+                      color: offOverlay.color, size: 14),
                 ),
               ),
             ),
@@ -498,11 +584,30 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     );
   }
 
+  /// The own video button (owner S442 E-22, G-2 a): off at the start of
+  /// every group call; a tap switches the camera on (the first tap asks for
+  /// the camera permission on Android) and the next one off again. The state
+  /// shown is the service's, never a local guess (S399 V-1).
+  Widget _buildOwnVideoButton(AppLocale locale, CleonaService service) {
+    final sending = service.isGroupVideoSending;
+    return _GroupCallButton(
+      icon: sending ? Icons.videocam : Icons.videocam_off,
+      label: sending
+          ? locale.get('group_call_video_on')
+          : locale.get('group_call_video_off'),
+      active: !sending,
+      onPressed: () {
+        unawaited(service.toggleGroupVideo().then((_) {
+          if (mounted) setState(() {});
+        }));
+      },
+    );
+  }
+
   Widget _buildControls(BuildContext context, AppLocale locale,
       CleonaAppState appState, bool isRinging) {
     if (isRinging) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      return _ButtonRun(
         children: [
           _GroupCallButton(
             icon: Icons.call_end,
@@ -525,8 +630,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
       );
     }
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+    return _ButtonRun(
       children: [
         _GroupCallButton(
           icon: _muted ? Icons.mic_off : Icons.mic,
@@ -546,21 +650,29 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
             active: true,
             onPressed: null,
           )
-        else
+        // §17.5: no video path in this process (the desktop daemon) — the
+        // button says so and does nothing, instead of claiming a state.
+        else if (!(_callService(appState)?.currentGroupCall?.ownVideoAvailable ??
+                false) ||
+            _callService(appState) is! CleonaService)
           _GroupCallButton(
-            icon: _videoEnabled ? Icons.videocam : Icons.videocam_off,
-            label: _videoEnabled ? locale.get('group_call_video_on') : locale.get('group_call_video_off'),
-            active: !_videoEnabled,
-            onPressed: () {
-              setState(() => _videoEnabled = !_videoEnabled);
-            },
-          ),
+            icon: Icons.videocam_off,
+            label: locale.get('call_video_off_unknown'),
+            active: true,
+            onPressed: null,
+          )
+        else
+          _buildOwnVideoButton(
+              locale, _callService(appState)! as CleonaService),
         _GroupCallButton(
           icon: _speaker ? Icons.volume_up : Icons.volume_down,
           label: locale.get('group_call_speaker'),
           active: _speaker,
           onPressed: () {
-            setState(() => _speaker = !_speaker);
+            setState(() {
+              _speaker = !_speaker;
+              _speakerTappedAt = DateTime.now();
+            });
             _callService(appState)?.toggleSpeaker();
           },
         ),
@@ -658,6 +770,30 @@ class _ParticipantTile extends StatelessWidget {
 
 // ── Button Widget ─────────────────────────────────────────────────────
 
+/// The run of call buttons across the full width. Spread like a [Row] with
+/// [MainAxisAlignment.spaceEvenly] while they fit; when the labels do not
+/// (large system text, long translations such as "Video unavailable") the
+/// buttons wrap into a further run instead of running off the screen edge,
+/// as in the 1:1 call (`call_screen.dart` `_ButtonRun`, S453 V-1). The full
+/// width matters: the screen's [Column] hands a loose width, in which a bare
+/// [Wrap] would shrink to its content and no longer spread.
+class _ButtonRun extends StatelessWidget {
+  final List<Widget> children;
+
+  const _ButtonRun({required this.children});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceEvenly,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 12,
+          children: children,
+        ),
+      );
+}
+
 @visibleForTesting
 Widget groupCallButtonForTesting(
         {required IconData icon,
@@ -723,8 +859,11 @@ class _GroupCallButton extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           ExcludeSemantics(
+            // Centred under the button; a label wider than the screen
+            // breaks within it instead of overflowing (S453 V-1).
             child: Text(
               label,
+              textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),

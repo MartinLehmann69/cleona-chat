@@ -14,8 +14,8 @@
 /// `["EVENT", <ereignis>]` → `["OK", <id>, true|false, <text>]`.
 ///
 /// Deadlines: 10 s for setup, 10 s for the answer — the same values as
-/// `kRelayConnectTimeout`/`kRelayResponseTimeout` in
-/// `lib/core/rendezvous/nostr_provider.dart`. Both END an operation;
+/// `kRelayConnectTimeout`/`kRelayResponseTimeout` of the former
+/// `lib/core/rendezvous/nostr_provider.dart` (deleted S438). Both END an operation;
 /// neither repeats it.
 ///
 /// `wss://` and `ws://` are both accepted. The content is public

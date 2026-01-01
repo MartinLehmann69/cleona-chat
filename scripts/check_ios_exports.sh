@@ -66,7 +66,31 @@ fi
 # built for Windows only and reached only from `native_tray_windows.dart`,
 # which is excluded above for the same reason. Its symbols cannot exist in
 # the iOS image.
-EXCLUDE_PATTERN="native_tray\.dart|native_tray_windows\.dart|windows_tray_thread\.dart|gobject_signal\.dart|native_send_path\.dart|dpapi_ffi\.dart|process_hardening\.dart|libsecret_ffi\.dart|keychain_ffi\.dart"
+#
+# ADDED S436 (22.11.2026): `clipboard_windows.dart` binds user32.dll,
+# kernel32.dll and shell32.dll for the WINDOWS clipboard (S414-12 2a/2b:
+# OpenClipboard, GetClipboardData, GlobalAlloc, DragQueryFileW, ...). It is
+# reached only from the Windows branches of `ClipboardHelper`
+# (`Platform.isWindows`, `MediaCopyPolicy` admits no other platform). Win32
+# system symbols cannot exist in the iOS image.
+#
+# ADDED S436 (22.11.2026): `smb_mpr_ffi.dart` binds mpr.dll
+# (WNetAddConnection2W / WNetCancelConnection2W), the SMB login of Windows for
+# the media archive (owner S436 E-9). It is reached only from
+# `WindowsSmbTransport`, which `ArchiveTransport.forProtocol` builds only on
+# Windows (`Platform.isWindows`). mpr.dll is a Windows system library; its
+# symbols cannot exist in the iOS image.
+#
+# ADDED S437 (23.11.2026): `smb2_ffi.dart` binds libsmb2 for the media
+# archive on Android and iOS (owner S437 E-6 "3 b"). On iOS libsmb2 is NOT
+# part of the static Runner image this exports file describes: it ships as
+# the DYNAMIC `smb2.framework` (LGPL-2.1 section 6: the user must be able to
+# replace it) and is opened by name with `DynamicLibrary.open`
+# (`smb2LibraryName`), never through `DynamicLibrary.process()`. Its symbols
+# are exported by the framework itself (built from lib/libsmb2.syms in
+# native/cleona_smb/cmake/CMakeLists.txt); listing them here would make the
+# Runner link demand symbols that are deliberately not in it.
+EXCLUDE_PATTERN="native_tray\.dart|native_tray_windows\.dart|windows_tray_thread\.dart|gobject_signal\.dart|native_send_path\.dart|dpapi_ffi\.dart|process_hardening\.dart|libsecret_ffi\.dart|keychain_ffi\.dart|clipboard_windows\.dart|smb_mpr_ffi\.dart|smb2_ffi\.dart"
 
 # Symbols this gate deliberately does NOT require in the exports file.
 # Currently empty, and the bar for adding one is high.

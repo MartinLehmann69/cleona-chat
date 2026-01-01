@@ -298,6 +298,17 @@ class VoiceReport {
   /// the playback stream renders silence; it keeps running (I6).
   final VoiceMuteState outputMuted;
 
+  /// Whether the call's audio leaves through the loudspeaker, as the backend
+  /// reports its active output route (I11). The speaker button shows this —
+  /// never a flag of its own, which started at "on" while Android played
+  /// through the earpiece (S438: field log 22.11.2026, `route_out=earpiece`).
+  /// A device without an earpiece that cannot name its output route
+  /// (`unknown`, e.g. WASAPI) plays through its speakers, so it counts as on.
+  bool get outputIsSpeaker =>
+      routeActiveOut == VoiceRoute.speaker ||
+      (routeActiveOut == VoiceRoute.unknown &&
+          !routesAvailable.contains(VoiceRoute.earpiece));
+
   /// Raw integers as they came off the ABI. Populated by the FFI layer so that
   /// a value outside the defined range can be *named* in a violation message
   /// instead of merely being called invalid. Empty for hand-built reports.

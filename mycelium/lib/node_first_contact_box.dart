@@ -26,6 +26,7 @@ import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/identity.dart';
+import 'package:mycelium/invitation_box_values.dart' show distressLiving;
 import 'package:mycelium/neighbourhood.dart' show Neighbourhood;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_post_box.dart';
@@ -52,6 +53,27 @@ extension NodeFirstContactBox on Node {
     }
   }
 
+  /// §8.2 "collection ends" (D-152): the application does not take the
+  /// piece being fed right now — the bound of §16.2.2 ("A frame can arrive
+  /// before the role it needs"). Its deletion is not acknowledged; it stays
+  /// with its holder and is collected again at a later edge. Outside a
+  /// feed of collected pieces it does nothing.
+  void collectedNotTaken() {
+    if (feedingCollected) _notTaken[this] = true;
+  }
+
+  /// Feeds ONE collected [piece] ([feedCollected]); `false` when the
+  /// application did not take it ([collectedNotTaken]).
+  bool feedCollectedTaken(Uint8List piece, Neighbour holder) {
+    _notTaken[this] = null;
+    try {
+      feedCollected([piece], holder);
+      return _notTaken[this] != true;
+    } finally {
+      _notTaken[this] = null;
+    }
+  }
+
   /// The candidates of a deposit, one per NODE, in their order: [named]
   /// first where usable, then the own holders ranked (§8.2; OP-19 parts A/B,
   /// S398). The first three are addressed, the rest stand in for a holder
@@ -61,8 +83,12 @@ extension NodeFirstContactBox on Node {
   /// holder the recipient asks (§8.2 "First the recipient's fixed
   /// neighbours"), and it holds without the wire (`postBoxSend`,
   /// `node_split.dart`; S407-VB20).
+  ///
+  /// [notNamed]: node identifiers (hex) of the recipient's node in its
+  /// current run (§14.7, D-169) — no address that named one of them in an
+  /// answer holds, under whatever address this node knows it.
   List<Neighbour> holdersNamedFirst(List<CardAddress> named,
-      {List<CardAddress> at = const []}) {
+      {List<CardAddress> at = const [], List<String> notNamed = const []}) {
     final not = [
       for (final c in at)
         (InternetAddress.fromRawAddress(Uint8List.fromList(c.address)), c.port),
@@ -78,15 +104,20 @@ extension NodeFirstContactBox on Node {
           (final a, final p) => CardAddress(Uint8List.fromList(a.rawAddress), p),
         },
     ];
-    return depositHolders(
-        live,
-        ownHolders(not: not, n: neighbourhood.all.length),
-        (a) =>
-            speaks(a.$1) &&
-            Neighbourhood.possible(a.$1, a.$2) &&
-            !away.contains(readiness.nodeOf(a.$1, a.$2)),
-        node: (a) => readiness.nodeOf(a.$1, a.$2),
-        atMost: null);
+    bool namedAway(Neighbour a) =>
+        notNamed.contains(readiness.nodeNamedBy('${a.$1.address}:${a.$2}'));
+    return [
+      for (final a in depositHolders(
+          live,
+          ownHolders(not: not, n: neighbourhood.all.length),
+          (a) =>
+              speaks(a.$1) &&
+              Neighbourhood.possible(a.$1, a.$2) &&
+              !away.contains(readiness.nodeOf(a.$1, a.$2)),
+          node: (a) => readiness.nodeOf(a.$1, a.$2),
+          atMost: null))
+        if (!namedAway(a)) a,
+    ];
   }
 
   /// Leaves [content] under [value] with [named] holders first, none at
@@ -95,9 +126,10 @@ extension NodeFirstContactBox on Node {
   Future<(bool done, int acknowledged)> depositNamed(
       Uint8List content, Uint8List value, List<CardAddress> named,
       {List<CardAddress> at = const [],
+      List<String> notNamed = const [],
       bool Function()? ended,
       Uint8List? sending}) {
-    final c = holdersNamedFirst(named, at: at);
+    final c = holdersNamedFirst(named, at: at, notNamed: notNamed);
     return deposit(content, value,
         withWhom: c.take(kDepositHolders).toList(),
         reserve: c.skip(kDepositHolders).toList(),
@@ -120,18 +152,25 @@ extension NodeFirstContactBox on Node {
     return [
       for (var k = 0; k < all.length; k += kAtMostValues)
         all.sublist(k, k + kAtMostValues > all.length ? all.length : k + kAtMostValues),
+      // §13.4.3: the seven values of a living distress call in ONE question.
+      for (final (_, r) in distressLiving(i)) r.question,
     ];
   }
 
   /// Whom those questions ask: [neighbours] (the collection's), plus the
   /// neighbour each accepting invitation's card named — the holder a
-  /// requester leaves post with first.
+  /// requester leaves post with first — and the holders a living distress
+  /// call names (§13.4.3).
   List<Neighbour> invitationHolders(Identity i, List<Neighbour> neighbours) =>
       holdersJoin(neighbours, [
-        for (final e in i.invitations.accepting())
-          if (e.cardNeighbour case final n?)
-            (InternetAddress.fromRawAddress(Uint8List.fromList(n.address)), n.port),
+        for (final n in [
+          for (final e in i.invitations.accepting())
+            if (e.cardNeighbour case final n?) n,
+          for (final (_, r) in distressLiving(i)) ...r.holders,
+        ])
+          (InternetAddress.fromRawAddress(Uint8List.fromList(n.address)), n.port),
       ]);
 }
 
 final Expando<bool> _collected = Expando<bool>('feedingCollected');
+final Expando<bool> _notTaken = Expando<bool>('collectedNotTaken');

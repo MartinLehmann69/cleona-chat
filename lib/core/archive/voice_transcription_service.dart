@@ -50,8 +50,8 @@ class VoiceTranscriptionService {
   /// Override for defaultLanguage (set at runtime via Settings UI).
   String? _languageOverride;
 
-  /// Platform-specific audio decoder (Android: MediaCodec via MethodChannel).
-  /// If set, used instead of ffmpeg for audio conversion on Android.
+  /// Platform-specific audio decoder (Android: MediaCodec via MethodChannel;
+  /// Windows: cleona-play `--decode-wav`). If set, used instead of ffmpeg.
   AudioDecoderCallback? platformAudioDecoder;
 
   WhisperFFI? _whisper;
@@ -303,9 +303,16 @@ class VoiceTranscriptionService {
 
     _setLifecycle(messageId, VoiceLifecycle.recording);
 
-    // Check audio duration.
-    final file = File(audioFilePath);
-    if (!file.existsSync()) return;
+    // S453 NT-1: the receive paths store the attachment encrypted as
+    // `<path>.cmenc` (S362, MediaStore.writeBytes); the plaintext path is
+    // only its identifier and never exists on disk. Ask the store the same
+    // way _transcribeFile does — `File(path).existsSync()` here dropped
+    // every received voice message, so the receiver fallback (§21.7)
+    // never ran.
+    if (!MediaStore.instance.existsEitherWay(audioFilePath)) {
+      _log.warn('Transcription not queued: no audio stored for $messageId');
+      return;
+    }
 
     final job = _TranscriptionJob(
       messageId: messageId,
@@ -402,6 +409,9 @@ class VoiceTranscriptionService {
     final audioBytes = MediaStore.instance.readAll(job.audioFilePath);
     if (audioBytes == null || audioBytes.isEmpty) return null;
 
+    // S456 NT3-2 measurement: decode, worker, model load and whisper_full
+    // timed apart — one line per transcription, numbers only.
+    final decodeWatch = Stopwatch()..start();
     Float32List samples;
     if (job.audioFilePath.endsWith('.wav')) {
       samples = _extractWavSamples(audioBytes);
@@ -412,6 +422,7 @@ class VoiceTranscriptionService {
     }
 
     if (samples.isEmpty) return null;
+    final decodeMs = decodeWatch.elapsedMilliseconds;
 
     final durationSec = samples.length / 16000;
     if (durationSec > config.maxAudioDurationSec) return null;
@@ -425,16 +436,44 @@ class VoiceTranscriptionService {
 
     // Run transcription in a fresh Isolate — FFI pointers cannot cross
     // isolate boundaries, so we load the model inside the worker.
+    final workerWatch = Stopwatch()..start();
     final result = await Isolate.run(() {
       final w = WhisperFFI();
       try {
+        final loadWatch = Stopwatch()..start();
         w.loadModel(modelFile);
+        final loadMs = loadWatch.elapsedMilliseconds;
+        // Only after loadModel: ggml is initialised by then, so reading the
+        // system info adds no CPU initialisation of its own (S456, E-4).
+        final systemInfo = w.systemInfo();
+        final transcribeWatch = Stopwatch()..start();
         final r = w.transcribe(samples, language: job.language);
-        return (text: r.text, language: r.language, confidence: r.confidence);
+        return (
+          text: r.text,
+          language: r.language,
+          confidence: r.confidence,
+          loadMs: loadMs,
+          transcribeMs: transcribeWatch.elapsedMilliseconds,
+          fullMs: w.lastFullMs,
+          threads: w.lastThreads,
+          beamSearch: w.lastBeamSearch,
+          segments: w.lastSegments,
+          systemInfo: systemInfo,
+        );
       } finally {
         w.dispose();
       }
     });
+    _log.info('transcription timing: audio '
+        '${durationSec.toStringAsFixed(2)} s (${samples.length} samples), '
+        'decode $decodeMs ms, worker ${workerWatch.elapsedMilliseconds} ms '
+        '(model load ${result.loadMs} ms, transcribe ${result.transcribeMs} ms, '
+        'whisper_full ${result.fullMs} ms), threads ${result.threads}, '
+        'sampling ${result.beamSearch ? 'beam search' : 'greedy'}, '
+        'language ${job.language} -> ${result.language}, model ${size.name}, '
+        'segments ${result.segments}');
+    _log.info('whisper system info: '
+        '${result.systemInfo ?? 'not exported by the library'}');
 
     if (result.text.isEmpty) return null;
     if (result.confidence < config.minConfidenceThreshold) return null;
@@ -451,7 +490,9 @@ class VoiceTranscriptionService {
   // -- Audio conversion ----------------------------------------------------
 
   /// OGG/MP3/AAC → WAV (16kHz, Mono, PCM16).
-  /// Linux: via ffmpeg. Android: via MediaCodec MethodChannel.
+  /// Linux: via ffmpeg. Android: via MediaCodec MethodChannel. Windows: via
+  /// the bundled cleona-play (`WindowsAudioDecoder`, set by the daemon) —
+  /// never ffmpeg, which Windows does not ship (v4_2 §27.7, S436 R-11b).
   Future<Uint8List?> _convertToWav(String inputPath) async {
     // The WAV is the DECODED voice message — plaintext for the length of
     // this conversion. It lies in the identity's transient directory
@@ -465,6 +506,12 @@ class VoiceTranscriptionService {
       if (platformAudioDecoder != null) {
         _log.info('Converting audio via platform decoder: $inputPath');
         result = await _convertToWavPlatform(inputPath, outputPath);
+      } else if (Platform.isWindows) {
+        // A service that was not given the decoder: say so instead of
+        // starting a program that is not there.
+        _log.warn('No audio decoder set on Windows; voice message not '
+            'transcribed: $inputPath');
+        return null;
       } else {
         _log.info('Converting audio via ffmpeg: $inputPath');
         result = await _convertToWavFfmpeg(inputPath, outputPath);

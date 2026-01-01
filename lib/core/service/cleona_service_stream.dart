@@ -279,9 +279,12 @@ extension CleonaServiceStream on CleonaService {
                   'to the delivery layer');
             }
           },
-          progress: (sent, total) => _transferProgress(conversationId, msg.id,
-              TransferPhase.streaming,
-              total == 0 ? 0 : (sent * 100 ~/ total).clamp(0, 99))));
+          progress: (sent, total) {
+            final parts = _piecesAsParts(sent, total);
+            _transferProgress(conversationId, msg.id, TransferPhase.streaming,
+                total == 0 ? 0 : (sent * 100 ~/ total).clamp(0, 99),
+                done: parts.done, total: parts.total);
+          }));
       if (s.recipientGaveUp) lastMissing = s.missingStripes;
       if (_disposed) return;
       if (s.done) {
@@ -381,6 +384,14 @@ extension CleonaServiceStream on CleonaService {
     e['started'] = true;
     if (ask && first) e['requested'] = true;
     _bulkIncomingPut(tag, e);
+    if (!ask) {
+      // S436 F2-a measurement (local log only): after a restart the entry
+      // waits for the holder list and reports no phase — the bubble shows
+      // the placeholder alone until the list comes. Once per entry and start.
+      _log.info('[E2E media-stream-ask] msgId=${msgId.substring(0, 8)} '
+          'restart: waiting for the holder list, '
+          'progress ${mediaTransferProgressOf(msgId)?.phase.wireName ?? 'none'}');
+    }
     if (!ask || !first) return true;
     _transferProgress(conversationId, msgId, TransferPhase.negotiating, 0);
     final contact = _contacts[e['from'] as String];
@@ -425,7 +436,8 @@ extension CleonaServiceStream on CleonaService {
           onObject: (t, o) => bulkObjectArrived(t, o),
           onFallback: _streamFellBack,
           progress: (t, complete, stripes) => _transferProgress(conversationId,
-              msgId, TransferPhase.collecting, complete * 100 ~/ stripes));
+              msgId, TransferPhase.collecting, complete * 100 ~/ stripes,
+              done: complete, total: stripes));
     } on ArgumentError catch (x) {
       _log.warn('[E2E media-stream-offer] msgId=${msgId.substring(0, 8)}: $x');
     }
@@ -434,7 +446,8 @@ extension CleonaServiceStream on CleonaService {
           'offer unreadable or no family in common — waiting for the holders');
       return;
     }
-    _transferProgress(conversationId, msgId, TransferPhase.collecting, 0);
+    _transferProgress(conversationId, msgId, TransferPhase.collecting, 0,
+        total: mycelium.stripeNumber(a.length));
     _log.info('[E2E media-stream-join] msgId=${msgId.substring(0, 8)} '
         'length=${a.length}');
   }
@@ -494,10 +507,14 @@ extension CleonaServiceStream on CleonaService {
           'dropped: another sender or another object');
       return;
     }
-    // After the D-34 request the new list names only the holders of the
-    // lost stripes; the earlier ones still hold the rest.
-    e['announce'] = bytesToHex(
-        e[kImageAgainKey] == true ? _imageHoldersMerged(was, a) : payload);
+    // After a request (S437 N-10) the new list names only the holders of
+    // the asked stripes; the earlier ones still hold the rest. A list this
+    // side did not ask for (an older sender hands it to every member)
+    // merges too, its own holders first. After a fallen-back stream there
+    // were no holders yet: the list is taken as it is.
+    e['announce'] = bytesToHex(was.holders.isEmpty
+        ? payload
+        : _fileHoldersMerged(was, a, asked: askedCount(e) > 0));
     _bulkIncomingPut(key, e);
     _log.info('[E2E media-stream-holders] msgId=${(e['msg'] as String).substring(0, 8)} '
         'holders=${a.holders.length} started=${e['started'] == true}');

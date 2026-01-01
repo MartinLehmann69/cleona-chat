@@ -57,8 +57,10 @@ bool notificationWithoutContentWrite(DeviceStore? store, bool on) {
 
 /// The kinds of notification the setting reduces. The ringing of a call is
 /// deliberately not one of them (§22.8 "A call keeps showing the caller's
-/// name").
-enum NotificationKind { message, invitation, reminder }
+/// name"). A reaction to one of the user's own messages is reduced to the
+/// fact that a message arrived (S437 E-4 K-2, as Signal-Android and
+/// -Desktop do: "New message").
+enum NotificationKind { message, invitation, reminder, reaction }
 
 /// The name a notification without content carries as its title — the same
 /// product name the desktop notifiers register (`service_daemon.dart`).
@@ -84,9 +86,99 @@ String notificationProductName([NetworkChannel? channel]) =>
     NotificationKind.message => 'notification_new_message',
     NotificationKind.invitation => 'invitation_label',
     NotificationKind.reminder => 'notification_reminder_due',
+    NotificationKind.reaction => 'notification_new_message',
   };
   return (title: productName ?? notificationProductName(), body: words(key));
 }
+
+// ── A REACTION (S437 E-4, Signal's form; S436-F1-REAKTION-WIE-SIGNAL.md) ──
+//
+// A contact's or member's reaction to one of the user's own messages
+// notifies like a message of that conversation. Each conversation has one
+// reaction notification of its own beside its message notification, in the
+// same group: one line per reaction not yet seen (Android InboxStyle), on iOS
+// one notification per reaction stacked with the conversation, on the
+// desktop the newest replaces the one before. A reaction counts as no unread
+// item and moves no badge.
+
+/// The text of a reaction notification: the reaction and the beginning of
+/// the user's own message [own] it concerns — at most 100 characters, for
+/// media and files the kind (§22.8 "What a system notification shows",
+/// Signal "Reacted 👍 to: \"…\""). Neither the emoji nor the text is logged.
+String reactionNotificationText(
+    String emoji, UiMessage own, String Function(String key) words) {
+  final String what;
+  if (own.type == UiMessageType.text || own.type == UiMessageType.channelPost) {
+    final runes = own.text.runes;
+    what = runes.length > 100
+        ? '${String.fromCharCodes(runes.take(100))}...'
+        : own.text;
+  } else {
+    what = mediaNotificationText(own.type, own.mimeType, words);
+  }
+  return words('notification_reaction_body')
+      .replaceAll('{emoji}', emoji)
+      .replaceAll('{text}', what);
+}
+
+/// One line of a reaction notification: [key] names the person and the
+/// message (one reaction per person per message, §21.5.1), so a replaced
+/// reaction keeps its line and a removed one leaves it.
+class ReactionNotificationLine {
+  final String key;
+  final String title;
+  final String body;
+  const ReactionNotificationLine(this.key, this.title, this.body);
+
+  /// The key of the line of [personHex]'s reaction on message [messageId].
+  static String keyOf(String messageId, String personHex) =>
+      '${messageId}_$personHex';
+}
+
+/// What changed in the reaction notification of one conversation, handed to
+/// the platform. [lines] is every reaction not yet seen, oldest first; empty
+/// means the notification goes. [added] is the key of the line that came or
+/// changed now, [removed] the key of the line that left; [cleared] the
+/// conversation was opened (here or on another own device, §14.7 Type 5).
+/// [alert] whether it rings (false: a line added within L4's 2 s, a removal,
+/// a clearing); [bySystem] whether the system notification itself carries
+/// the sound (D-125 (1), `notificationSoundBySystem`).
+class ReactionNotificationUpdate {
+  final String conversationId;
+  final List<ReactionNotificationLine> lines;
+  final String? added;
+  final String? removed;
+  final bool cleared;
+  final bool alert;
+  final bool bySystem;
+  const ReactionNotificationUpdate({
+    required this.conversationId,
+    required this.lines,
+    this.added,
+    this.removed,
+    this.cleared = false,
+    this.alert = false,
+    this.bySystem = false,
+  });
+
+  /// The line [added] names, or null.
+  ReactionNotificationLine? get addedLine {
+    for (final l in lines) {
+      if (l.key == added) return l;
+    }
+    return null;
+  }
+}
+
+/// The identifier of a conversation's reaction notification on the desktop,
+/// where the newest replaces the one before. Not the conversation's own
+/// identifier, so it never replaces the message notification.
+String reactionNotificationId(String conversationId) =>
+    'reaction:$conversationId';
+
+/// The prefix of every reaction notification on iOS; the rest is the
+/// conversation and the line (`BackgroundFetchHandler.swift`).
+const String kIosReactionNotificationPrefix = 'cleona_reaction_';
 
 /// The text of a media message's notification: its kind in the words of the
 /// interface (§22.8 "for media and files, the kind or the file name in place

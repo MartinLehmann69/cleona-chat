@@ -1,6 +1,6 @@
 # Cleona Chat — Architecture & Technical Specification 4.2
 
-<!-- AUTO-GENERATED from Cleona_Chat_Architecture_v4_2.md (sha256:b4fc6aa77a48, 2026-11-21). -->
+<!-- AUTO-GENERATED from Cleona_Chat_Architecture_v4_2.md (sha256:a91c84e8322b, 2026-12-07). -->
 <!-- Edits to this file will be overwritten. Edit the master in Cleona/. -->
 
 > **What this document is.** The complete, normative description of
@@ -340,6 +340,7 @@ Stated plainly so that no implementation is surprised by it:
 | Timing | Without standing traffic it is visible **when** somebody sends, though not what or, beyond the first hop, to whom. |
 | Placement guarantee | The post box reports "left with three, acknowledged by two". There is no arithmetic guarantee that a packet is held by a specific number of nodes. |
 | Reach | Beyond three forwarding hops a recipient is reachable only through the post box. |
+| Prekey refill | A forwarder or holder sees the kind of a packet and its length. An envelope that carries a prekey batch (§4.6) is longer than one that does not; whoever handles it learns that this pair — known to it only as a code or a day value — has used up about eight keys since the last batch. Envelopes are not padded to hide it. |
 
 These are accepted properties, not defects. A network that transmits
 nothing conceals nothing either.
@@ -407,7 +408,8 @@ under point 2 below.
    §16 is enumerable, but carries pseudonyms and objects, not
    identities).
 2. **Governance.** Network access is not bound to any maintainer key.
-   The maintainer key carries exclusively update signatures.
+   The maintainer key carries exclusively signatures — of the update
+   manifest and of the donation targets (§26.7).
 
 **Properties of the derivation:**
 
@@ -520,9 +522,10 @@ later optimization.
 
 ### 4.3 Per-Message KEM (X25519 + ML-KEM-768, hybrid)
 
-The per-message KEM is the core of content encryption: every message
-carries its own ephemeral key setup — no session state, no desync
-risk. The PQ component runs on its own cadence.
+The per-message KEM is the core of content encryption: every envelope
+carries its own ephemeral key setup and opens on its own, in any order
+— no chain and no session to resume. Against a one-time prekey (§4.6)
+the PQ component is formed once per batch.
 
 **The combiner.** The sender generates an ephemeral X25519 key pair
 and encapsulates against the receiver's public keys:
@@ -545,81 +548,179 @@ downgrade.
 **Domain separation (Sec H-5 v2):**
 
 ```
+Identity form (version 2, the combiner above):
 salt = SHA-256("cleona-per-message-kem/salt/v2")
 info = "cleona-msg-v2"
+
+Forms with a selector (versions 3 and 4, below), mk = HKDF-SHA-256(ss ‖ dh, salt, info), 32 B;
+ss = ss_n against one-time prekey n, the envelope's own ML-KEM secret against the identity keys:
+salt = SHA-256("cleona-msg-prekey/salt/v1")
+info = "cleona-msg-prekey/v1"
+sel  = first 4 B of SHA-256(pk ‖ eph_pk)
+key  = "cleona-msg-prekey/key" ‖ n   (n: the key's index, 4 B, big endian)
 ```
 
-**Implementation.** A full ML-KEM ciphertext (1,088 B) does not fit a
-cell — a placement carries 1,043 B of content, so not even an empty
-message would pass. The envelope of §3.2 implements the
-cadence above: the capsule is formed once per day and contact, and only
-the 32-byte X25519 ephemeral rides in the cell. Media does not go
-through this per-message capsule at all: the media lanes of §9.4 seal
-their pieces under a **transfer key** instead.
+**Implementation.** The envelope of §3.2 carries the full ML-KEM
+ciphertext (1,088 B) in its outer header wherever it is sealed against
+the identity KEM keys, and against a one-time prekey until the batch's
+capsule is acknowledged (below); an envelope without it is 1,084 B
+smaller — one part of §11 less. Media does not go through this
+per-message capsule at all: the media lanes of §9.4 seal their pieces
+under a **transfer key** instead.
 
 The domain-separation constants (salt, version stamp, acceptance set)
-live in `lib/core/crypto/per_message_kem.dart`. Normatively,
-`kemSendVersion = 2` and `acceptKemVersions = {2}` hold.
+live in `lib/core/crypto/per_message_kem.dart`, those of the forms with
+a selector in `lib/core/crypto/prekey_kem.dart`. Normatively,
+`kemSendVersion = 2` and `acceptKemVersions = {2}` hold for the identity
+form; the envelope reads versions 2, 3 and 4 (§4.6 "Within 4.2").
 
-**PQ cadence: one ML-KEM capsule per day and contact (normative).**
+**PQ cadence: one ML-KEM capsule per prekey batch (normative).**
 
 ```
-Once per day and per contact: ss_pq = ML-KEM-Encaps(receiver's daily prekey)
-Per message:                  dh    = X25519(eph_sk, receiver's one-time prekey)
-                               mk    = KDF(ss_pq ‖ dh)
+Once per batch:  ss_pq = ML-KEM-Encaps(the batch's ML-KEM key)
+                 ss_n  = HKDF-SHA-256(ss_pq, salt, "cleona-msg-prekey/key" ‖ n)
+                         for each index n of the batch's 16 keys; ss_pq is erased
+Per envelope:    dh    = X25519(eph_sk, one-time prekey n of that batch)
+                 mk    = HKDF-SHA-256(ss_n ‖ dh, salt, info)
 ```
 
-On the wire, only the X25519 ephemeral (32 B) rides in the cell — **once
-the peer has been shown to hold the day's capsule.** The prekey
-construction, its fallback ladder, and the resulting FS granularity are
-described in full in §4.6.
+The sender stores the batch's `ss_n` and capsule before the first
+envelope that carries the capsule leaves, keeps `ss_n` only until it
+has sealed against key n, and erases `eph_sk`, `dh` and `ss_n` with
+that sealing: like the identity form, a sender keeps nothing that
+opens an envelope it sent. The receiver derives the same `ss_n` from
+the capsule and erases each with `sk_n` (§4.6 item 3). An envelope
+sealed this way carries the X25519 ephemeral (32 B) and no
+capsule — **once the peer has been shown to hold the batch's capsule.**
+Where no usable one-time prekey is at hand, the sender seals against the
+receiver's identity KEM keys (stage 3, §4.6): toward a peer that has
+shown it reads the selector, with the selector over the identity's
+X25519 key and a fresh capsule under the constants of the forms with a
+selector (version 3); toward every other peer in the identity form
+(version 2). The prekey construction, its fallback, and the resulting
+FS granularity are described in full in §4.6.
 
 **The capsule rides along until it is acknowledged (normative).**
-"Once per day and per contact" is a statement about
-*forming* the capsule, not about transmitting it. Delivery is unordered:
-a cell can arrive directly off the wire or be harvested later out of
-storage, and nothing guarantees that cells for a contact arrive in send
-order (Chapters 7/8). If the capsule-bearing cell is the one
-that is lost — or a later cell arrives first — the receiver lacks the
-day's secret and **every further message that day is unopenable**, the
-very class §4.6 rules out ("silent message loss").
+"Once per batch" is a statement about *forming* the capsule, not about
+transmitting it. Delivery is unordered: an envelope can arrive
+directly, through a neighbour or be collected later from a post box,
+and nothing guarantees that envelopes for a contact arrive in send
+order (Chapters 7/8). If the capsule-bearing envelope is the one that
+is lost — or a later one arrives first — the receiver lacks the batch's
+secret and **every further envelope against that batch is unopenable**,
+the very class §4.6 rules out ("silent message loss").
 
-The capsule therefore rides along with every message until a message from
-the peer *on the same day* has been opened; that is the proof they hold
-it. The price belongs in this paragraph rather than in a comment: until
-the first reply, each message carries **1,088 B extra** and splits into
-two cells rather than one. It is paid only where nobody answers.
+The capsule therefore rides along with every envelope sealed against a
+key of that batch until the acknowledgement (§9.2) of an envelope that
+carried it has arrived; that is the proof the peer holds it; with more
+than one own device, the device that took it in passes it on (§14.3).
+A message from the peer proves nothing of the kind. The price belongs in this
+paragraph rather than in a comment: until that acknowledgement, each
+envelope carries **1,088 B extra** — one part more. A side that only
+acknowledges keeps carrying it, because acknowledgements are not
+acknowledged (§9.2).
 
-**One exception to sealing against the recipient's identity keys:** a
+**One exception to sealing against the recipient's keys:** a
 first-contact request redeemed from the out-of-band line is sealed against the
 invitation's own key pair (§15.2); the issuer opens it with the key pair
 of the invitation the proof of work names (§15.5.1). The answer and
-everything after it use the identity keys.
+everything after it are sealed as every envelope is: against a one-time
+prekey of the recipient where one is usable, otherwise against its
+identity keys (§4.6).
 
 **The pair secret `K_AB` (normative).**
 
 ```
 dh_AB  = X25519(ed25519_to_x25519(founding_sk_A), ed25519_to_x25519(founding_pk_B))
-K_AB   = HKDF-SHA-256(dh_AB ‖ s_AB, salt = SHA-256("cleona-pair/v1"),
+K_AB   = HKDF-SHA-256(dh_AB ‖ s_AB ‖ r_1 ‖ r_2, salt = SHA-256("cleona-pair/v1"),
                       info = sort(founding_pk_A, founding_pk_B))
+r_X→Y  = HKDF-SHA-256(R_X, "cleona-pair-renewal/v1" ‖ founding_pk_X ‖ founding_pk_Y)   // 32 B
 ```
 
 `s_AB` is 32 random bytes the accepting side creates at first contact and
 returns sealed in its bundle (§15.5); both sides store it with the
-contact. `dh_AB` binds the secret to the founding keys, `s_AB` keeps it
+contact. Where both sides accepted each other's request before either
+answer arrived, each created one; §15.5 ("Simultaneous mutual requests")
+fixes which of the two the pair keeps, and a contact holds one `s_AB`.
+`dh_AB` binds the secret to the founding keys, `s_AB` keeps it
 safe against a future quantum attacker who holds both public keys from
-invitations. A contact forms `K_AB` alone and hands `s_AB` back during a
-restore (§13.5). The founding key is the identity's **founding** Ed25519
-key (§4.1), on both sides and also after an Emergency Key Rotation: the
-rotated side keeps deriving its founding secret key from the seed, and
-learns the other side's founding public key from the first key of its
-rotation chain (§4.5.4). `K_AB`, and with it every code, survives every
-rotation. **The price, named:** a party that holds a founding secret key
-*and* `s_AB` — a thief of the device state, not of the seed alone — keeps
-computing that pair's codes after an Emergency Key Rotation; it can tell
-when the pair is addressed on step 3, never what is sent. What lets a
-party collect or delete post — day keys (§8.2), invitation box keys
-(§15.1) — does not hang on the founding keys.
+invitations. A contact forms `K_AB` alone and hands `s_AB` and the
+renewal parts back during a restore (§13.5). The founding key is the
+identity's **founding** Ed25519 key (§4.1), on both sides and also after
+an Emergency Key Rotation: the rotated side keeps deriving its founding
+secret key from the seed, and learns the other side's founding public key
+from the first key of its rotation chain (§4.5.4). `K_AB`, and with it
+every code and the envelope tag (§4.4.3), survives the routine KEM
+rotation; an Emergency Key Rotation and a lock-out renew it.
+
+**Renewal of the pair secret (normative).** `r_1` and `r_2` are the
+**renewal parts** of the two sides, `r_1` that of the side whose founding
+key sorts first. A side that has not renewed contributes 32 zero bytes;
+while neither has, both parts are left out, and the formula is that of
+every earlier 4.2 version. A side renews at every Emergency Key Rotation
+and at every lock-out (§4.5.4, §14.4): the rotating device draws 32
+random bytes, the **renewal root** `R`, and the side's part toward each
+contact and each group pair follows from it as above; a later root
+replaces the earlier one. The root is never derived from the seed or
+from a key. It reaches the remaining own devices in their key packets
+(§14.7 Type 16) and lies in the recovery bundle (§13.3.2). For a group
+pair the parts belong to the pair, whichever group's `s_AB` it sends
+under.
+
+*Handing over.* A part travels to the peer in the signed form of the
+envelope (§4.4.3), under the new signing keys, behind the list of fixed
+neighbours (§9.2): the number of links of the sender's rotation chain
+(1 B) and the part (32 B). It rides in the announcement of the rotation
+and in every envelope to that peer until the peer has **shown** it — by
+the acknowledgement of an envelope that carried it, signed or tagged, or
+by any tagged envelope whose tag holds under the pair secret formed with
+it. There is no packet of its own. The peer takes
+a part only from the signed form, only under the signing keys it holds
+for the sender once the envelope's chain is taken (§4.5.4), only with the
+number of that chain, and only if that number is higher than that of the
+part it holds of that side; the same number with another value is
+discarded and reported. It then forms the pair secret anew, and every
+message to that party that is not acknowledged, placed ones included, is
+sealed and sent again (§9.3). The device that takes a part reports it to
+the other own devices (§14.7 Type 0, Type 6).
+
+*The switch, bounded by an event.* A part is in effect for a pair from
+the moment a side first sends it or takes it. From then on that side
+accepts a tag only under the pair secret formed with it: what is tagged
+under the previous one is discarded without acknowledgement — a message,
+an acknowledgement and an amendment alike — and its sender sends it again
+once it holds the part. Signed envelopes are read throughout. Until the
+peer has shown the part, the renewing side sends to it in the signed form
+and under the codes of the previous pair secret, and both sides register
+those codes (§8.1) beside the new ones; the previous pair secret makes
+codes and nothing else. The switch ends, on either side, once the other
+side has shown the part (above): the previous one is dropped. There is no timer. Two sides that
+renew at the same time each change their own part; both arrive at the
+same pair secret in whatever order the parts arrive, and nothing is
+negotiated.
+
+*Within 4.2 (§1.2 principle 8).* A part goes only to a peer that has
+shown the bit for signed key changes (§16.2.5), and an identity renews
+only while every remaining device of its set has sent a Type 15 (§14.3):
+an own device of an earlier version does not read the root and would
+lose every pair. Toward every other peer the pair secret stays as it is;
+the part follows with the first envelope after that peer has shown the
+bit, or after the last own device has sent its Type 15.
+
+**The price, named.** Between the rotation and the moment a contact
+takes the part, a party that holds the previous device state is to that
+contact still the identity: it can write, acknowledge, amend and name
+addresses in its name, and it can race the announcement with a chain of
+its own (a fork, §4.5.4). Toward the renewing side it is out at once.
+What a contact tagged before it took the part is not accepted and arrives
+only when it is sent again. Toward a peer of an earlier 4.2 version the
+pair secret is not renewed until that peer updates, and whoever holds a
+founding secret key and that pair's `s_AB` keeps its codes and its tag.
+A party that holds the 24 words reads the next recovery bundle and with
+it the root, the parts and the keys (§13.3.3); against it only a new
+identity helps (§14.10). What lets a party collect or delete post — day
+keys (§8.2), invitation box keys (§15.1) — does not hang on the pair
+secret.
 
 **`s_AB` for co-members who are not contacts.** Where two members of a
 group or private channel (§16.2) are not contacts of each other, `s_AB`
@@ -643,7 +744,8 @@ pair's codes change with it. Such a pair is a **group pair**, not a
 contact (§12.5): it carries only the group types of §16.2.2, never takes
 a fixed seat (§5.2) and ends when no shared group carries it. **The
 price, named:** the inviter knows `s_AB` of the pair; against it the
-pair's codes rest on `dh_AB` alone. It never learns what is sent.
+pair's codes rest on `dh_AB` alone, until either member has renewed
+(above). It never learns what is sent.
 
 **Codes.** `code(A→B, d) = first 16 B of HKDF(K_AB, "code" ‖ pk_A ‖ pk_B ‖ d)`,
 `d` = UTC day, `pk_A` and `pk_B` the founding Ed25519 keys. A code names neither side and changes every day; two codes
@@ -655,11 +757,15 @@ packets left in a post box carry the recipient's day value (§8.2).
 Packets sent to the recipient's own address (step 1) carry neither. The
 ephemeral always sits inside the sealed part.
 The prekey selection is **not** a free choice per implementation and
-does not depend on the delivery stage: a 4 B pseudorandom selector
-`SHA-256(pk_n ‖ eph_pk)` sits at the head of the sealed part regardless
-of stage (§4.6 item 2). Proof of work stands only in front of a
-deposit (§8.2) and a request (§15.5.1), never in the envelope.
-Version negotiation runs inside the sealed frame.
+does not depend on the ladder step: a 4 B pseudorandom selector
+`SHA-256(pk_n ‖ eph_pk)` sits at the head of the sealed part of every
+envelope sealed with a selector, whether against a one-time prekey or
+against the identity KEM keys (§4.6 item 2). The version byte in the
+envelope's outer header names the form: 2 — identity keys, capsule, no
+selector; 3 — selector and capsule; 4 — selector, no capsule. The
+length shows the same, so the byte tells nothing more. Proof of work
+stands only in front of a deposit (§8.2) and a request (§15.5.1), never
+in the envelope. Version negotiation runs inside the sealed frame.
 
 **Exactly one exception.** The only thing excluded from the
 per-message KEM is **Plane D frames**, which are protected under
@@ -700,8 +806,8 @@ final newKem = await generateMlKemIsolated();          // random
 Consequence: from the first routine rotation onward, the **current**
 KEM pair is not reproducible from the phrase. A plain seed restore
 recovers the founding keys; ciphertext against a rotated pair cannot
-be opened without the recovery bundle (§13). Stages 1 and 2 of the FS
-ladder (§4.6) use self-erasing keys anyway. The commitment therefore
+be opened without the recovery bundle (§13). Stage 1 of the FS
+ladder (§4.6) uses self-erasing keys anyway. The commitment therefore
 reads: **“the seed recovers the identity, not the message history"**
 (history: §13).
 
@@ -790,11 +896,12 @@ sees no device key and no device identifier that both have in common
 |---|---|---|
 | 1:1 message | **none** | The tag `HKDF(K_AB, …)` authenticates the sender symmetrically and thus post-quantum-securely; non-repudiation is deliberately given up (deniability) |
 | Group leg (pairwise) | **none** | identical to 1:1 — groups are N ordinary 1:1 deliveries (E-22) |
-| Post in a large group or channel (`K_C`, §16.2.5) | **Ed25519** (64 B), by the author's identity signing key, inside the encryption | sender attribution among members who all hold `K_C` |
-| Public object space (§16: registrations, directory entries, cases, verdicts, tombstones; system-channel reports, their +1 entries and retractions, §16.7) | **Ed25519** | the vote is an Ed25519 ring signature, the pseudonym key **must** be an Ed25519 curve point; a hybrid outer shell would secure a door next to a missing wall and would cost a factor of ~17 in storage. For system-channel reports the signer is an unregistered report pseudonym that anyone may replace with a fresh one at no cost, so a post-quantum signature would protect nothing an attacker needs (§16.7) |
-| Key continuity proof / rotation announcement (§4.5.4, §15) | **hybrid** | ditto |
+| Post in a large group or channel (`K_C`, §16.2.5) | **Ed25519** (64 B), by the author's identity signing key, inside the encryption; in a public channel (§16.3) by the author's certified author key alone (§16.2.5) | sender attribution among members who all hold `K_C`; a public channel publishes its reading material, so there a post is attributed to the channel, never to an operator's identity (§16.5 "Pseudonyms") |
+| Public object space (§16: registrations, directory entries, case heads, cases, verdicts, tombstones, and the attestations of the moderation channel under each device's witness key, §16.0; system-channel reports, their +1 entries and retractions, §16.7) | **Ed25519** | the vote is an Ed25519 ring signature, the pseudonym key **must** be an Ed25519 curve point; a hybrid outer shell would secure a door next to a missing wall and would cost a factor of ~17 in storage. For system-channel reports the signer is an unregistered report pseudonym that anyone may replace with a fresh one at no cost, so a post-quantum signature would protect nothing an attacker needs (§16.7) |
+| Key continuity proof / rotation announcement (§4.5.4, §15); distress call (§13.4.5) | **hybrid** | ditto |
 | Out-of-band invitation `cleona:2:` — binding of the invitation keys (§15.6) | **Ed25519** (64 B) | checked once, by the requester at redemption, and protects nothing but the line in transit; no third party ever verifies it later, so the reason for hybrid above does not apply. A forgery would have to be made in real time, while the line is on its way — the only gap is an active quantum-capable attacker at that moment (§15.11). Hybrid would cost 3,373 B more and double the line |
 | Update manifest (maintainer key) | **hybrid** | ditto |
+| Binary signature per platform (maintainer key), over the raw 32-byte SHA-256 of the binary (§26.6.3) | **Ed25519** and, beside it, **ML-DSA-65** as a second signature of its own (manifest fields `binSig`, `binSigPq`; invitation link `m=`, `mq=`) | the binary hash already lies in the hybrid-signed manifest, so a binary checked against a checked manifest is covered through it; the two signatures are the portable proof for a binary that travels without its manifest. `binSigPq` stands outside the signed manifest text — each entry proves itself, readers of earlier 4.2 versions pass it by, and a reader that knows it refuses a manifest copy whose entries do not hold. Whoever checks with liboqs checks both where a post-quantum signature is present. The link carries `mq=` only as text, never over NFC or QR (size). The browser assembler (§26.6.5) checks the Ed25519 signature only — against a quantum-capable attacker that path is a declared limit |
 | Plane D frames (§17.1) | **none** | AEAD under `call_key` carries per-frame authenticity |
 | Shell handshake (§4.2, §11.6) | **none** | anonymous by design: the shell protects the cover, not the content; authenticity of content comes from the envelope (§4.3) |
 
@@ -826,8 +933,39 @@ into a footnote:**
    the marks of §15.2, §9.2 and §8.1 or a tagged envelope from it, a
    group pair by the pair-tag field in its own member entry (§16.2.2) or
    a tagged leg from it, a pair from a private channel by its own signed
-   channel entry; every other peer gets the signed form. Both
-   forms are always read.
+   channel entry; every other peer gets the signed form, and so does a
+   contact during the switch of §15.5 ("Simultaneous mutual requests")
+   until it has shown that its own request is complete, and a peer during
+   the switch of §4.3 ("Renewal of the pair secret") until it has shown
+   the part. Both forms are always read.
+
+   **The tag proves the message, never a key (normative).** A tagged
+   envelope authenticates its content and its sender; it changes nothing
+   the receiver holds about the sender's keys. The KEM part and the
+   `state` of a sender address, day keys (§8.2), one-time prekey batches
+   (§4.6) and renewal parts (§4.3) are taken only where a hybrid
+   signature of the sender covers them: in the signed form, or in the
+   tagged form with a **key signature**. From a tagged envelope without
+   one the receiver keeps the address it holds and passes over the keys
+   the envelope carries.
+
+   **The key signature.** In place of `0xFFFF` the form carries `0xFFFE`,
+   the tag as above, and then Ed25519 (64 B) and ML-DSA-65 (length 2 B,
+   then 3,309 B) over `"cleona-key-statement/v1" ‖ sender address ‖
+   recipient identifier ‖ SHA-256(key fields)`. The key fields are the
+   day keys and the batch the plaintext carries, in their order on the
+   wire, and empty where the envelope announces the address alone. The
+   signature covers no content: the message stays deniable (above), and
+   the receiver holds proof only that the sender announced keys to it —
+   as the packets of first contact already give it (§15.5). A key
+   signature rides on every envelope that carries a KEM generation of
+   the sender the peer has not acknowledged yet (the rule of the chain,
+   §4.5.4), on the day-key message (§8.2) and on every envelope that
+   carries a batch (§4.6). It goes only to a peer that has shown the bit
+   for signed key changes (§16.2.5); a reader of an earlier 4.2 version
+   discards the form. A renewal part travels in the signed form (§4.3).
+   Toward a peer of 4.2.8 or 4.2.9 the receiver keeps the exceptions of
+   §4.5.4 ("Within 4.2").
 2. **The public object space is classically secured.** This is a
    deliberate trade-off from the moderation ballot-secrecy-via-ring-
    signature decision and not a consequence of the signature choice:
@@ -907,14 +1045,7 @@ master_seed (32 B) = SHA-256("cleona-master-seed-v1" ‖ entropy_32B)
 └── m/device                            → NOT seed-derived, generated locally, one set per identity (§4.4.2)
 ```
 
-**Not seed-derived:** the **shared key** of the device set (§14.4). It
-is **random**, is re-rolled on every change to the device set, and is
-wrapped individually for each remaining device. This is deliberate and
-load-bearing: precisely because it is not derivable, neither
-computation time nor prior knowledge helps a locked-out device (§14.4,
-“the exclusion is structural, not rule-based"). `inbox_key =
-HKDF(shared_key(n), "inbox")` follows from it — the address of the
-inbox, not the identity.
+**Not seed-derived:** the identity keys after their first rotation (§14.4). They are random and reach each remaining device only in its key packet (Type 16). This is deliberate and load-bearing: neither computation time nor prior knowledge helps a locked-out device (§14.4).
 
 **Invariant.** An identity with `hdIndex` set MUST have derived all
 keys deterministically at that index position. An identity with
@@ -954,7 +1085,9 @@ files/.cleona/                 (Android, app-private)
                                          #   (§22.1), and the node's own state (area `node`):
                                          #   fixed port and remembered neighbours (§11.1, §11.8),
                                          #   what this node holds for others in its post box
-                                         #   (§8.2), the key of the own address record (§11.9)
+                                         #   (§8.2), the key of the own address record (§11.9),
+                                         #   the witness key of the moderation channel
+                                         #   (§16.0)
   mycelium/
     bulk/                                # pieces held for others, lane 3 (§9.4, §21.3.3)
   update/                                # the update path (§26.6): pending-update marker
@@ -966,7 +1099,8 @@ files/.cleona/                 (Android, app-private)
       messages.db                        # the identity's database: messages, conversations,
                                          #   contacts, groups, channels, settings, calendar,
                                          #   polls, the identity's keys, the delivery layer's
-                                         #   history (area `delivery_history`) (§4.5.3)
+                                         #   history (area `delivery_history`) and its
+                                         #   one-time prekeys (area `prekeys`) (§4.5.3, §4.6)
       media/                             # attachments as <name>.cmenc (§4.5.3)
       mycelium/                          # per identity, sealed files: memory (own post box,
                                          #   contacts' delivery state, invitations), group
@@ -1012,10 +1146,8 @@ files/.cleona/                 (Android, app-private)
 **Fail-loud is normative.** `DeviceKeysStore.loadOrCreate()` and
 `loadMasterSeed()` **never** silently regenerate new keys when key
 material is present — in the device database or the keyring — but
-cannot be read. No code path creates a `db.key`; one an earlier build
-left is only read (`FileEncryption.legacyOrNull`), never written or
-replaced by a new one. The reason: silent regeneration is identity loss
-followed by unreadable data.
+cannot be read. No code path creates or reads a `db.key`. The reason:
+silent regeneration is identity loss followed by unreadable data.
 
 **Memory hygiene:** active overwriting of private keys and every KEM
 intermediate value (DH-shared, KEM-shared, IKM, message key) via
@@ -1078,11 +1210,11 @@ still exists, and writes them back from RAM. It protects against external deleti
    and `FileEncryption` would hold six times the file size in memory
    (`media_cipher.dart:20-25`, measured compiled).
 
-**The design in `docs/CRYPTO.md` remains rejected.** It placed SQLite on
-a decrypted temporary file with an encrypted flush every 60 seconds —
-that is the entire store in plaintext on disk (found in the field at
-mode `0644`) plus a 60-second loss window against zero today. The build
-chosen here has neither property, and that is why it was chosen.
+**The earlier design remains rejected.** It placed SQLite on a decrypted
+temporary file with an encrypted flush every 60 seconds — that is the
+entire store in plaintext on disk (found in the field at mode `0644`)
+plus a 60-second loss window against zero today. The build chosen here
+has neither property, and that is why it was chosen.
 
 **For form 2 the following applies:**
 
@@ -1176,7 +1308,7 @@ identity's key (§4.5.2, §21.4.2).
 
 | Type | What rotates | Trigger | Effect |
 |---|---|---|---|
-| **Routine KEM rotation** | X25519 + ML-KEM-768 of the identity | every **7 days** (`kKemRotationInterval`, `kem_generation.dart`; decided by `IdentityContext.needsRotation()`, checked at startup and every 6 h) | stage 3 of the FS ladder (§4.6) — kicks in only on total exhaustion of the prekey pool |
+| **Routine KEM rotation** | X25519 + ML-KEM-768 of the identity | every **7 days** (`kKemRotationInterval`, `kem_generation.dart`; decided by `IdentityContext.needsRotation()`, checked at startup and every 6 h) | stage 3 of the FS ladder (§4.6) — used wherever no usable one-time prekey is at hand |
 | **Shared-key rotation** | the device set's everyday key, and from it `inbox_key`; on **lock-out**, additionally the user KEM key **and the identity sig keys** | every change to the device set, plus routine hygiene | §14.4 |
 | **Emergency Key Rotation** | **all** user keys (Ed25519, ML-DSA, X25519, ML-KEM) under the same UserID | suspected compromise | §14.5, continuity proof + device quorum |
 
@@ -1187,9 +1319,12 @@ cannot open. So, with more than one device, the device that finds the
 rotation due at a collection edge rotates only if it has the smallest
 DeviceID of the set, or if the current generation is 14 days old; it
 places Type 19 `KEM_ROTATED` to each other device (§14.7) before
-announcing to contacts. A device that collects a cell it cannot open
-keeps it for up to 7 days (at most 100 cells) and opens it once the
-generation arrives; a cell that expires unopened is counted visibly.
+announcing to contacts. A device that collects a cell it cannot open —
+an envelope whose selector names no key it holds included (§4.6
+item 2) — keeps it for up to 7 days (at most 100 cells) and opens it
+once the generation or the batch of one-time prekeys it was sealed
+against arrives (§14.3); a cell that expires unopened is counted
+visibly.
 
 **Routine KEM rotation — retention of the previous keys.** The
 previous private KEM keys are retained after rotation
@@ -1228,19 +1363,41 @@ reopening this decision reopens it against that trade, not against an
 oversight.
 
 *Announcement and its mode:* the rotation is announced **pairwise** as
-an ordinary delivery under `tag(K_AB, …)`; there is no broadcast. This
-is not a cost-saving measure but mandatory: a public object would be
-third-party state about a person and would make an identity's inbox
-attributable network-wide (§14.4). **The announcement must carry the
-mode** the sender should use for follow-ups: a rotation notice
-specifies whether the recipient's liveness/secure tags are still
-valid for the new keys, so a contact does not re-derive a stale path.
-`K_AB` survives every rotation (it is derived from the **founding**
-keys, §4.3, §15.2), so the tag families are unaffected; what rotates is
-the KEM material the sealed payload is encrypted against.
+an ordinary delivery; there is no broadcast. This is not a cost-saving
+measure but mandatory: a public object would be third-party state about
+a person and would make an identity's inbox attributable network-wide
+(§14.4). The announcement, and every further envelope to that contact
+until the contact has acknowledged an envelope that carried the new
+generation, bears a key signature (§4.4.3): the new KEM part stands in
+the sender address the signature covers, and a tag under `K_AB` alone
+would let whoever holds `K_AB` announce keys of its own. **The
+announcement must carry the mode** the sender should use for follow-ups:
+a rotation notice specifies whether the recipient's liveness/secure tags
+are still valid for the new keys, so a contact does not re-derive a
+stale path. `K_AB` survives the routine rotation (§4.3), so the tag
+families are unaffected; what rotates is the KEM material the sealed
+payload is encrypted against.
+
+*Within 4.2 (§1.2 principle 8).* 4.2.8 and 4.2.9 announce their routine
+rotation under the tag, with the new X25519 and ML-KEM keys in a notice
+body signed with Ed25519 alone, and their Emergency Key Rotation under
+the tag with the chain. From a contact that has not shown the bit for
+signed key changes in a signed capability notice (§16.2.5), the
+receiver therefore also takes the KEM part and `state` of the sender
+address of a tagged envelope (a) whose notice body verifies under the
+Ed25519 key it holds and names exactly that KEM part, or (b) whose chain
+connects keys it does not hold yet; it takes that contact's day keys
+from the tagged form (§8.2); and from a group pair that has not shown
+the bit it takes them as before. A contact or group pair that has shown
+the bit never loses it. **The price, named:** toward such a peer the
+routine rotation rests on Ed25519 alone, the pair secret is not renewed
+(§4.3), and a holder of its `K_AB` can divert its post and race its
+announcements. The exceptions end with the last version of the range
+that must read 4.2.9.
 
 **Emergency Key Rotation.** The identifier is a stable anchor (§4.1):
-contacts keep the same contact, the same UserID and the same `K_AB`.
+contacts keep the same contact and the same UserID; the pair secret is
+renewed with the rotation (§4.3).
 Continuity is carried by the **rotation chain**: the founding signing
 keys, and per rotation one link in which the previous key pair signs
 `newEd25519Pk ‖ newMlDsaPk` with Ed25519 **and** ML-DSA-65
@@ -1256,16 +1413,22 @@ predecessor, and the last link ends at the address's signing keys.
 
 - **Where the chain travels:** in the announcement; in **every envelope
   to a contact until that contact's acknowledgement of an envelope that
-  carried it has arrived** (the rule of the day's capsule, §4.3); in the
+  carried it has arrived** (the rule of the capsule, §4.3); in the
   key bundle and the out-of-band line of first contact (§15.2, §15.6) and in
   request, answer and receipt. It travels inside the seal wherever there
   is one. An address whose keys hash to its identifier carries no chain.
 - **What a receiver accepts:** the keys it holds for the identifier, or
   keys a chain connects to them (without prior state: to the
   identifier); it then replaces the stored keys, and every open own
-  message to that party is sealed again against the new address. Keys
-  that are an earlier link than the ones it holds are **superseded**: the
-  envelope is discarded without acknowledgement. A chain that does not
+  message to that party is sealed again against the new address. An
+  address replaces the stored one only where a signature covers it
+  (§4.4.3, with the exceptions of "Announcement and its mode"), only
+  with a higher `state` — or with signing keys a chain connects to the
+  stored ones, whatever its `state` — and never with a `state` more than
+  24 hours ahead of the receiver's clock; a stored `state` that lies
+  further ahead counts as none. Keys that are an earlier link than the
+  ones it holds are **superseded**: the envelope is discarded without
+  acknowledgement. A chain that does not
   pass through the keys it holds is a **fork** — two successors of one
   key; it is discarded and shown to the user as evidence that the old
   keys are in other hands.
@@ -1289,19 +1452,21 @@ predecessor, and the last link ends at the address's signing keys.
   rotate. An identity whose founding secret key cannot be derived from
   the seed on the rotating device does not rotate — `K_AB` would change
   silently.
-- **`K_AB` survives every rotation** (§4.3). Contacts who missed the
-  announcement keep addressing: they receive the chain with the next
-  envelope and adopt it then. What they sealed against the old KEM keys
-  meanwhile opens for 7 days; their unacknowledged messages are sent
-  again once they hold the new address.
+- **The pair secret is renewed** (§4.3). Contacts who missed the
+  announcement keep addressing under the previous codes: they receive
+  the chain and the renewal part with the next envelope and adopt both
+  then. What they sealed against the old KEM keys meanwhile opens for 7
+  days, but is accepted only where it is signed; what they tagged is
+  sent again, like every unacknowledged message, once they hold the new
+  address and the part.
 - **The price, named.** Whoever holds the old keys can race the
   announcement (a fork, shown, not resolved — only the device quorum
-  separates the two); toward a party that never held a later key the
-  founding keys can still present themselves as this identity; with
-  `s_AB` as well, the pair's codes stay computable (§4.3). After a
-  rotation the words alone restore superseded keys; the current state and
-  the chain come from the recovery bundle (§13.3.2), and the interface
-  says so at the rotation.
+  separates the two), and is to a contact still this identity until
+  that contact has taken the announcement (§4.3); toward a party that
+  never held a later key the founding keys can still present themselves
+  as this identity. After a rotation the words alone restore superseded
+  keys; the current state, the chain and the renewal root come from the
+  recovery bundle (§13.3.2), and the interface says so at the rotation.
 
 **Contact verification and key-change detection.** Four levels per
 contact:
@@ -1325,10 +1490,11 @@ correct chain alone proves that *someone with the old key* rotated, not
 that it was the rightful owner; the device quorum is the second piece of
 evidence (§14.5).
 
-**Five deliveries can overwrite a stored public key:** restore response
-(§13), rotation announcement (above), any envelope carrying a rotation
-chain (above), contact request, and contact response (§15.4). The same
-rule applies to all five: **every path that overwrites a stored public
+**Four deliveries can overwrite a stored public key:** rotation
+announcement (above), any envelope carrying a rotation chain (above),
+contact request, and contact response (§15.4) — the last two also as a
+re-contact after a recovery (§13.5.5). The same rule applies to all
+four: **every path that overwrites a stored public
 key must trigger the check.**
 
 ### 4.6 Forward Secrecy: One-Time Prekey Pool
@@ -1364,109 +1530,168 @@ rotation window. The upper bound is **15 days** and covers exclusively
 undelivered material — typically nothing, for an active conversation.
 It is the deliberately paid price for the delivery window.
 
-**Construction.** One pool of one-time **X25519** key pairs per contact.
-The PQ half is deliberately *not* part of the pool: it is a single daily
-ML-KEM prekey per identity (§4.3).
+**Construction.** One stock of one-time **X25519** key pairs per contact
+and per group pair (§4.3), issued in batches of **B = 16**. Each batch
+carries one **ML-KEM-768** key pair of its own: the PQ half is formed
+once per batch (§4.3) — not per key, and not per day. Every key of a
+batch is random; none is derived from `K_AB` or from the seed.
 
-**Why X25519-only, not hybrid.** The reason is arithmetic, not thrift:
-an ML-KEM-768 public key measures 1,184 B, a cell carries 1,043 B. A
-hybrid prekey does not fit **singly** into a refill, a batch of 16
-measures 19.5 KB. A hybrid pool would cost **~18x** the per-message
-bandwidth (1,152 B instead of 64 B), **34x** per refill and **78x** the
-storage (7.8 MB instead of 100 KB at 200 contacts) — and it would void
-the receiver-side optimisation of §4.3, under which one decapsulation
-per cell suffices regardless of contact count:
+**Why one ML-KEM key per batch, not one per key.** The reason is
+arithmetic, not thrift: an ML-KEM-768 public key measures 1,184 B. A
+batch of 16 hybrid keys measures 19.5 KB; a batch with one ML-KEM key
+measures 1,712 B:
 
-1. The receiver publishes the public parts as a refill delivery under
-   `HKDF(K_AB, "prekey-refill", …)` as soon as **fewer than B/2 (= 8)
-   unused indices** remain for the sender in the provisioned range
-   — the counter progress `n` is visible on harvest, consumption is
-   counted pool-wide (multi-device: `PREKEY_CONSUMED`, §14.3); the
-   batch covers the next counter range. No directory, no publication to
-   third parties.
-2. The sender seals every cell against exactly one unused prekey, and the
-   receiver must be able to **name** that prekey without trial-unsealing
-   the whole batch. **The selector is the same in both modes, and it
-   carries no counter:**
+| Field | Bytes |
+|---|---|
+| round (§13.3.2) | 8 |
+| index of the batch's first key | 4 |
+| day of issue (UTC day) | 4 |
+| 16 X25519 public keys | 512 |
+| ML-KEM-768 public key | 1,184 |
+
+The issuer stores a batch before it sends its public part: a batch sent
+and then lost in a restart would be sealed against and never opened.
+The construction in three items:
+
+1. The receiver issues a batch to a contact or group pair that has
+   shown it reads batches (below, "Within 4.2") when that peer holds
+   **fewer than B/2 (= 8) unused keys** by the receiver's own count —
+   issued minus consumed, where consumed is what the receiver sees when
+   it opens — and when that peer seals to it on stage 3. No count
+   travels. At most two batches per pair are outstanding; a third is
+   not issued, and the peer seals on stage 3 until keys are consumed
+   or expire. No directory, no publication to third parties.
+2. The sender seals every envelope against exactly one key, and the
+   receiver must be able to **name** that key without trial-unsealing
+   its whole stock. **The selector carries no counter:**
 
    `sel = SHA-256(pk_n ‖ eph_pk)` truncated to **4 B**, at the head of the
-   sealed payload, bound into the AEAD as associated data. `pk_n` is the
-   X25519 public part of the prekey sealed against; `eph_pk` is this
-   cell's ephemeral public key. Since `eph_pk` is fresh per cell, `sel` is
-   **pseudorandom per cell**: two cells to the same recipient carry
-   unrelated selectors. The receiver recomputes `sel` over its unused pool
-   and matches; a false match (2⁻³² per candidate) is caught by the AEAD
-   immediately after. **The long-lived key is an ordinary candidate**, not
-   a special case — there is no "static" marker, the sender computes the
-   selector over the static public part and the receiver tries it along
-   with the pool.
+   sealed part, bound into the AEAD as associated data. `pk_n` is the
+   X25519 public part of the key sealed against; `eph_pk` is this
+   envelope's ephemeral public key. Since `eph_pk` is fresh per envelope,
+   `sel` is **pseudorandom per envelope**: two envelopes to the same
+   recipient carry unrelated selectors. The receiver recomputes `sel`
+   over its candidates and matches; a false match (2⁻³² per candidate) is
+   caught by the AEAD immediately after. **The identity KEM key is an
+   ordinary candidate**, not a special case: on stage 3 the sender
+   computes the selector over the identity's X25519 public part, and the
+   receiver tries the current and the previous generation (§4.5.4) along
+   with the stock. An envelope in the identity form (version 2, §4.3)
+   carries no selector; the receiver opens it with the current or the
+   previous generation as before.
 
-   `n` itself does **not** disappear: it stays the bookkeeping index of
-   item 1 — it is what the refill ranges `[kB, (k+1)·B)` are counted in and
-   what tells the receiver when to send the next batch. What changed is
-   that it no longer travels on the wire, and therefore no longer names
-   anything to anyone holding the cell.
+   **Which candidates.** An envelope that arrived under a code (step 3,
+   §8.1) names its pair: only that pair's stock is tried, at most 32
+   keys. An envelope that arrived directly or from a post box is tried
+   against the stock of every pair of the identity — at 200 contacts up
+   to 6,400 hashes over 64 B. An envelope that matches no candidate and
+   is not a known copy (item 3) is parked (§4.5.4).
 
-   Two things rule out an explicit `(epoch, n)` counter on the wire:
+   **No counter on the wire.** The index of a key is bookkeeping between
+   the two sides of a pair: it is what the issuer counts consumption in
+   (item 1) and what a batch names its first key by. An index in the
+   clear would be a counter that outlives the daily change of codes and
+   day values; whoever handles the packets could link what §8.1 and §8.2
+   keep unlinkable. The pseudorandom selector leaves nothing to link.
 
-   - **The receiver cannot locate `n` without cost.** The tag (§8)
-     carries no message counter, so there is no `n` to read off it;
-     locating `n` would cost additional lookup queries against the
-     delivery layer, a real, measured cost there (§9.2).
-   - **The counter would itself be a leak, and a load-bearing one.** It
-     would be cleartext (the opener is pair-agnostic and cannot blind it
-     under `K_AB`) and would run **pool-wide per recipient identity**. A
-     relay holding mailbox placements (§7, §8) would therefore see
-     `(tag, selector)` and could group **different** tags by adjacent
-     counters — clustering its holdings by recipient without holding a
-     single `K_AB`. That is precisely the linkage §10.1 declares closed.
-     For a direct or relayed placement the forwarding relay knows the
-     recipient's handle anyway, but the counter sequence would
-     additionally disclose the recipient's total volume across **all**
-     senders. The pseudorandom selector removes both problems.
+   **Price, stated in full.** 4 B per envelope, and one SHA-256 over
+   64 B per candidate at the receiver, before any scalar multiplication.
+3. **Use and retention.** A batch names its day of issue. The sender
+   seals against a key only while the batch is at most **7 days** old —
+   the retention of a post box (§8.2) — and on stage 3 otherwise. The
+   receiver deletes `sk_i` once the opened message has been handed to
+   the application and stored; a crash in between leaves the key in
+   place, which is weaker and never a loss. Unused keys, and with the
+   last of them the batch's ML-KEM secret, are deleted **15 days** after
+   issue — when the stock is read or written, not by a timer. Used
+   within 7 days and held in a post box for at most 7 more, an envelope
+   is always opened before its key is gone. A message that is sent again
+   (§9.3) is sealed again, under the same message identifier, against a
+   key that is usable then; the bytes of an earlier sealing are not
+   repeated.
 
-   **Price, stated in full.** 4 B of 1 043 B placement payload
-   (`kMaxPlaceContentBytes`) — **0.4 %**, regardless of delivery stage,
-   half of what the counter would have cost. Per-message overhead
-   without the daily capsule is 4 + 32 + 12 + 16 = **64 B**. No extra
-   cell, no extra egress, no latency. The receiver pays `N` SHA-256 over
-   64 B per incoming cell instead of one lookup, where `N` is the unused
-   pool (B = 16 per range, in practice a few dozen) — microseconds, and
-   the ordering that matters is unchanged: **a foreign cover cell is
-   still discarded before any scalar multiplication**, which is the
-   whole point of naming the prekey at all.
+   **A second copy of an opened envelope.** All ladder steps start
+   together (§7.1), so the same envelope regularly arrives more than
+   once, and its key is gone after the first. The receiver therefore
+   keeps, for 15 days, `SHA-256(envelope)` of every envelope it opened
+   against a one-time prekey, with the message identifier and the
+   sender. A copy it recognises is acknowledged again and discarded; it
+   is not parked and not counted as lost (§20.2).
 
-   Refill batches cover counter ranges `[kB, (k+1)·B)` per epoch; since
-   `n` runs unbounded, B is a pure tuning parameter (**B = 16**,
-   simulator-tunable).
+   *This is not in tension with the 7-day retention decided for the
+   previous **identity KEM keys** in §4.5.4: there, a sender may still
+   seal against the previous generation until it learns of the new one;
+   here, nothing is sealed against a batch in its second week, and that
+   week only waits for what already lies in a post box. Different
+   objects, different trade.*
 
-   The selector sits **under the seal**, so an observer still sees one
-   opaque cell of unchanged length. Naming the prekey this way costs 4 B
-   of payload, and the price is named above.
-3. The receiver deletes `sk_i` immediately after successful unsealing.
-   Unused prekeys are deleted after `delivery TTL + margin` (**15
-   days**) — retention MUST outlast the full delivery TTL, or cells
-   from days 9–14 become unopenable (silent message loss). *This is not
-   in tension with the 7-day retention decided for the previous
-   **identity KEM keys** in §4.5.4: a one-time prekey is 32 B of secret,
-   so a second week of them costs nothing worth weighing, whereas a
-   second retained KEM generation would have to be held on every device
-   of every identity. Different objects, different trade.*
+**How a batch travels.** A batch is never a delivery of its own and
+never follows a clock. It travels inside envelopes that are sent
+anyway, on the one way to send (§3.3), behind the list of fixed
+neighbours (§9.2), and only to a peer that has shown it reads batches
+(below):
 
-**Prekey-refill delivery.** A refill is itself a delivery and must
-choose a delivery stage. **Normatively, prekey refills go through the
-mailbox (delivery stage 4, Chapter 8):** a refill is not
-latency-critical (it is published ahead of exhaustion, with B/2
-headroom), and it should not be session-linkable (publishing prekeys
-on a linkable direct path leaks that a conversation is about to
-happen). The cost is the mailbox harvest cadence on the refill, which
-the B/2 headroom absorbs. A direct refill (stages 1–3) is permitted
-only as an exception when the sender is about to send directly and the
-pool is already exhausted (no headroom) — there the latency of a
-mailbox refill would block the send, so the refill goes out directly
-and accepts the one-time linkability. This is the one place where the
-choice of delivery stage meets the prekey machinery, and it is
-specified rather than left open.
+- **at first contact**, in the request and in the answer (§15.5);
+- **in the day-key message** (§8.2), when one is due and the peer
+  holds fewer than 8 unused keys, and to every such peer after a round
+  change (§13.3.2);
+- **riding along** on the first two envelopes to that peer after the
+  batch is issued — messages and acknowledgements alike (§9.2). If
+  neither confirms it, it rides again on the next envelope to that
+  peer after an edge of §8.2, and not in between. It is the same
+  batch every time, never a new one. A batch older than 7 days is not
+  sent.
+
+A batch is **confirmed** by the acknowledgement of an envelope that
+carried it, or by the first envelope from the peer that is sealed
+against one of its keys. A batch is keys: the envelope that carries it
+bears a key signature (§4.4.3), and the peer takes a batch only where a
+signature covers it; a batch under the tag alone is passed over. The
+peer takes a batch in by its round and the index of its first key; a
+batch it already holds changes nothing, nor is a batch taken that it
+held before, by round and first index, or whose day of issue is earlier
+than that of the newest batch it holds of that peer, so a late copy
+never displaces a newer batch.
+
+**The price, named.** A batch adds 1,712 B and its key signature
+3,375 B — at most five further parts — to the envelope that carries it. An envelope that carries one
+is longer than one that does not, and a forwarder or holder can tell
+the two apart (§3.5); envelopes are not padded to hide it, since that
+would put those two parts on every acknowledgement. If both envelopes
+are lost, the peer seals on stage 3 until the next edge: weaker
+secrecy, no loss.
+
+**Within 4.2** (§1.2 principle 8). The forms with a selector (versions
+3 and 4, §4.3) and the batch behind the list (§9.2) are new in this
+version. 4.2.8 and 4.2.9 park an envelope of either form unopened, and
+refuse a list that announces a batch together with the message or
+acknowledgement that carries it. Therefore:
+
+- **Every envelope is read in all three forms.**
+- **A form with a selector goes only to a peer that has shown it reads
+  one-time prekeys**, and an envelope against a one-time prekey only
+  against a key of a batch that peer issued itself. Every other peer —
+  every 4.2.8 and 4.2.9 device among them — gets the identity form as
+  before.
+- **A batch goes only to a peer that has shown it reads one-time
+  prekeys:** by its capability notice with the bit for them (§16.2.5),
+  by a batch or an envelope with a selector from it, by the mark `.p`
+  on its invitation line (§15.6), or by a first-contact request that
+  carried a batch (§15.5).
+- **An identity shows the bit only while every device of its set
+  reads the shared stock** (§14.3): a device shows that by its Type 15
+  on the own line, and a device of an earlier 4.2 version never sends
+  one. Until then the identity sends the identity form only and issues
+  no batch. A notice without the bit from an identity that showed it
+  makes a peer discard every key it holds of that identity and stop
+  issuing to it.
+
+The capability notice therefore goes, beyond the recipients §16.2.5
+names, once to every contact and group pair before the first delivery
+to it after the notice's content changed. **The price, named:** one
+message and its acknowledgement per peer and change, sent only to a
+peer the device sends to anyway; a peer it never writes to issues it
+nothing until it writes itself.
 
 **No ratchet.** A pool has no order and no chain position. A lost
 cell orphans exactly one prekey (TTL cleans it up) instead of breaking
@@ -1475,25 +1700,59 @@ design decision “per-message KEM instead of Double Ratchet — no
 session state, no desync" holds and is refined here: no ratchet is
 added, only soft, self-healing pool state.
 
-**Fallback ladder on exhaustion:**
+**Fallback ladder:**
 
 | Stage | Key | FS granularity |
 |---|---|---|
-| 1 | one-time prekey (destroyed on use) | per message |
-| 2 | medium-term prekey, daily rotation, 15 d retention | 1 day |
-| 3 | long-term KEM key (sealing directly against the 7-day-rotated identity KEM key) | rotation interval — two legitimate occasions: total exhaustion **and answering a distress call** (§13.4.3 — the recovering user's prekey pool was lost along with the devices). First contact needs no KEM stage: CR under `K_inv` hybrid, response already against the prekey batch shipped with the CR, §15 |
+| 1 | one-time prekey (destroyed on use), PQ half from its batch's capsule | per envelope |
+| 3 | identity KEM keys (rotated every 7 days, the previous generation kept 7 more, §4.5.4) | rotation interval |
 
-**Cost.** One-time prekeys are plain X25519 keys: **public 32 B,
-secret 32 B**. The ML-KEM component is a single **daily prekey** per
-identity, not part of the one-time pool. At batch B=16 and 200
-contacts, the pool occupies ≈ **100 KB** of storage, one refill is ≈
-**512 B** per batch, amortized to ≈ **32 B** per message. **B = 16**
-is a simulator-tunable value, not tied to the wire format.
+**There is no stage 2.** A medium-term key between the two would have
+to lie with every contact ahead of time — 31 days × 1,184 B = 36.7 KB
+per contact — because nothing periodic carries it there (§5.4).
 
-**FS effect in the main case:** the one-time X25519 key is destroyed
-after use, so `mk` is not reconstructable even with the daily ML-KEM
-key on hand. Only the composite attacker (CRQC **and** device access
-within the 15-day retention) falls back to daily granularity.
+**Stage 3 is used wherever no usable one-time prekey is at hand:**
+before the first batch has arrived — after a distress call (§13.4.4)
+or a restore request (§13.5.1) among them; when the stock is used up, as in a
+burst of more than 32 envelopes before a refill; when the stock is
+older than 7 days (item 3); toward a party that is not a contact or
+group pair; toward a peer that has not shown it reads one-time prekeys
+("Within 4.2");
+in both directions for an identity while a device of its set does not
+read the shared stock (§14.3); and toward peers while the identity's
+device set is not settled (§14.3). An envelope on stage 3 is never lost
+for that reason, it is sealed less finely. At first contact the
+request carries a batch where the invitation showed the issuer reads
+one, and the answer is sealed against a key of it while that batch is
+still usable (§15.5).
+
+**The price, named.** The first envelope after more than 7 days of
+silence between a pair, and its acknowledgement, are on stage 3. One
+exposed stage-3 secret covers up to 7 days of use rather than one
+envelope. Against device access alone — no CRQC is needed, both
+identity secrets lie on the device — stage 3 exposes the 14 days of
+the current and the previous generation, as before this section.
+
+**Cost.** A one-time prekey is a plain X25519 key: **public 32 B,
+secret 32 B**. A batch adds one ML-KEM-768 pair: **public 1,184 B,
+secret 2,400 B**. In storage the own stock is at most
+2 × (16 × 64 + 2,400) = 6,848 B per pair, plus 16 × 32 B of `ss_n`
+per capsule received, and the stock held of a peer at most
+2 × (1,712 + 1,088 + 16 × 32) = 6,624 B with its capsule and `ss_n`:
+at 200 contacts ≈ **1.4 MB** and ≈ **1.3 MB**; group pairs come on
+top. On the wire a batch is
+**1,712 B** per 16 envelopes, ≈ **107 B** per envelope. A contact at
+rest costs nothing: no batch is issued without consumption. **B = 16**
+is part of the batch's wire form.
+
+**FS effect in the main case:** the one-time X25519 secret is destroyed
+after use, so `mk` is not reconstructable even with the batch's ML-KEM
+secret on hand. That secret is deleted with the last one-time secret of
+its batch. Only the composite attacker (CRQC **and** device access
+while the batch's ML-KEM secret exists) falls back to batch
+granularity: at most the 16 envelopes of one pair, sealed within
+7 days. A seized sending device opens none of the envelopes it sent:
+it erased `ss_n` and `eph_sk` with each sealing (§4.3).
 
 **Groups inherit the 1:1 FS.** Since messages in groups and channels on
 pairwise legs run as one leg per member (§16.2), each leg consumes one
@@ -1517,8 +1776,8 @@ group-call topology open items (§17.5) and is not preempted here.
 
 **Limits.** No substitute for post-compromise security. The recovery
 bundle (§13) is by construction not forward-secret — and it also
-carries the **shared key** (§14.4). A compromised seed therefore opens
-not only the contact list, but the **live inbox**. That is the price
+carries the current identity keys (§13.3.2). A compromised seed therefore opens
+not only the contact list, but the **live post box**. That is the price
 for recovery working without outside help, and it needs saying. This
 is a review item (optional external crypto review, at publication
 readiness, §28).
@@ -1530,18 +1789,20 @@ readiness, §28).
 ### 5.1 Cover runs beside the traffic
 
 The cover stream is a second, independent stream. It carries nothing a
-delivery depends on. It has its own clock and its own buffer, and no code
-path connects it to the send path.
+delivery depends on, with one named exception: the small objects of the
+moderation channel that §16.5 "Feed-in" sends whole leave the device only
+inside it. It has its own clock and its own buffer, and no code path
+connects it to the send path.
 
 | Property | Value |
 |---|---|
 | cover packet size | 1200 B — identical to a full part (§11) |
 | port | the node's own data port — identical to real traffic |
-| payload | never a message, acknowledgement or user object; optionally one sealed piece of the public update, or a set of address entries (§5.5) |
-| effect of stalling, throttling or crashing | none on delivery, none on update availability |
+| payload | never a message or acknowledgement, and no user object but the moderation objects of §16.5 "Feed-in"; optionally one sealed piece of the public update, a set of address entries, a set of durable-object identifiers or one whole moderation object (§5.5) |
+| effect of stalling, throttling or crashing | none on delivery, none on update availability; a moderation object waiting to be fed in waits longer, and a stopped stream (test build) holds it back (§16.5) |
 | running | always while the node runs: on Android inside the foreground service (§12.6), on desktops while the daemon runs; on iOS only while the app runs — with the app closed there is no cover, the same documented limit as for incoming calls (§31) |
 | rate on metered mobile data | `R_metered` = 1 packet / 60 s (§5.3) |
-| reducing the empty packets | configurable on unmetered W/LAN only; update pieces and address entries keep flowing |
+| reducing the empty packets | configurable on unmetered W/LAN only; update pieces and address entries keep flowing, and so does each own moderation object to be fed in (§16.5) |
 
 **The stream always runs, and it is not a setting.** A device is a
 router: that it is alive must say nothing about the person behind it. Only
@@ -1552,16 +1813,21 @@ configuration. §3.1 stays testable in a test build, where the stream can be
 stopped.
 
 **Reducing the empty packets gives up concealment on that link.** A node
-on unmetered W/LAN may send cover only when it has an update piece or
-address entries to carry. The stream is then a carrier, not a cover: an
-observer on that link sees again **when** real traffic flows (§1.4). The
-option exists because on a local network the observer is usually the
-network itself; it never applies to metered mobile data, where the rate is
-lowered instead (§5.3).
+on unmetered W/LAN may send cover only when it has an update piece,
+address entries or an own moderation object to feed in (§16.5) to carry;
+it then carries no third-party moderation object whole. The stream is
+then a carrier, not a cover: an observer on that link sees again **when**
+real traffic flows (§1.4), and the neighbour knows a moderation object it
+receives as the sender's own. The option exists because on a local
+network the observer is usually the network itself; it never applies to
+metered mobile data, where the rate is lowered instead (§5.3).
 
 An implementation in which a real packet passes through the cover
 buffer, waits for a cover tick, or is counted against a cover budget is
-wrong regardless of how well it performs.
+wrong regardless of how well it performs. A moderation object fed in
+through the stream (§16.5) is not a real packet in this sense: it is
+public content like an update piece, and its wait for a cover packet is
+the mixing it is fed in for.
 
 ### 5.2 Timing: irregular, never a tick
 
@@ -1720,7 +1986,7 @@ the whole system run on a clock:
 |---|---|---|---|
 | keep-alive | only on a family where the node sits behind address translation or a firewall (§8.1) | as §8.1 says | measured per network (§8.1); IPv4 30 s and IPv6 60 s until measured |
 | address-record refresh | only while the node has a reachable address (§11.9) | 2–3 public relays, **not** the data port | checked hourly, written at most once per ~19 h |
-| port-mapping renewal | only while a mapping exists (§7.3) | the node's own router, local segment, **not** the data port | shortly before the lifetime the router granted lapses |
+| port-mapping renewal | only while a mapping with a lifetime exists (§7.3) | the router that granted it, **not** the data port | shortly before the lifetime the router granted lapses; a mapping without lifetime is not renewed |
 
 The second and third are clocks that touch nothing but a relay or the own
 router: while nothing changes, the record check produces no traffic at all,
@@ -1740,11 +2006,12 @@ The reason is structural: periodic maintenance traffic competes with
 delivery for the same socket, the same queue and the same budget, and a
 queue that is never empty throttles delivery permanently.
 
-### 5.5 Cover may carry update pieces, address entries and object identifiers
+### 5.5 Cover may carry update pieces, address entries, object identifiers and moderation objects
 
 A cover packet may carry, instead of nothing, one piece of the signed
-public update (§26.6.1), **a set of address entries**, **or a set of
-durable-object identifiers** (§16.0): the sender's own
+public update (§26.6.1), **a set of address entries**, **a set of
+durable-object identifiers** (§16.0) **or one whole object of the
+moderation channel** (§16.5 "Feed-in"). The address entries are the sender's own
 current addresses — one per address family it holds a socket for, marked as
 its own — and the addresses of neighbours the sender has confirmed to answer
 under exactly that address (§11.8). This adds no packet, no
@@ -1752,7 +2019,10 @@ byte and no change of timing. Neither is a delivery path: the update
 arrives without it (§3.1), and a node finds neighbours without it
 (§11.8, §11.8a). Identifiers are not a delivery path either: an object is
 fetched from the node that named it (§16.0), and a node learns the stock
-it missed by asking at an edge (§16.0).
+it missed by asking at an edge (§16.0). A whole moderation object is the
+one exception: §16.5 feeds the small objects of the moderation channel
+in only this way, so that their origin hides among the objects every
+node carries (§5.1).
 
 **Address entries are how the network learns that an address changed.**
 They are how a move reaches the open neighbours (§11.8.9) — without a
@@ -1775,13 +2045,14 @@ mapping the question has just opened.
 | `0x02` | address entries |
 | `0x04` | keep-alive: the device code (§8.1) and an 8-byte random token — only in keep-alive packets (§8.1) |
 | `0x05` | durable-object identifiers (§16.0): count (1), then per identifier 20 B — channel (1), age in hours (2), kind and size class (1), hash (16); at most 57 |
+| `0x06` | one whole object of the moderation channel (§16.0, §16.5 "Feed-in") — a registration, a vote, a report or a consumption object: length (2), then the signed object as the channel frames it, without its attestations (§16.0 "The attestation"); only an object that fits the payload |
 
 Address entries use the same codec as the board (§11.8a): the number of
 the sender's own entries (1, at most 2) and those entries, then count (1)
 and per entry type (1) + address (4/16) + port (2) + age in minutes (2); at
 most 2 + 32 entries, at most 716 B. One statement — "these devices answer under
 this address, last confirmed so many minutes ago" — has one format, not
-two. The rest of the payload is random fill, so all three kinds look alike
+two. The rest of the payload is random fill, so all kinds look alike
 on the wire. The price is one byte per packet.
 
 **A reader that does not know a content byte treats the packet as fill.** This is how a cover packet with content an
@@ -1795,18 +2066,24 @@ The four rules below hold for every kind of content alike.
    packet the Poisson clock (§5.2) has already drawn. It never creates a
    send time, never changes rate, size or destination. A stopped stream
    (§3.1, test build) sends no piece and no entry — and nothing waits for
-   one.
+   one but a moderation object to be fed in (§16.5), which waits until the
+   stream runs again.
 2. **The draw picks the neighbour, and chance picks the piece.** No node
    sends a piece to the neighbour that needs it; whichever neighbour §5.2
    draws gets a piece drawn uniformly across every object the node holds
    pieces of — never preferring its own platform, which would make the
    platform readable off the stream. **The identifiers of all system
-   channels together count as one more such object, and only while the
-   node holds identifiers younger than 24 hours;** within it, the
-   identifiers younger than 24 hours are named in turn, the youngest first
-   in each round (S426 V4). Identifiers older than that leave the stream: whoever missed
-   them asks at an edge (§16.0). A node holding no update object and no
-   young identifier sends fill.
+   channels, of the moderation channel and of the recovery channel (§16.0)
+   together count as one more such object, and only while the node holds
+   identifiers younger than 24 hours;** within it, the identifiers younger than 24 hours are
+   named in turn, the youngest first in each round (S426 V4). Identifiers
+   older than that leave the stream: whoever missed them asks at an edge
+   (§16.0). **The moderation objects a node carries whole (content byte
+   `0x06`) count as one more such object, and only while it holds one
+   younger than 24 hours;** within it the node's own vote, once cast,
+   goes first, and the others are carried in turn, its own only as §16.5
+   "Feed-in" allows. A node holding no update object, no young identifier
+   and no young object to carry whole sends fill.
 3. **Every cover packet is sealed pairwise — filled or empty.** The piece
    is public; the wrapper is secret to protect the cover, not the content.
    A wrapper that more than the two ends can open turns it into a sieve:
@@ -1836,8 +2113,10 @@ keep only their own platform's pieces and put none into their cover
 packets. Identifiers are different: an identifier says ‘I hold this
 object and hand it out’ (§16.0), and every device holds the system
 channels — a desktop up to 25 MB, a phone up to 5 MB per channel
-(§16.7) — so every device names what it holds, a phone included (S426
-V1). Naming adds no packet (rule 1).
+(§16.7) —, the part of the moderation channel §16.0 gives it and the
+whole recovery channel (§16.0), so
+every device names what it holds, a phone included (S426 V1). Naming
+adds no packet (rule 1).
 
 ### 5.6 Budget
 
@@ -1852,16 +2131,20 @@ V1). Naming adds no packet (rule 1).
 | board question and answer (§11.8a) | 2.4 KB per edge, plus 3.6 KB for the handshake with a new neighbour |
 | code registration (§8.1) | ≈ 67 KB/day per 200 contacts and 4 fixed neighbours: 28 pieces `0x24` and 28 acknowledgements `0x25`, only at the edges of §8.1 |
 | day keys for contacts (§8.2) | ≈ 1 KB per contact every 14 days, as ordinary messages |
+| one-time prekeys (§4.6) | none for a contact at rest; a batch is 1,712 B and adds at most two parts to the envelope that carries it, about once per 16 envelopes; an envelope without capsule is one part smaller; one capability notice and its acknowledgement per peer and change (§16.2.5); with more than one own device, per issued batch and per capsule taken in one own-line deposit per other own device, per edge with something to report one more, and per change of the device set one (§14.3) |
 | message over the internet (§8.1) | 7 packets each way, acknowledgement included 14 (measured: message 7879 B, acknowledgement 7779 B) |
 | shell companion packet (§11.6) | 1 packet per single-packet sending to a counterpart silent for more than 2 s, at most once until it is heard again; none in idle |
 | where-are-you (§8.1, exception) | ≈ 1,000 packets, 1.2 MB per event, at most one per contact per hour |
 | durable-object fetch (§16.0) | per fetched system-channel object ≈ 16 KB on the wire at the fetching and ≈ 16 KB at the handing node (a report of ≈ 10 KB in fountain blocks of 1041 B, question and end mark); only when an object is new or missing — see §16.7 for the volume per network size |
 | durable-object question "identifiers since T" (§16.0) | 1 packet each way when the state roots agree; otherwise at most 44 answer packets (≈ 53 KB) per system channel; only at the edges of §16.0 |
-| port-mapping request to the own router (§7.3) | 2 packets per edge, local segment only |
+| port-mapping request to the own router, NAT-PMP/PCP (§7.3) | 2 packets per edge and per address family the node has whose data port the open check (§8.1) did not find open, local segment only; none where it was found open |
+| port-mapping request, UPnP/IGD (§7.3) | only where NAT-PMP/PCP brought no mapping: 6 packets per edge in the local segment; where nothing answers, at most 24 more and up to 9 probes of limited lifetime; per device found 1 description request and at most 7 (IPv4) and 2 (IPv6) SOAP requests |
 | post in a group or channel on the shared key (§16.2.5) | computed, not measured: a short text post is one packet; the deposit at three keepers with their acknowledgements 6 packets, one nudge per member over at most two links — ≈ 7.2 KB + 2.4 KB per member in the network (N = 100: ≈ 247 KB, of which ≈ 124 KB leave the author's device); a member that was off adds 4 packets at its collection |
 | question at an edge, shared key (§16.2.5) | 1 packet each way per group or channel when the state roots agree (2.4 KB); only at start, on a network change and when the user opens the group or channel |
 | keys, shared key (§16.2.5) | a joining: one 1:1 delivery to the new member; a leaving, a removal or a change of construction: one 1:1 delivery per remaining member, once; the daily change: none |
 | keeper, shared key (§16.2.5) | per entry the deposit and its acknowledgement, and one hand-out per collecting member that lacks it |
+| moderation channel (§16.0, §16.5) | the question "identifiers since T" for one more channel at the edges of §16.0: 1 packet each way when the state roots agree, otherwise the identifiers since T — from the beginning, with the channel full (≈ 23,000 identifiers, computed from the budget, not measured), ≈ 404 answer packets (≈ 485 KB) per neighbour; the first stock of a device: every object fetched once, ≈ 3 packets (≈ 3.6 KB) per object of up to 1041 B, for a desktop with the channel full ≈ 61 MB at the fetching node and as much at the handing nodes, for a phone the part §16.0 gives it — once, afterwards only what is new; a deposit is answered by `0x99` in place of `0x91`, no packet more; an object taken from the cover stream is attested in the holder's own copy, no packet, and fetched once more, ≈ 3 packets, by a holder that knows it only from the cover stream and holds fewer than two attestations, when another node names it; a phone fetches the third-party reports, votes and consumption objects it carries for 24 hours once each; a renewal of a registration: one feed-in per pseudonym and year (beta network: per validity, §16.4 "Beta network"), carrying its first generation whole with its attestations; a case head: one small object per case and round, deposited with the case; objects carried whole (`0x06`) add no packet (§5.5 rule 1), except on a link with reduced empty packets, where each own object to be fed in sends one (§5.1) |
+| collection through the own fixed neighbour (§8.1, §16.2.5) | every packet of a collection crosses two links instead of one: the question at an edge 4.8 KB instead of 2.4 KB when the roots agree; the fixed neighbour carries the same bytes once in and once out; a relay to a fixed neighbour that does not relay: at most one packet per collection and fixed neighbour |
 
 Every packet on the data port is 1200 B (§11), whatever it carries; a
 figure in this table that counts only the payload is wrong.
@@ -2036,25 +2319,62 @@ mapping; the second gets through.
 | on success | stops immediately |
 | on exhaustion | reports failure, so steps 3 and 4 carry the packet |
 
-**Asking the own router for a way in.** Before a node asks a neighbour
-what it looks like from outside, it asks **its own router** for a
-**mapping (IPv4) and a pinhole (IPv6)** of its data port — NAT-PMP/PCP
-first, UPnP/IGD second; PCP covers both families, UPnP through IGDv2
-`WANIPv6FirewallControl` — at the
-edges of §11.8 only (start, network change), never on a timer. A mapping
-that succeeds turns a private address into a reachable one: the node then
-publishes its record (§11.9), keeps a board (§11.8a) and receives what
-others push (§5.5). A mapping that fails costs two packets in the local
-segment and changes nothing; knocking and steps 3 and 4 work as before.
+**Asking the own router for a way in.** At the edges of §11.8 only
+(start, network change), never on a timer, and **for each address family
+it has**, a node asks **its own router** for a way in to its data port:
+a **mapping (IPv4)** where it has an IPv4 address, a **pinhole (IPv6)**
+where it has a global IPv6 address, both where it has both; a family it
+does not have is not asked for. NAT-PMP/PCP comes first, UPnP/IGD
+second; PCP covers both families, UPnP through IGDv2
+`WANIPv6FirewallControl`. The router is **not** asked for a family whose
+data port the open check of §8.1 found open from outside: a forward the
+user already set at the router needs no request. It is asked for a
+family when that check found it not open or nothing that proves it
+arrived within its 5 s, or when no check could run by the end of the
+call series of that edge (no fixed neighbour outside the own segment,
+none that holds this network's registration) — so a node without
+neighbours asks at once, as before. At such an edge the grant of the old
+network is cleared first. A mapping that succeeds turns a private address
+into a reachable one: the node then publishes its record (§11.9), keeps a
+board (§11.8a) and receives what others push (§5.5). A NAT-PMP/PCP
+request that fails costs two packets per family in the local segment and
+changes nothing; knocking and steps 3 and 4 work as before.
+
+**A router that refuses is not asked again.** A refusal — a result code
+other than success, a SOAP fault — ends the request at this edge: the
+node asks that router neither again for the mapping nor for its outside
+address; its outside address it learns from a neighbour (§8.1), never
+from that router. The one question that follows a UPnP refusal is
+whether a forward to the node's own data port and address already stands
+(`GetSpecificPortMappingEntry`); if it does, the node takes it as a
+mapping without lifetime and asks that device for its outside address
+once. Without a mapping the node is reached through a neighbour
+reachable from the open network: it keeps its path to that neighbour
+open (§8.1), its invitation data name that neighbour's address (§15.2),
+its contacts reach it through its fixed neighbours (§8.1, §9.2), and it
+publishes no record of its own (§11.9). A router that does not answer is
+treated the same way at this edge; the next edge asks again.
+
+**UPnP/IGD.** The UPnP search runs in at most two rounds, and the IPv6
+pinhole uses the devices the same search found. The first round stays in
+the local segment: one search per search target as multicast and as
+unicast to the default gateway — 6 packets — and 3 s of listening. Only if
+nothing answered does a second round look for a router behind the own one:
+3 packets to each of at most 8 candidate addresses, at most 24 packets, plus
+up to 9 probes of limited lifetime that reach no host. Every device found
+costs one description request, then for IPv4 at most 7 and for IPv6 at
+most 2 SOAP requests. A failed UPnP attempt changes nothing, like a failed
+NAT-PMP/PCP request.
 
 | Property | Value |
 |---|---|
 | protocols, in order | NAT-PMP/PCP, then UPnP/IGD |
-| what is asked for | a mapping for IPv4, a pinhole for IPv6 |
+| what is asked for | per address family the node has: a mapping for IPv4, a pinhole for IPv6; both where it has both |
 | switch | on by default (§12.7) |
-| when | start and network change (§11.8) |
-| cost of a failure | 2 packets, local segment only |
-| lifetime | as granted by the router; renewed shortly before it lapses — the third clock of §5.4, local segment only |
+| when | start and network change (§11.8), per family, only where the open check of §8.1 did not find the data port open |
+| cost of a failure, NAT-PMP/PCP | 2 packets per family, local segment only |
+| cost of a failure, UPnP/IGD | first round 6 packets, local segment only; second round only if the first had no answer: at most 24 packets and up to 9 probes of limited lifetime; per device found 1 description request and at most 7 (IPv4) and 2 (IPv6) SOAP requests |
+| lifetime | as granted by the router; renewed shortly before it lapses — the third clock of §5.4, towards the router that granted it; a mapping without lifetime is not renewed |
 
 A mapping makes the **device** visible from outside — that is its purpose,
 and it says nothing about the person: the cover stream (§5.1) is what
@@ -2088,7 +2408,7 @@ person or an identifier.
 
 | Field | Bytes | Content |
 |---|---|---|
-| kind | 1 | `0x20` hand on by code, `0x21` code not known here, `0x22` hand on to an address, `0x23` where are you (`0x24` registration and `0x25` its acknowledgement have their own layout, below) |
+| kind | 1 | `0x20` hand on by code, `0x21` code not known here, `0x22` hand on to an address, `0x23` where are you (`0x24` registration and `0x25` its acknowledgement have their own layout, below; `0x26` collection relay and `0x27` relayed answer have theirs in "Collecting through the own fixed neighbour") |
 | hops left | 1 | starts at 3 (`0x23`: at 2) |
 | code | 16 | `0x20`, `0x21`, `0x23`: the code of §4.3 |
 | next addresses | 1 + n × (7 or 19) | `0x22` only: count n (1–3), then type + address + port of each next neighbour |
@@ -2111,8 +2431,8 @@ deadline (§11.6) is repeated (§11.3a), then no more until the next edge.
 
 | Packet | Content |
 |---|---|
-| `0x24` registration | kind + day (4) + piece (1) + pieces (1; bit `0x80`: the device reads a `0x25` with record key; bit `0x40`: the device reads a `0x25` with evidence byte) + count (1) + the device code (16) + count × 16 B codes |
-| `0x25` registered | kind + day (4) + piece (1), followed by the neighbour's record key (32) when the `0x24` set bit `0x80` and the neighbour writes a record (§11.9), then one evidence byte when the `0x24` set bit `0x40`: `1` if the neighbour's reachability is evidenced (§11.8a), otherwise `0` |
+| `0x24` registration | kind + day (4) + piece (1) + pieces (1; bit `0x80`: the device reads a `0x25` with record key; bit `0x40`: the device reads a `0x25` with evidence byte; bit `0x20`: the device reads list stamps (§9.2) and the keeper value of the evidence byte — with 32 pieces the low six bits are `0x20` and mean the count, the bit is then not set) + count (1) + the device code (16) + count × 16 B codes |
+| `0x25` registered | kind + day (4) + piece (1), followed by the neighbour's record key (32) when the `0x24` set bit `0x80` and the neighbour writes a record (§11.9), then one evidence byte when the `0x24` set bit `0x40`: `1` if the neighbour's reachability is evidenced (§11.8a), otherwise `0`; `3` instead of `1` when the neighbour is also a keeper (§16.2.5) and the `0x24` set bit `0x20` as well |
 
 The neighbour keeps a code until the end of the day
 after its day, at most 4,096 codes per device and 256 devices (the device
@@ -2159,20 +2479,29 @@ link within the last answer deadline), the `0x20` also goes to the last
 resort at once, in parallel to the first hop. The node of the last
 resort then sees both ends of this one signal; it learns that the two
 are in a call together, which their call traffic shows it anyway when
-it carries the call. Each such sending is reported in the log.
+it carries the call. Each such sending is reported in the log. The signed
+bundle request of a recovering device (§15.1, §13.2.1) goes the same way:
+to the last resort at once, in parallel to the first hop — after a
+recovery the one node that holds the contact's codes may be a fixed
+neighbour of the sender too (§9.2), and the first hop may hand the request
+to the lost device. The request is unsealed and names its sender anyway;
+the node of the last resort learns nothing more from it.
 
 A contact learns its peer's fixed neighbours only from the peer, sealed:
 they ride in every acknowledgement and every message the peer sends it
 (§9.2), each with the record key its node named (§8.1) where one is
 known — to a contact that showed it reads keyed lists: a keyed list from
 it, the suffix of its invitation line (§15.6), or a `0x24` with the bit
-from one of its devices. Every other peer, every group entry and the
-acceptance (§15.5) get the list without keys. A change costs no packet of
-its own; nothing about them is
-published. A list that arrives with post collected from a post box may be
-older than one already held; the next acknowledgement corrects it, and
-until then the two other addresses and the `0x21`/`0x23` path (below)
-carry.
+from one of its devices. The list stamp (§9.2) goes the same way, to a
+contact that showed it reads stamps: a stamped list from it, the second
+suffix of its invitation line (§15.6), or a `0x24` with bit `0x20` from one
+of its devices; the same holds for the list in a `0x23`. Every other peer,
+every group entry and the acceptance (§15.5) get the list without keys
+and without a stamp. A change costs no packet of its own; nothing about
+them is published. A list that arrives with post collected from a post box
+may be older than one already held; with a stamp it is not taken, without
+one the next acknowledgement corrects it, and until then the two other
+addresses and the `0x21`/`0x23` path (below) carry.
 
 **Forwarder behaviour.**
 
@@ -2214,6 +2543,39 @@ first looks up every such neighbour that came with its record key
 (§11.9); a neighbour that moved is taken at its current address and the
 message goes again (§9.3). Only when that finds nothing new does it send
 the one `0x23`, also without a `0x21` before it, under the same bounds.
+
+**Collecting through the own fixed neighbour.** A device that collects
+from a keeper of a group or channel on the shared key (§16.2.5 step 4)
+does not ask the keeper directly. It hands the question (`0x62`) or the
+fetch (`0x65`) unchanged to one of its own fixed neighbours as `0x26` —
+kind, the keeper's address (type + address + port), the inner packet —,
+sealed in the pairwise shell like every packet between the two. The
+fixed neighbour takes a `0x26` only from a device that has registered
+codes here (§11.6), sends the inner packet to the keeper as its own and
+hands every answer of that keeper back to the device as `0x27` — kind,
+the keeper's address, the answer unchanged. It keeps, for 60 s after
+the last packet of a request, the request identifier (8 B) of the inner
+packet with the device it came from, and hands an answer to the device
+whose request identifier it carries. A repeated `0x26` is not a loop
+(below): the fixed neighbour relays it again. It repeats the inner
+packet to the keeper as §11.3a says; if the keeper stays silent, it
+sends the device a `0x27` without an answer — "keeper did not answer" —,
+and so it does at once where it has no socket for the keeper's address
+family. The device then goes to the next keeper (§16.2.5 step 4) and does
+not count its fixed neighbour as failed. A fixed neighbour that is itself the keeper
+answers directly. The keeper sees the fixed neighbour's address, never
+the collector's; the question's signature covers the keeper's address
+(§16.2.5), not the asker's, so the keeper checks it as before and a
+keeper of an earlier 4.2 version answers it unchanged. The fixed
+neighbour sees its own device, the keeper's address, the channel value
+and the times — no content. A `0x26` to a fixed neighbour that has
+never answered one is not a request in the sense of §11.3a: its silence
+means only "does not relay", never "has failed", and the device tries
+its next fixed neighbour. A device none of whose fixed neighbours
+relays does **not** collect — it never falls back to asking the keeper
+directly — and shows that it cannot collect at present; it tries again
+at the next occasion of §16.2.5 step 4, never on a clock. A nudge
+(`0x68`) and a deposit (`0x60`) are unchanged.
 
 **What each node on the way sees.** The sender's neighbour sees the sender
 and the address of the recipient's neighbour; the recipient's neighbour
@@ -2258,33 +2620,53 @@ interval.
 
 **Is the family open?** A global IPv6 address says nothing about a
 firewall (§11.8a), and a carrier documents nothing. At the edges of §11.8,
-per family, the node checks instead of assuming:
+per family, the node checks instead of assuming — at most twice per
+network and fixed neighbour, each time with the same three packets; and
+once more, the first check only, each time the user presses "check now"
+in the callability assistant (§25.9):
 
-1. It opens an **untouched port**: a second UDP socket that has never
-   sent anything.
-2. From its data port it sends `0x48` to its invitation neighbour, carrying the
-   untouched port's number and 16 random bytes.
-3. The neighbour takes the address it **saw** the `0x48` come from — never
-   one the node claims — and sends `0x49` with that address, the port and
-   the 16 bytes to one other open neighbour outside its own segment.
-4. That neighbour sends `0x4A` with the 16 bytes once to the address and
-   port.
+1. **First the data port**, once the fixed neighbour has acknowledged
+   this network's registration (`0x25`; before it, the neighbour drops the
+   `0x48`): from its data port the node sends `0x48` to its fixed
+   neighbour, carrying the **data port's** number and 16 random bytes.
+2. The neighbour takes the address it **saw** the `0x48` come from — never
+   one the node claims — and sends `0x49` with that address, the port
+   number the `0x48` named and the 16 bytes to one other open neighbour
+   outside its own segment.
+3. That neighbour sends `0x4A` with the 16 bytes once to that address and
+   port number — the node's own port, not the port its router assigned to
+   the outgoing `0x48`.
 
-If `0x4A` arrives within 5 s at the untouched port, nothing in between
-needed state to let it in: the family is **open**, no keep-alive runs on
-it, and the node's reachability is evidenced (§11.8a) — it may hold a
-fixed place for others (§5.2). An open IPv6 carries for the rest of IPv4
-like a granted pinhole. If nothing arrives, the family counts as not open
-and keep-alive runs; silence is not evidence of anything else (§11.3a), and
-a second check follows at the next edge, not before a minute has passed. A
-neighbour answers `0x48` only for a device registered with it (§8.1), at
-most once a minute per device, and a helper sends at most one `0x4A` per
-target a minute; the target is always the asker's own observed address,
-so the check can neither amplify nor be aimed at a third party.
+The data port is **open** if the `0x4A` arrives within 5 s **and** the
+helper reached the data port before the data port ever sent to it — the
+evidence of §11.8a, judged below the shell. From a node the data port
+already sent to, the router may let the answer in because it knows the
+connection; such an answer proves nothing. This first check decides
+whether the own router is asked for that family (§7.3). The **second**
+check, not before a minute has passed and at an edge, uses an
+**untouched port** — a second UDP socket that has never sent anything —
+named in the `0x48` instead; if its `0x4A` arrives within 5 s, nothing in
+between needed state to let it in. It does not ask the router.
+
+If either check finds the family open, no keep-alive runs on it, and the
+node's reachability is evidenced (§11.8a) — it may hold a fixed place for
+others (§5.2). An open IPv6 carries for the rest of IPv4 like a granted
+pinhole. If nothing arrives, the family counts as not open and keep-alive
+runs; silence is not evidence of anything else (§11.3a). A neighbour
+answers `0x48` only for a device registered with it (§8.1), at most once a
+minute per device, and a helper sends at most one `0x4A` per target a
+minute; the target is always the asker's own observed address, so the
+check can neither amplify nor be aimed at a third party. **Limits,
+stated:** where the helper is a node the data port already sent to, the
+first check proves nothing and the router is asked; a router that keeps
+the data port's number for its mapping and lets anybody in on it looks
+open while that mapping lives — it cannot be told apart from a forward
+from outside; where no fixed neighbour and no helper lies in the open
+network, no check runs and the router is asked after the call series.
 
 | Packet | Content |
 |---|---|
-| `0x48` is my family open? | kind + untouched port (2) + 16 random bytes |
+| `0x48` is my family open? | kind + port (2): the data port, in the second check an untouched port + 16 random bytes |
 | `0x49` try it from here | kind + type + observed address + port + the 16 bytes |
 | `0x4A` open | kind + the 16 bytes |
 
@@ -2409,7 +2791,7 @@ the sender makes.
 | at most per day value | 100 packets |
 | deletion | only after the collector acknowledges receipt, to every holder it asked — except the public manifest entry of §26.5.4, which is read, never deleted |
 | placing ends | placed at the second `0x31`; a holder that does not answer — its transmission ended as §11.3 defines it: at the recipient's end mark, or 1.1 s after the last part, which for a single part is 1.1 s after it — is asked again (§11.3a) and, once failed, gives way to the next holder; not placed when no holder is left — never on a deadline of its own |
-| collection ends | per holder, and no holder waits for another: a holder is done when it has handed out the number it announced (`0x34`: none, `0x37`: refused) or its link has ended unanswered (§11.6). Every piece is taken over and acknowledged for deletion when it arrives. Every packet a holder sends back to a collector names the request identifier of the question that packet answers: a challenge (`0x35`) names the question it was issued for, and what is handed out, found empty or refused under that challenge (`0x33`, `0x34`, `0x37`) names the same question; answers are matched to their question by the identifier. A proof under a challenge the holder does not know is refused with the identifier left zero, and the collector matches that refusal by its value. The receipt `0x31` answers a deposit, not a question, and carries the field as zero. What a conversation still lacks is asked for the way §11.3 asks for missing parts: after a quiet period of 300 ms without a new answer from that holder the collector asks again (§11.3a) for everything still open — the question, if no challenge has come; otherwise the proofs of the values still unanswered — and the holder answers a repeated proof as it answered the first. If that brings nothing, the holder is done for this edge with what it has handed out; if it answered nothing at all, that address has failed (§11.3a) — once per holder and edge, however many questions were waiting for it. No timer runs while answers are arriving, so a slow way is never cut off. Questions to the same holder follow one another, and nothing a holder leaves unanswered delays another holder, another identity or another value |
+| collection ends | per holder, and no holder waits for another: a holder is done when it has handed out the number it announced (`0x34`: none, `0x37`: refused) or its link has ended unanswered (§11.6). Every piece is taken over and acknowledged for deletion when it arrives — except a piece that the bound of §16.2.2 ("A frame can arrive before the role it needs") does not take: its deletion is not acknowledged, it stays with the holder and is collected again at a later edge. Every packet a holder sends back to a collector names the request identifier of the question that packet answers: a challenge (`0x35`) names the question it was issued for, and what is handed out, found empty or refused under that challenge (`0x33`, `0x34`, `0x37`) names the same question; answers are matched to their question by the identifier. A proof under a challenge the holder does not know is refused with the identifier left zero, and the collector matches that refusal by its value. The receipt `0x31` answers a deposit, not a question, and carries the field as zero. What a conversation still lacks is asked for the way §11.3 asks for missing parts: after a quiet period of 300 ms without a new answer from that holder the collector asks again (§11.3a) for everything still open — the question, if no challenge has come; otherwise the proofs of the values still unanswered — and the holder answers a repeated proof as it answered the first. If that brings nothing, the holder is done for this edge with what it has handed out; if it answered nothing at all, that address has failed (§11.3a) — once per holder and edge, however many questions were waiting for it. No timer runs while answers are arriving, so a slow way is never cut off. Questions to the same holder follow one another, and nothing a holder leaves unanswered delays another holder, another identity or another value |
 | a holder answers | every `0x32` and `0x36`: with content, `0x34` or `0x37`; a holder never stays silent to a collector. A `0x30` without a valid proof of work is not a collector's request and is still discarded silently (below). A deposit with a valid proof that the holder does not take is answered `0x37`; one it already holds is acknowledged `0x31` |
 | a holder hands out | entry by entry under the flow of §11.3: an entry of two or more parts waits for the end mark of the one before it, single-part entries do not wait; what a collector did not receive it asks for again within the edge (above), and the holder hands it out again |
 | proof of work on `0x30` | `D_box` = 18 leading zero bits |
@@ -2418,16 +2800,23 @@ the sender makes.
 its **current** signing key — never from the founding key, so that an
 Emergency Key Rotation (§4.5.4) takes the post box away from whoever holds
 the old keys — and gives each contact and each group pair (§4.3) the
-public keys of the next 31 days, sealed as an ordinary message — at an
-edge (start, network change, new contact or group pair — at first contact
-the keys ride in the request and the answer, §15.5.1), when the last such
-message to that contact or pair is older than 14
-days, and at an Emergency Key Rotation to every contact regardless of
-that age. After such a rotation the identity asks under its previous day
-keys for 7 more days. A post-box packet is left under the day value: the first 16 B of
-`SHA-256(day public key)`. Holders see only day values, never a person or
-an identifier. The public manifest entry of §26.5.4 keeps its fixed public
-value and needs no proof.
+public keys of the next 31 days, sealed as an ordinary message with a
+key signature (§4.4.3) — at an edge (start, network change, new contact
+or group pair — at first contact the keys ride in the request and the
+answer, §15.5.1), when the last such message to that contact or pair is
+older than 14 days, and at an Emergency Key Rotation or a lock-out to
+every contact and group pair regardless of that age, in the signed form
+and with the renewal part (§4.3). A receiver takes day keys only where a
+signature covers them; from a peer of 4.2.8 or 4.2.9 that has not shown
+the bit for signed key changes (§16.2.5) it also takes them from the
+tagged form, the price named in §4.5.4 ("Within 4.2"). To a peer that
+has shown it reads one-time prekeys, the same message carries a prekey
+batch (§4.6) when the peer holds fewer than 8 unused keys, and after a
+round change (§13.3.2). After such a rotation the identity asks under
+its previous day keys for 7 more days. A post-box packet is left under
+the day value: the first 16 B of `SHA-256(day public key)`. Holders see
+only day values, never a person or an identifier. The public manifest
+entry of §26.5.4 keeps its fixed public value and needs no proof.
 
 **Who may collect.** Anybody who knows a day public key may leave a
 packet; only the recipient may collect it or have it deleted. A holder
@@ -2457,7 +2846,7 @@ from contacts reach the others by mirroring (§14.2).
 
 **When the recipient asks.** Once at start; again when the network
 changes; again when the user opens the application; and once when a
-device has taken over an enrolment handover (§14.6.1 step 4). When a new
+device has taken over an enrolment handover (§14.6.1 step 3). When a new
 neighbour is found (§11.8), that neighbour alone is asked. Never on a
 timer (§5.4). It asks its own
 neighbours and, among them, always each of its fixed neighbours (§5.2) —
@@ -2513,15 +2902,28 @@ on return (§9.5).
 
 Every non-ephemeral message is acknowledged by exactly one packet from
 the recipient, carrying the message identifier and the recipient's current
-fixed neighbours (§5.2, §8.1), nothing else. The list names each fixed
+fixed neighbours (§5.2, §8.1) and, where one rides along, a prekey batch
+(§4.6) — nothing else. The list names each fixed
 neighbour under an address the reader can use: to a contact inside the own
 segment its segment address, to everyone else only an address reachable
 from the open network (§15.2), with the record key where known (§11.9); a
 fixed neighbour known under no such address is left out. Ordinary messages carry the
-same list, sealed, right behind their identifier; a contact keeps the
-latest list it heard. An identity names to its contacts only fixed
+same list, sealed, right behind their identifier, and under the same rule
+a batch behind the list, only towards a peer that has shown it reads one
+(§4.6 "Within 4.2"). Towards a contact that has
+shown it reads it (§8.1), the list carries a list stamp: the time, in Unix
+seconds, at which the sending device last changed the list it names to this
+reader. A contact keeps the latest list it heard: a list with a stamp replaces
+the kept one only when its stamp is later than the kept stamp — also from a
+copy already received, so that a message sent again after the sender moved
+(§9.3) brings its new fixed neighbours, while a late copy never turns the
+list back. A list without a stamp counts only from the first copy of its
+message or acknowledgement. An identity names to its contacts only fixed
 neighbours that are its own contacts, otherwise the invitation neighbour — a
-friend of one identity is never named to the contacts of another.
+friend of one identity is never named to the contacts of another. A list that
+would name to a contact only that contact's own device names the invitation
+neighbour besides: should that device be lost, the recovering device's signed
+bundle request (§13.2.1) would otherwise reach only the lost place.
 Twin-sync deliveries (§14.7) carry no acknowledgement; placed (§8.2) is
 their final observation. A post in a group or channel on the shared key
 carries none either: its nudges are not acknowledged, and placed with
@@ -2532,7 +2934,7 @@ device.
 | Property | Value |
 |---|---|
 | kind | `0x11` |
-| content | the 8-byte message identifier; count (1) + up to three addresses, type + address + port each (≤ 58 B) |
+| content | the 8-byte message identifier; count (1; bit `0x80`: record keys follow, bit `0x40`: list stamp follows, bit `0x20`: a prekey batch follows, bit `0x10`: a renewal part follows) + up to three addresses, type + address + port each, with bit `0x80` each followed by a key flag (1) and, with flag 1, the record key (32) + the list stamp (4, Unix seconds, big endian; only with bit `0x40`) + the prekey batch (1,712 B, §4.6; only with bit `0x20`) + the renewal part (the number of links of the sender's chain, 1 B, and the part, 32 B, §4.3; only with bit `0x10`, only in the signed form) — ≤ 58 B, ≤ 157 B with keys, 4 B more with the stamp, 1,712 B more with a batch, 33 B more with a renewal part |
 | sealed to | the original sender |
 | authenticated by | the recipient's pair tag inside the seal (§4.4.3); signed only towards a peer that has not shown it reads the tag (§1.2 principle 8) |
 
@@ -2545,8 +2947,8 @@ third party (§4.4.3).
 | Situation | Behaviour |
 |---|---|
 | acknowledgement from a party other than the addressee | discarded, reported as discarded |
-| acknowledgement for an unknown identifier | discarded, not raised as an error |
-| duplicate acknowledgement | ignored |
+| acknowledgement for an unknown identifier | discarded, not raised as an error; a batch it carries is taken first |
+| duplicate acknowledgement | ignored, except that a list with a later list stamp is kept (above) and a batch it carries is taken |
 
 The acknowledgement takes the way the message came; it is left in a post
 box only when the message was collected from one.
@@ -2587,11 +2989,14 @@ counts.
 
 **A placed message that is not collected.** Placed (§8.2) is final for
 the delivery layer: a placed message is not sent again at an edge, not
-placed a second time and not closed as `failed`. The one exception is an
-emergency key rotation (§4.5.4): what is not acknowledged — placed
-messages included — is sealed anew with the new keys and sent again,
-placing included; the copy with the holders was sealed against keys that
-may be in the hands of whoever forced the rotation. Holders keep it for
+placed a second time and not closed as `failed`. The exceptions are an
+emergency key rotation (§4.5.4) and the loss of the one-time prekeys a
+message was sealed against — a batch of a higher round (§4.6) or a
+restore request (§13.5.1): what is not acknowledged — placed
+messages included — is sealed anew with the keys held then and sent
+again, placing included; the copy with the holders was sealed against
+keys that may be in the hands of whoever forced the rotation, or that
+are gone. Holders keep it for
 7 days; after that it lies with nobody but its sender, in the
 conversation in the sender's message store, and reaches its recipient
 through the recipient's request (§9.5). The copy kept for sending again
@@ -2602,13 +3007,29 @@ the old one is closed as `failed`. In a group or channel, a retry sends
 again only the legs that failed, each under its own identifier, to the
 members they were sent to; the message is not closed and no other member
 receives anything — a member that holds the identifier already drops the
-copy and acknowledges it again (§9.2). A file is never sent again: when its
-transfer fails it is `failed` at once, with its reason, at the sender and
-the recipient (§9.4). The one exception is an image: a recipient
-that finds it incomplete because the pieces it kept are lost asks the
-sender once for the missing stripes; the sender places only those on
-lane 3. If that fails too, or the sender no longer holds the image, the
-image is `failed`. Video, audio and other files are never asked for again.
+copy and acknowledges it again (§9.2). A file is never sent again as a new
+message: when its transfer fails it is `failed`, with its reason, at the
+sender and the recipient (§9.4) — when the collection at the recipient
+fails, only after the one request below. A recipient whose collection of
+a file ended without the object — incomplete, or every holder with
+nothing — asks the sender once by itself for the stripes not on its
+disk, at the moment the collection ended and through the delivery ladder;
+not after `TTL_media`, and not for a file displaced or abandoned. The
+sender, if it still holds the file unchanged, places only those stripes
+on lane 3 and sends the holder list to the asking party alone; the
+recipient collects from the new and the earlier holders. If that
+collection fails too, or no holder list arrives within the application's
+limit — 20 minutes plus the time the sender needs at `R_bulk` (§9.4) for
+the asked stripes, a one-time limit started with the request that sends
+nothing but the abort of §9.4 — the file is `failed`; a holder list that
+arrives later is still collected. A received file that failed so offers
+the user to request it again; each tap sends exactly one such request,
+and nothing is asked without a tap. The sender answers every request of
+a party of the transfer; where it no longer holds the file — a voice
+message gives up its own copy with its record — it answers "given up by
+the sender". A sender of 4.2.9 or older answers only the first request,
+and only for an image; for any other file it answers "given up by the
+sender", and a later request it leaves unanswered.
 
 ### 9.4 Large payloads — three lanes for media
 
@@ -2647,7 +3068,8 @@ therefore under the hybrid seal of §4.3; this is what keeps media
 content post-quantum sealed on every lane. `K_T` is never derived from
 `K_AB`: a derived key would inherit the classical-only exchange of
 `K_AB`, would give no forward secrecy because `K_AB` survives every
-rotation (§4.5.4), and would let whoever holds `K_AB` test whether a
+ordinary rotation and is renewed only at an Emergency Key Rotation or a
+lockout (§4.3, §4.5.4), and would let whoever holds `K_AB` test whether a
 guessed object was sent. A group transfer draws one `K_T` and hands it
 to each member over that member's own leg — encode once, place once.
 On the shared key (§16.2.5) `K_T` travels inside the post under `K_C`,
@@ -2714,8 +3136,9 @@ holder that leaves it unanswered for 1.1 s (§11.3) again from the
 first missing stripe, and from then on only that way. When every named holder has closed its pass and stripes are still
 missing, the recipient asks again at once for the stripes still missing — the loss rule of §11.3
 driven by the holders' end marks, not by a clock; when such a request and
-its repeats (§11.3a) bring no new complete stripe the file is `failed`, incomplete (x of y
-stripes). A holder that sends no end mark leaves the next moment of §8.2
+its repeats (§11.3a) bring no new complete stripe the collection has
+failed, incomplete (x of y stripes), and the recipient asks the sender as
+§9.3 says; only when that fails too is the file `failed`. A holder that sends no end mark leaves the next moment of §8.2
 to ask. Stripes already complete are kept on the recipient's disk,
 encrypted, up to 256 MiB, so that a restart asks only for the rest. Knowing the
 identifier is enough to collect: it follows from `K_T`, which only the
@@ -2758,7 +3181,7 @@ waiting message is then delivered and shown after the file.
 the recipient; consent missing; too large; incomplete (x of y stripes);
 holders gone or expired; given up by the sender. Sender and recipient show
 the same reason. Either end that gives a file up after its announcement
-tells the other in one ordinary message (`MTV3_MEDIA_ABORT`: identifier,
+tells the other in one ordinary message (`MT_MEDIA_ABORT`: identifier,
 reason, x of y stripes), so both show the same reason.
 
 **Why Reed-Solomon and not a rateless code.** A rateless code needs
@@ -2829,6 +3252,11 @@ acknowledges every packet (§9.2) and reports the messages as delivered. Its own
 **Bounds.** One open request per party; one answer per party and named
 moment, a moment in the future refused; nothing from before the pair or
 the membership existed (§20.2).
+
+**Restore.** After a recovery the same request carries a restore mark;
+what the party then sends in addition — the requester's own messages,
+the newest 10 per conversation first, the rest on request — is stated in
+§13.5.
 
 ## 10. Sybil and censorship resistance
 
@@ -3106,14 +3534,14 @@ from here rather than choosing one:
 |---|---|
 | 0x01-0x0F | first contact (§15) |
 | 0x10-0x1F | messages (§9) |
-| 0x20-0x2F | handing on by code (§8.1): `0x20`–`0x23` |
+| 0x20-0x2F | handing on by code (§8.1): `0x20`–`0x23`; collecting through the own fixed neighbour (§8.1): relay `0x26` (keeper address ‖ question or fetch), relayed answer `0x27` (keeper address ‖ answer) |
 | 0x30-0x3F | post box (§8.2) |
 | 0x40-0x4F | public-address discovery and knocking (§7.3); board question `0x43` and answer `0x44` (§11.8a); keep-alive measurement `0x45`–`0x47` and open check `0x48`–`0x4A` (§8.1); who are you `0x4B`, answer `0x4C` (§11.8) |
 | 0x50-0x5F | media (§9.4): announcement `0x50`, fragment `0x51`, hold `0x52`, held `0x53`, collect `0x54` (identifier ‖ optional first missing stripe, or first stripe ‖ bitmap of the missing ones), nothing here or end of pass `0x55` (identifier ‖ optional fragments sent); stream (§17.6): ask `0x56`, cookies or refusal `0x57`, join `0x58`, frame `0x59`, missing `0x5A` (the recipient's lists; the sender's end of pass) |
 | 0x60-0x6F | groups (§16.2) — shared key (§16.2.5): hold `0x60` (channel value ‖ collect public key ‖ generation public key ‖ author key with its certificate ‖ signature ‖ entry ‖ proof of work on the first deposit under a value), held or refused `0x61`, question `0x62` (channel values ‖ state root ‖ collect public key ‖ generation public key ‖ signature), same `0x63`, list of entry hashes, each with the kind of its entry, `0x64`, fetch `0x65`, entry `0x66`, end of pass `0x67` (number handed out, or nothing here), nudge `0x68` |
 | 0x70-0x7F | update (§26.6.1) |
 | 0x80-0x8F | enrolment of an own device (§14.6.1) |
-| 0x90-0x9F | durable objects (§16.0): deposit `0x90`, deposit acknowledged `0x91`, fetch `0x92` (identifier ‖ optional fountain state), object piece `0x93`, not held here or refused `0x94`, question "identifiers of channel K since T" `0x95` (channel ‖ T ‖ own state root), answer `0x96` ("same", or a list of identifiers in the codec of §5.5), question "crash fingerprint known?" `0x97`, answer `0x98` (head of the group, or "unknown", §16.7) |
+| 0x90-0x9F | durable objects (§16.0): deposit `0x90`, deposit acknowledged `0x91`, fetch `0x92` (identifier ‖ optional fountain state), object piece `0x93`, not held here or refused `0x94`, question "identifiers of channel K since T" `0x95` (channel ‖ T ‖ own state root), answer `0x96` ("same", or a list of identifiers in the codec of §5.5), question "crash fingerprint known?" `0x97`, answer `0x98` (head of the group, or "unknown", §16.7), deposit attested `0x99` (moderation channel, §16.0 "The attestation") |
 | 0xA0-0xFF | free |
 
 The calls of §7.2 are not in this table: it has its own socket on
@@ -3132,6 +3560,7 @@ could see it while each module was built on its own.
 | sealed envelope | anyone | opened; an envelope that does not open is discarded silently |
 | neighbour call, search call and their answers | the local segment only | §7.2 |
 | forward request | anyone | §8.1, subject to hop count and loop memory |
+| collection relay `0x26` | a device that has registered codes here | §8.1 "Collecting through the own fixed neighbour"; a repeat is relayed again, not refused as a loop |
 | post box: hold | anyone | §8.2, subject to the per-day-value cap |
 | post box: collect and delete | the recipient, proven by a signed challenge (Ed25519) | §8.2 |
 
@@ -3364,6 +3793,11 @@ stands under both.
   counterpart has been silent for more than 2 s adds one empty sealed packet
   behind its first single-packet sending, so that a restarted counterpart
   holds two.
+- **The replaced key still opens.** When a handshake replaces the link of a
+  counterpart, the receive key it replaced still opens packets from that
+  counterpart until the first packet arrives under the new one; a packet
+  that opens only under the replaced key renews nothing and moves no
+  address (§11.8.6).
 - **At most 64 links** are held; the one used longest ago gives way.
 
 #### 11.8.8 Fixed neighbours and the open set
@@ -3561,7 +3995,7 @@ Exactly the four states of §9.1, and nothing that needs explaining:
 | `resting` | pending mark | — |
 | `in transit` | single mark | — |
 | `delivered` | double mark | — |
-| `failed` | warning mark and its reason | retry — not for a file (§9.3) |
+| `failed` | warning mark and its reason | retry; for a received file whose collection failed after its request, "request again" (§9.3) |
 
 A recipient who is offline is shown as `in transit`, not as an error.
 
@@ -3653,48 +4087,49 @@ on metered mobile data (§5.3).
 ### 13.0 An Edge Case, Not Normal Operation (Reading Note)
 
 **The most important sentence of this chapter comes first, because it frames
-everything that follows: replacing a device is not a recovery case.**
+everything that follows: entering the words on a device never ends another
+device.** A device on which the 24 words are entered is a further device of
+the user (§14.6) — as long as one of the user's devices lives. A previous
+device stops only when a device of the user locks it out (§14.4).
 
 If a device breaks, is stolen, or is replaced, that runs as an ordinary
-device-set change under §14.4: the new device receives the Shared Key wrapped
-by one of the living devices (**adding**), after which the old one is
-**locked out**. No distress call, no recovery box, no network operation
-involving strangers, no involvement of contacts beyond the pairwise
-announcement that is due anyway.
+device-set change under §14.4: the words are entered on the new device, it
+receives the identity keys in the handover of one of the living devices
+(§14.6.2) (**adding**), and the old one is **locked out** — from the new
+device or from any other. No distress call, no recovery box, no network
+operation involving strangers, no involvement of contacts beyond the
+pairwise announcement that is due anyway.
 
-**The decision a fresh install must make.** When Cleona is installed fresh
-and the user does *not* create a new account but enters a recovery phrase,
-the first thing to establish is whether **other devices already exist under
-that phrase**. The fresh install reads the recovery bundle (§13.3.1):
+**What a fresh install does.** When Cleona is installed fresh and the user
+does *not* create a new account but enters the words, the fresh install
+reads the recovery bundle (§13.3.1):
 
-* **The bundle carries an open enrolment window** → this is *not* a
-  recovery case. The device asks to be added (§14.6.1) and waits for the
-  approval on the existing device; the data is completed from the same
-  identity running there. No distress call, no recovery box, no
+* **A bundle of a 4.2 version that adds devices** → a living device exists.
+  The device asks to be added (§14.6.1); the first living device that
+  receives the request hands over without asking its user and every own
+  device shows the new device. No distress call, no recovery box, no
   involvement of contacts.
-* **A bundle younger than 7 days without a window** → the device asks the
-  user whether the previous device still exists. If so, the user opens the
-  window there; if not, the user chooses recovery explicitly, told that a
-  recovery retires every previous device: it ends with an Emergency Key
-  Rotation (§13.6), and a previous device that finds the newer bundle
-  removes the identity (§13.3.4). Where the previous device cannot open a window, the interface
-  says so and names recovery as moving the identity to this device.
+* **A bundle of an earlier 4.2 version** (§14.6.1 "Within 4.2") → the device
+  says that the previous device runs an earlier version and must be updated
+  before a further device can be added; it offers to lock that device out
+  instead (§14.6.1 "Locking out from the waiting device").
 * **No bundle** → **this is the recovery case.**
   The data is rebuilt from the chats with the contacts, groups and channels
   the user was a member of.
 
-Until the bundle is found or the user chooses recovery, the fresh install
-searches for the bundle only and collects no post of the identity — a
-device that collected and deleted it would take it from a living device
-that never sees it. An unsuccessful search is not an error (§13.2.3): the
-interface says the search is running, points to opening the window on
-another device, and offers recovery. "No bundle" is never concluded
-automatically; the recovery case begins with the user's choice.
+Until the handover arrives or the user locks the previous device out, the
+fresh install searches and waits only and collects no post of the
+identity — a device that collected and deleted it would take it from a
+living device that never sees it. An unsuccessful search is not an error
+(§13.2.3): the interface says that it waits for the user's other device and
+offers to lock it out. "No bundle" is never concluded automatically; the
+recovery case begins with the user's choice.
 
-The real recovery case is therefore exclusively: **all devices gone.**
-House fire, theft of the entire household, loss while traveling without a
-second device. This is the case the 24-word phrase exists for, and this is
-the case this chapter is written for.
+The real recovery case is therefore exclusively: **all devices gone, for
+longer than the bundle lives** (§13.3.4). House fire, theft of the entire
+household, loss while traveling without a second device. This is the case
+the 24-word phrase exists for, and this is the case this chapter is
+written for.
 
 **Identities are not recovered one at a time.** Every identity is
 HD-derived from the master seed, so the phrase brings all of them back
@@ -3724,9 +4159,12 @@ degrees of frugality.
 values only the seed yields, with the holders of §13.3.1; it is one
 deposit, split on the wire (§11.2), and takes no media lane — lane 3
 needs an announcement naming the holders, and a device after a total
-loss has nobody to receive one from. The distress call and the restore
-broadcast (§13.4, §13.5) are not yet restated for the post box of §8.2
-(Appendix C).
+loss has nobody to receive one from. The distress call (§13.4) is an
+object of the recovery channel of the durable-object class (§16.0);
+a contact answers it with a first-contact request left in the post
+box (§15.1). The history comes back as the
+catching-up of §9.5 with a restore mark (§13.5), between the two parties
+of each pair.
 
 ---
 
@@ -3806,13 +4244,13 @@ about persons (§23).
 | Tag Family | Root | Available After Seed Entry? |
 |---|---|---|
 | Recovery bundle line (§13.3) | Seed | **yes** — fully |
-| Distress-call and return-path line (§13.4) | Seed | **yes** — fully |
+| Distress-call tag, body key and signature (§13.4) | founding keys (seed) | **yes** — fully |
 | Identity marker (§13.7) | Seed | **yes** |
 | Old inbox line `σ_B = HKDF(inbox_key, epoch)` | Shared Key (random, §14.4) | **no** without a bundle — yes with a bundle |
 | Own device tags `HKDF(K_own, "device" ‖ deviceId ‖ n)` (§14.1) | Shared Key | no — and moot, since no second device exists |
 | Invite family `tag_I(i,e) = HKDF(K_inv(i), "cr" ‖ e)` (§15.3.2) | `invite_root` **plus** the local counters `g_inv` / `Highwater` | **only with a bundle** (K-7, §15.3.3) |
 | **Pairwise tags `HKDF(K_AB, …)`** | founding keys of **both** sides (§4.3) | **no** — the other side is unknown |
-| Receipt, prekey-refill, group-leg tags | all from `K_AB` | **no** — same root |
+| Receipt, group-leg tags | all from `K_AB` | **no** — same root |
 | Object-space families (§16) | public | yes, but with no bearing on one's own traffic |
 
 **The core statement.** The recovering user can **harvest not a single
@@ -3832,11 +4270,15 @@ The bundle contains the current signing key (§13.3.2); the day keys of
 the last 7 days follow from it (§8.2), and the recovering device asks its
 former fixed neighbours, which the bundle names, for the post still lying
 under them — at the takeover and at every collection edge after it
-(§8.2), until each restored contact is anchored by its first envelope, at
-most 7 days. For the contacts nothing changes at first: they keep writing
-to the same day values and leaving post with the former fixed neighbours,
-and their messages arrive. A contact's address is
-taken from its first envelope that proves its UserID (§4.1); its `s_AB`
+(§8.2), until each restored contact is anchored by its first envelope or
+by its key bundle, at most 7 days. For the contacts nothing changes at
+first: they keep writing to the same day values and leaving post with the
+former fixed neighbours, and their messages arrive. A contact's address is
+taken from its first envelope that proves its UserID (§4.1) or from its
+key bundle (packet 1 of §15.1) answering the signed bundle request
+(§15.1) — asked at the takeover, after a restart while the contact still
+waits, and at the first sending to it, once per contact and run, never
+repeated, on no timer; its `s_AB`
 comes from the bundle. At the takeover the recovering device forms `K_AB`
 and the codes of every restored contact from the bundle (§13.3.2) and
 registers them (§8.1) with its fixed neighbours and with the former fixed
@@ -3847,10 +4289,27 @@ packet under its code then reaches the recovering device as after a move
 then its post reaches the recovering device through the post box (above);
 and a `0x23` under such a code is its own.
 
-**During recovery, rotation is explicitly not performed.** The reason is
-given in §13.6: a rotation in the middle of the process would have the
-effect that every contact not yet reached would deliver into an inbox
-nobody reads anymore.
+Each group and channel of the bundle is set up again as it stood —
+joined, with its owner, creation time, settings and, where the bundle
+names them, epoch and members (§16.2.2). A co-member of a group or private
+channel who is not a contact becomes a pair again from the bundle: its
+`K_AB` and codes are formed from its founding key, the `s_AB` of each
+shared group or channel and the renewal parts the bundle carries (§4.3,
+§13.3.2) and registered like a restored contact's,
+and its address is taken from its first envelope that proves its UserID
+or from its key bundle answering the signed bundle request (§15.1),
+asked as for a contact (above). Once it is anchored, it is asked with the restore request (§13.5.1). A
+group or private channel on the shared key (§16.2.5) is read again only
+once its keys are back: the restore request to the owner brings them
+(§16.2.5 "Catching up and restoring"), and the device holds it unread
+until then. A public channel is subscribed again by its
+identifier from the directory (§16.3). The owner of a public channel
+takes its channel key back from the bundle, draws the next generation
+(§16.2.5) — the keys of the previous one never left the lost device — and
+renews its directory entry with it (§16.3).
+
+**The bundle is taken over without a rotation only where no device is locked out**: a takeover with a
+lock-out rotates at once (§13.6).
 
 #### 13.2.2 Without a Bundle: New Inbox, Old Content Lost
 
@@ -3864,7 +4323,9 @@ previous device that never rotated holds the same keys and day values
    the previous day values stays where it lies — the device could open
    none of it, and it may belong to a device that still lives or to a
    bundle found later (§13.2.1),
-3. reaches contacts again by contact rebuild (§13.5.5) or by a bundle
+3. issues the distress call of each identity it restores (§13.4.3),
+4. reaches contacts again through the answers to the distress call
+   (§13.4), by re-contact or contact rebuild (§13.5.5), or by a bundle
    found later (§13.3.2: the copy furthest along the chain decides).
 
 **Declared loss, without sugarcoating:** whatever still lay unharvested in
@@ -3943,20 +4404,27 @@ inbox.
 | **current identity sig SKs** (Ed25519 + ML-DSA-65) + continuity chain | these too rotate on lock-out and are not seed-derivable (§14.4); the chain evidences founding → current key | ~4.5 KB + chain |
 | per contact: founding Ed25519 pubkey | `K_AB` derivation (§4.3) | 32 B |
 | per contact: `s_AB` | forming `K_AB` and the codes (§4.3) | 32 B |
+| per contact and group pair: the number of the own renewal part in effect; the peer's part with its number, where the peer has renewed; during a switch the previous own part | forming `K_AB` after a renewal, and the codes under which a peer that has not shown the part is still reached (§4.3) | 1 B, + 33 B, + 33 B |
+| renewal root with the number of its rotation | the own parts follow from it (§4.3) | 33 B |
 | per contact: its fixed neighbours | step 3 at once (§8.1) | ≤ 57 B |
 | own fixed neighbours | where the own post lies (§8.2) | ≤ 57 B |
 | time of placement | of several copies, the one whose keys are furthest along the rotation chain (§4.5.4) wins, among copies with the same keys the newest; copies whose chains fork are shown to the user and none is taken | 8 B |
 | per contact: display name + verification level | UI continuity, key-change detection (§15.7) | ~40 B |
 | per contact: deletion marker / block state | prevents deleted contacts from resurrecting via recovery (§15.9) | 1 B |
 | `g_inv`, `Highwater` of the invite line | closes K-7 (§13.10.3, §15.3.3) | 8 B |
-| prekey pool identifier (current state) | basis for pool invalidation (§13.4.4) | 4 B |
+| prekey round (current state) | the restored identity issues its batches under a higher round (§4.6, §13.5.1) | 8 B |
 | own `identity_index`, name + `active` flag | self-declaration of the identity; a deleted index keeps a minimal bundle with `active = false` while a higher index lives — the list as a whole arises from the derivation run (§13.7) | ~50 B |
-| group/channel roster (IDs + member UserIDs) | rebuilding the sphere | variable |
-| enrolment window end (`enrolment_open_until`), present only while open | tells a fresh install that this is an addition, not a recovery (§13.0, §14.6.1) | 8 B |
+| per group: identifier, name, owner, creation time, membership epoch, members (UserID + role) | the group is set up again as it stood (§16.2.2); without owner, creation time and epoch it cannot be | ~60 B + 33 B per member |
+| per co-member of a group or private channel who is not a contact: founding Ed25519 pubkey, per shared group or channel the `s_AB` its inviter drew, its fixed neighbours | `K_AB` and the codes of the pair (§4.3) — without them the pair cannot be reached and §13.5.1 cannot ask it | 32 B + 32 B per shared group or channel + ≤ 57 B |
+| per channel: identifier, name, owner, creation time, membership epoch, own role, public or private, adult flag, language, category; for a private channel where the device is owner or admin its members (UserID + role); for a public channel the device owns, the secret key of `CreatorPubKey` (§16.3) | the channel is set up again as it stood (§16.2.2, §16.3) | ~88 B (+ 33 B per member held, + 32 B per own public channel) |
+| lock-out link (8 B: the number of the rotation-chain link from which the keys come from a device outside the previous set, §13.6; zero when there is none; formerly the enrolment window end) | a previous device learns it was locked out, however long it was off (§13.3.4) | 8 B |
+| locked-out devices (per entry DeviceID 16 B + day 4 B, each kept 1 year) | a device locked out while it was off longer than the 7 days of Type 11 learns it at its next renewal (§13.3.4) | 20 B per entry |
 
 Order of magnitude **per identity**: ~196 B per contact → **~39 KB** for
 200 contacts; **~46 KB** with the identity's own current key state
-(KEM-SK + sig SKs + chain), **~50 KB** with rosters. It is one post-box
+(KEM-SK + sig SKs + chain), **~52 KB** with groups, channels and their
+pairs (ten groups of 20, half of the members no contact, ten channels).
+It is one post-box
 deposit (§13.0), about 44 parts on the wire per holder; its redundancy is
 the three holders (§8.3), not a code. Secondary identities are typically
 contact-poor — their bundle sits correspondingly far below these figures. The key state is a constant item (it does not
@@ -3973,8 +4441,7 @@ of the three holders. All it would have bought is that the
 contact's current KEM key instead of their long-term key (§4.6 stage 3).
 Everything else — current pubkeys, prekey batch, profile data, history —
 comes from the contact: its current keys with its first envelope,
-the history from the contact's response once §13.5 is restated
-(Appendix C). A small security gain at 30 times the
+the history with its answer to the restore request (§13.5). A small security gain at 30 times the
 cost, at a point every user pays permanently.
 
 #### 13.3.3 Sealing — and the Missing Forward Secrecy
@@ -3985,7 +4452,7 @@ The bundle is sealed **symmetrically**, with a key from the seed:
 This immediately follows the commitment from §4.6: **by construction, the
 recovery bundle is not forward-secret.** Whoever obtains the seed and has
 archived its holders (§8.2) can read every bundle within the archive
-window, and with it the complete contact list **and the Shared Key**. This
+window, and with it the complete contact list **and the current identity keys**. This
 is not an implementation deficiency but the definition of the matter: a
 backup that the seed alone is meant to open cannot have a key the seed does
 not contain.
@@ -3998,11 +4465,12 @@ post-box packet: without the seed, the attacker cannot compute
 7-day retention — but it renews with every bundle renewal, so it
 applies, in effect, permanently to whichever state is most current.
 
-Because the bundle also carries the Shared Key, a compromised seed opens
-not only the contact list but also the **current inbox** (§4.6). This
+Because the bundle also carries the current identity keys, a compromised seed opens
+not only the contact list but also the **current post box** (§4.6). This
 does not fundamentally change the risk picture — whoever has the seed can
-perform a recovery anyway and have the history delivered via §13.5 — but
-it shortens the path from “elaborate takeover with a visible warning" to
+enter it on a device of its own, which a living device then adds without
+asking its user (§14.6.1), with the history of that device (§14.6.3) — but
+it shortens the path from “a further device every own device shows" to
 “silent eavesdropping."
 
 #### 13.3.4 Renewal, Carrier Set, Failure, and Hard Limit
@@ -4022,22 +4490,37 @@ it shortens the path from “elaborate takeover with a visible warning" to
   days old or older.** The bundle lives 7 days (§8.2); a device with an
   edge at least every 4 days keeps it alive. There is no timer (§5.4): a
   device that meets no edge for 7 days lets it lapse, and the interface
-  says so. Opening an enrolment window (§14.6.1) places the bundle at
-  once, outside the 3-day cadence; closing it places nothing — the end
-  time is in the bundle, and the next routine renewal omits the field.
+  says so.
+  A device whose bundle format is newer than that of its last placement
+  places the bundle at once, outside the 3-day cadence.
 - **At a rotation.** An Emergency Key Rotation (§4.5.4) places the bundle
   at once, outside the 3-day cadence — unless the device is still
   searching for a bundle without having found one (§13.2.2); it places its
   first bundle once the search ends. For 7 days after taking a bundle over
   (§13.2.1) the recovering device names the former fixed neighbours the
   bundle named among the holders of its own placements.
-- **A retired device removes the identity.** Before it renews, a device
+- **When a reachable holder appears.** A device whose last placement of
+  a bundle had no holder with evidenced reachability (§11.8a) places that
+  bundle once more, outside the 3-day cadence, as soon as one of its fixed
+  neighbours shows evidenced reachability (§8.1) — once until its next
+  placement. A device elsewhere can reach a holder only through its
+  public address; a bundle that lies only with holders reachable inside
+  one segment is not found from outside until the cadence renews it.
+- **A device locked out without a key packet.** Before it renews, a device
   asks the values of the days after the day of its own last placement,
   reading only.
   If it finds a bundle whose keys continue its own along the rotation
-  chain, it has been retired by a recovery (§13.6): it deletes the identity
-  on itself as a deletion from another own device does (§21.5.2), and the
-  interface says why. A bundle whose chain forks from its own keys is shown
+  chain and it holds no other own device, a device that was not yet in its
+  set has locked it out (§14.6.1 "Locking out from the waiting device",
+  §13.6): it deletes every identity on itself as a lock-out does (§14.4),
+  and the interface says it was locked out by another device of the user.
+  A device whose own keys lie before the bundle's lock-out link (§13.3.2),
+  or whose DeviceID the bundle names as locked out, was locked out
+  (§13.6, §14.4) and deletes as above, its
+  other own devices notwithstanding. Otherwise a device that holds other
+  own devices deletes nothing: the newer keys
+  are a sibling's key change, whose key packet it collects, or it was off
+  too long (§14.6.3). A bundle whose chain forks from its own keys is shown
   to the user and nothing is deleted. One question per identity and
   renewal; nothing found costs one `0x34` per holder (§13.7).
 - **Visibility.** The bundle state belongs in the UI, following the
@@ -4048,8 +4531,10 @@ it shortens the path from “elaborate takeover with a visible warning" to
   then come back from the contacts (§13.5).
 - **Hard limit.** If all devices have been dead for longer than 7 days
   after the last placement, the bundle has expired from its holders.
-  Stage 2 (§13.4) is not yet restated for 4.2; until it is, §13.2.2
-  applies. A longer life is ruled out for the same reason as before:
+  Then §13.2.2 and stage 2 (§13.4) apply: the contacts that see the
+  distress call come back through their answers, and every other
+  contact when the recovering user reads that contact's invitation
+  again (§13.5.5). A longer life is ruled out for the same reason as before:
   holders cannot tell a bundle from any other post without being told,
   and telling them names it — and a longer-lived durable-object class for
   the bundle is excluded as for the identity tombstone.
@@ -4070,361 +4555,369 @@ one's own identity, explicitly permitted as one of the exhaustive,
 documented self-publications on the person side. This chapter invents no
 new exception; it fills in the one already provided for.
 
-#### 13.4.2 Construction: Delivery Under a Seed-Derivable Tag (normative)
+#### 13.4.2 Construction: an object of the recovery channel (normative)
 
-**Decided: the distress call is a delivery under a seed-derivable tag to
-the R responsible relays — no network-wide subscription, no global Merkle
-index.** (Rejected: a network-wide subscription every node would have had
-to hold for other people's distress calls — it would have permanently
-cost decoy budget — and a global Merkle index of durable objects. Neither
-is used; the distress call rides the same delivery path as everything
-else.)
-
-```
-Identifier:  H = SHA-256(kIdentityDomain ‖ "restore" ‖ founding_pk_A ‖ epoch_e)
-```
-
-- The object is a **self-statement about one's own identity**. It carries
-  no third-party state about persons.
-- It is delivered to the R responsible relays under the tag `H`. A
-  contact checks by harvesting under the self-computed `H` of their
-  contacts — they know each contact's `founding_pk` and can form `H`.
-  This costs **no additional harvest line**; the decoy budget stays
-  untouched.
-- Scope of the check: 1 identifier per contact and epoch, so 3 with ±1
-  tolerance; **600 entries** for 200 contacts against the regular
-  expectation set — **+2.5%**, uncritical.
-- **Rejected: network-wide beacon space as a harvest line.** It would have
-  permanently cost every node a decoy slot and, as the network grew, would
-  have spread the beacon tags of one's own contacts across many prefixes
-  — the subscription problem would have returned.
-- **Rejected: no distress call.** Then the commitment “24 words suffice"
-  would hold for only 7 days after the last placement of the bundle
-  (§13.3.4). Honest and cheap, but the commitment is the
-  foundation of the entire backup concept, because the 24-word phrase is
-  the only cold backup (§13.8).
-
-**Size and form.** ~320 B — the order of magnitude of a role registration.
-That is also its **form**: 23 B content + 96 B Ed25519 + `k = 2`
-first-acceptance acknowledgments at ~100 B each. The distress call adopts
-it, because it has the same two problems: it needs carried proof and an
-anchor against backdating (the acknowledgment names the previous epoch's
-identifier). **The payload part is larger than 23 B** — it carries the
-return path and the pool identifier (§13.4.3/§13.4.4), on the order of
-~80 B — so the object comes to **~380 B**.
-
-**Anti-backdating without a Merkle index.** The `k = 2` first-acceptance
-acknowledgments come from **independent relays in different partitions**
-(E-35). Each acknowledgment is a relay-signed statement “I hold this
-distress call and the previous epoch's identifier I saw was X." Two such
-from different partitions make backdating expensive without requiring a
-network-wide convergent index root. Cross-partition relay attestations
-provide the anti-backdating property instead of a global
-Merkle-convergence anchor: weaker in the global sense, but sufficient for
-a one-time, 31-day, self-statement event, and it avoids the orphaned
-global-index machinery (§27).
-
-**What the delivery reveals — declared.** The tag `H` is an opaque hash:
-whoever does **not** have `founding_pk_A` sees “someone is recovering," not
-“A is recovering." §14.5 rejected a device-set object for a related
-reason — the difference is that the distress call reports a **one-time
-event** and not an ongoing state, and that it is derivable only by
-whoever already has the pubkey anyway.
-
-#### 13.4.3 The Return Path
-
-The contact can form `K_AB` **alone** — they have A's founding pubkey
-(§4.3). What they lack is the **location**: A's old `inbox_key` belongs to
-the dead Shared Key; they don't know the new one. The distress call
-therefore carries it:
+**Decided: the distress call is an object of the durable-object class
+(§16.0) in a channel of its own, the recovery channel (channel 4).**
+Every device holds the open part of every call in that channel and so meets every distress call
+without asking for it; a contact recognizes the call of an identity it
+holds by a tag that only whoever holds that identity's founding key can
+form, and answers it as a requester answers an out-of-band invitation
+(§15.1). There is no subscription, no index, no placement by position
+and no clock: a call is fetched when it is named, and a device that was
+away asks the stock at its next edge (§16.0).
 
 ```
-restore_key = HKDF(seed, "restore")                       // derivable only by A
-σ_RR(e)     = HKDF(restore_key, "restore-resp-line" ‖ e)
-tag_RR(e)   = HKDF(restore_key, "restore-resp" ‖ e)       // ONE tag, many deliveries
+salt     = 16 random bytes, drawn per call
+tag      = first 16 B of SHA-256("cleona-distress-tag/v1" ‖ founding_ed25519_pk ‖ salt)
+body_key = HKDF-SHA-256(founding_ed25519_pk, salt, "cleona-distress-body/v1")
 ```
 
-- The distress call **carries** `σ_RR(e)` and `tag_RR(e)` in its payload.
-- `tag_RR` is a family following the **R-26 pattern** (many deliveries
-  under one tag) — the same concession the invite family (§15.3.2) makes.
-  The single-use-tag invariant deliberately does not apply here; it is a
-  collection inbox for a limited time.
-- A harvests `σ_RR` during recovery: **1 temporary harvest line**.
-- **Sealing the response:** the contact seals against A's **long-term KEM
-  key** — stage 3 of the ladder from §4.6. This works because this key
-  falls deterministically from the seed (§13.1.1) and A's prekey pool was
-  lost along with the devices. The restore response is, besides the total
-  exhaustion of the prekey pool, the second legitimate occasion for
-  stage 3 (§4.6).
-- **Content of the response:** the contact's current `inbox_key` (so A
-  can write pairwise immediately), their current pubkeys, a fresh prekey
-  batch, display name — in essence the payload of a CR response (§15.4).
-  From then on everything runs under `tag(K_AB)` and is ordinary traffic.
+| Part | Field | Bytes |
+|---|---|---|
+| open | version | 1 |
+| open | issue minute (UTC minutes since 1970-01-01) | 4 |
+| open | salt | 16 |
+| open | tag | 16 |
+| sealed under `body_key` (AEAD as in §4.3, nonce zero — the key seals once) | letter key: the X25519 public key of the call's own key pair | 32 |
+| | the ML-KEM-768 public key of the same key pair | 1,184 |
+| | code (§15.3) | 16 |
+| | difficulty of the request's proof of work (§15.5.1) | 1 |
+| | holders: count (1, 1 to 3), then per holder type (1) + address (4/16) + port (2) | ≤ 58 |
+| | box keys: 7 Ed25519 public keys drawn at random | 224 |
+| | Ed25519 signature by the founding key | 64 |
+| | ML-DSA-65 signature by the founding key | 3,309 |
+| | AEAD tag | 16 |
+| | **total** | **≤ 4,941 B** |
 
-**Why A's new `inbox_key` doesn't simply appear in the distress call.** It
-would then be computable by anyone who possesses `founding_pk_A` — and
-**permanently** so, not just for the duration of the process. A stranger
-could harvest A's inbox line and observe its volume. `tag_RR` leaks less:
-whoever reads the distress call sees the responses sitting there, but
-cannot read them (sealed hybrid against A's long-term KEM), and the leak
-ends with the process.
+Both signatures are made over the domain label
+`cleona-distress-call/v1`, the network channel (§16.7) and every field
+before them, open and sealed; the label is not sent. The founding
+secret keys follow from the seed (§13.1.1), so a device that has nothing
+else can sign. The key pair, the code and the box keys are drawn for the
+call as for an invitation (§15.2) and kept with an invitation record of
+the identity for the call's life; the holders are the device's fixed
+neighbours (§5.2) at issue. The call names no address of the device
+itself and no publisher key (§15.2).
 
-**Residual leak, declared.** Whoever sees the distress call knows `tag_RR`
-and can place deliveries under the family (junk) and **see** the
-responses — but not **read** them. Category “acquaintance with pubkey,"
-narrowly time-bounded to the restore duration.
+- **A self-statement.** It carries no state of a third party and tells
+  nobody who the recovering identity is who does not already hold its
+  founding key. A node without that key sees a version, a minute,
+  random bytes and a size: someone is recovering. Whoever holds it —
+  contacts, co-members of groups and channels, anyone who fetched the
+  identity's key bundle from one of its invitations (§15.1) — finds and
+  reads the call (§23.7 RL-6). A new salt per call keeps two calls of
+  one identity apart for everyone else.
+- **Checked by its holders by form.** A holder cannot check the
+  signature, which is sealed (§16.0 "The recovery channel"). It keeps a
+  call whose version it reads, whose size is within the table, whose
+  issue minute is at most 31 days old and at most 10 minutes ahead of
+  its clock, and whose deposit carries the proof of work of §16.7.
+- **One call per identity**, because the founding key differs per
+  index (§13.7).
 
-#### 13.4.4 Pool Identifier: the Silent Prekey Break
+#### 13.4.3 Issuing and the way back
 
-**The finding.** One-time prekeys are **random**, not seed-derived
-(§4.6). All `sk_i` are lost along with the devices. The contacts,
-however, keep holding their cached prekey batches from A and keep sealing
-with them — for up to **15 days** (§4.6, retention). These deliveries are
-**unsealable** for A, and the sender notices only from the absent delivery
-receipt. That is silent message loss — precisely the error class §14.4
-explicitly excludes.
+- **When.** At the choice of recovery without a bundle (§13.2.2), after
+  the Emergency Key Rotation, once the device has a fixed neighbour. It
+  is deposited as a system-channel report is (§16.7 "How a report leaves
+  the device"): with three holders among the nodes that have shown the
+  recovery channel (§16.0 "Older 4.2 versions"), kept until two have
+  acknowledged it; without such a node it rests and is deposited again
+  at every edge of §16.0.
+- **Once.** A call lives 31 days from its issue minute and is not
+  renewed; a device issues no second call for an identity while its call
+  lives. The interface says that it was sent and until when it is valid.
+- **The way back is a first-contact request.** A contact that answers
+  (§13.4.4) sends a request (2) as from an out-of-band invitation
+  (§15.1): sealed against the call's key pair, with its code and its
+  proof of work, carrying the pair secret it holds (§15.5), and left
+  under the value `first 16 B of SHA-256(box key j)` with the holders the
+  call names (§8.2), where `j` = the first byte of SHA-256(the
+  requester's identifier ‖ salt) modulo 7. Seven values keep up to 700
+  waiting requests within the bound of 100 per value (§8.2). While the
+  call lives, the device asks the seven values in one question (`0x32`)
+  with the holders the call names, at every post-box edge (§8.2).
+- **Taking a contact back.** The device shows every such request in the
+  recovery assistant — "[Name] was in contact with you" — and takes it
+  only on its user's act (one for all is allowed). It then answers (3)
+  with the same pair secret, as at a re-contact (§15.5): the pair, its
+  codes, the contact's verification level and the history at the
+  contact stand as before. The restore request of §13.5.1 follows once
+  the pair stands. A request carrying a pair secret is never taken
+  without the user, because anyone who holds the founding key can send
+  one.
 
-**Decided.** The distress call carries a **pool identifier**: a monotone
-`prekey_pool_epoch`. A contact who sees an identifier higher than the one
-stored discards **all** cached prekeys from A and falls back to stage 2
-of the ladder until the next refill (§4.6, daily granularity). Normative:
+#### 13.4.4 What a contact does
 
-1. The pool identifier runs **not only** in the distress call, but **also
-   in the Restore Broadcast** (§13.5.1) — in the bundle case there is no
-   distress call, and the break exists there just the same.
-2. The Restore Broadcast delivers a **fresh batch** along with it, so no
-   gap arises between discarding and refill.
-3. The sender **cannot** notice the failure — the only feedback would be
-   the absent delivery receipt. The repair is therefore exclusively
-   preventive on the receiver's side, and the rest is declared loss in the
-   window between device loss and the distress call/broadcast.
-4. **Interaction with the shared pool:** the pool is shared across
-  devices (§14.3). On lock-out it is discarded and refilled anyway
-  (§14.4) — the restore is the same operation with N = 1; no new mechanism
-  is added.
+A device that keeps a new object of the recovery channel compares its
+tag with the tags of its accepted contacts under the object's salt —
+one hash per contact, nothing sent. On a match it opens the call and
 
-**Abuse surface, named.** A forged distress call causes contacts to
-discard valid prekeys. The damage is **one stage of FS for the duration of
-the refill** and heals itself, because the refill runs under `K_AB`,
-which a forger cannot form. It is thus small enough not to force the
-signature class of the distress call (§13.4.5).
+1. checks both signatures against the founding keys it holds of that
+   contact — the contact's keys where it never rotated, otherwise the
+   first keys of its rotation chain (§4.5.4) —, the issue minute (at
+   most 31 days old) and that it has not answered this call before (the
+   hash is kept 31 days); a call that fails is discarded;
+2. does nothing further for a blocked contact (§15.9);
+3. shows "[Name] is restoring on a new device" in that conversation — a
+   recovery is made visible, never adopted silently (§15.8);
+4. discards the one-time prekeys it holds of that identity (§4.6); its
+   open messages to it are sealed again when the restore request
+   arrives (§13.5.1);
+5. answers (§13.4.3) without asking its user, as at a re-contact
+   (§13.5.5) — except where it holds keys of that identity later in the
+   rotation chain than the founding keys, which the call's keys are an
+   earlier link of (§4.5.4), or where it received an envelope of that
+   identity within the last 7 days: a call says that every device has
+   been gone longer (§13.3.4), and a living identity's call is the case
+   of a seed in other hands (§13.3.3). Then it shows the warning of
+   §15.8 and answers only on its user's explicit act.
 
-#### 13.4.5 Authenticity of the Distress Call
+Only accepted contacts answer. A device of an older 4.2 version does not
+hold the recovery channel and never sees a call (§16.0); its user is
+reached by re-contact (§13.5.5).
 
-By its class, the distress call is a **key-continuity proof**, and the
-signature rule (§4.4.3) prescribes the **hybrid** signature (Ed25519 +
-ML-DSA-65) for this class. That collides with the size figure: the
-ML-DSA-65 signature alone is **3,309 B** (`oqs_ffi.dart:216`); a
-hybrid-signed distress call would come to **~3.6 KB** instead of ~380 B
-— roughly **ten times** as large, in a class with a hard budget.
+A device of the identity itself that sees a call of its own identity
+shows it to its user as a warning.
 
-**Why Ed25519 suffices on the distress call:** the contact responds
-exclusively **sealed against A's long-term KEM key** (§13.4.3) — hybrid,
-X25519 + ML-KEM-768. Whoever forges the distress call without having the
-seed thus only causes a response to be produced that they cannot read.
-**The confidentiality barrier is the sealing, not the signature.**
-Ed25519 therefore suffices on the object itself.
+A contact that the recovering device took back (§13.4.3) and that is owner
+or admin of a group or private channel whose member list names the
+recovering identity shows its user the suggestion "Add [Name] back to
+[group]"; one tap sends an ordinary invite (§16.2.2), nothing is sent
+without it. A group or channel with no owner or admin among the identity's
+contacts stays lost to it until someone invites it; its history comes back
+only from members that are pairs (§13.5.2).
 
-What a classical break still buys: triggering response traffic, the
-signal “A is recovering" to whoever already has the pubkey anyway, and
-the prekey discard from §13.4.4. No data access. That is a declarable
-residual situation — but it is a **deviation from the hybrid-signature
-rule**, declared in §4.4.3 and §23.7.
+#### 13.4.5 Authenticity: hybrid
 
-For the **Restore Broadcast** (§13.5.1), the continuity property **H-2**
-applies: hybrid inner signature (Ed25519 + ML-DSA-65), checked against
-the keys stored at the contact, **before** data is released — a break or
-theft of the classical key alone is therefore not enough for a takeover
-including a history dump. And because the PQ keys are deterministic
-(§13.1.1), the stored ML-DSA pubkey matches on a genuine recovery without
-any key exchange at all.
+The call is signed hybrid, as every key-continuity document is
+(§4.4.3). The answer carries the pair secret, which is what keeps `K_AB`
+safe against a quantum attacker who holds both founding keys (§4.3),
+and it is sealed against the call's own key pair; only the signature
+binds that key pair to the identity. The answer cannot be sealed against
+a key the contact already holds: the identity KEM keys rotate every
+7 days and are random (§4.5.4), so after a total loss the contact holds
+none that the seed opens. Signed with Ed25519 alone, the call would let
+a quantum-capable forger name a key pair of its own and collect the
+pair secret of every contact. **The price, named:** 3,309 B per call,
+paid once in a lifetime (§13.0). A forger without the seed achieves
+nothing; whoever holds the seed can issue a call as it can take the
+bundle (§13.3.3), and steps 3 and 5 of §13.4.4 make that visible.
 
-#### 13.4.6 Lifetime and Abuse Bolt
+#### 13.4.6 Lifetime, bounds and abuse
 
-| Property | Value |
-|---|---|
-| Proof | self-signature over one's own identity + `k = 2` first-acceptance acknowledgments from independent relays in different partitions, acknowledgment names the previous epoch's identifier |
-| Lifetime | **31 d**, no renewal |
-
-- **31 d, not renewable** — and the prohibition on renewal is the abuse
-  bolt: a distress call is an event, not a state. Whoever is not done
-  after 31 days sends a new one (new epoch, new identifier).
-- **R-7 concern, named openly.** The identity tombstone was struck as a
-  durable object because the self-signature of a **freely creatable**
-  identity yields a deadline-bound type producible without limit. The
-  distress call has the structurally same problem. What distinguishes it:
-  it is bound to `k = 2` first-acceptance acknowledgments from
-  **different partitions**, which makes mass production more expensive
-  but does not prohibit it. → **Decided: deadline sub-budget (2 MB), with
-  observation** — if the space collides with the jury cases (~100 open
-  cases fill the 2 MB), it moves to its own budget line.
+- **31 days** from the issue minute: holders drop the call then, and a
+  contact ignores an older one. The issue minute lies under the
+  signature, so a copy cannot be made younger; made older it only lives
+  shorter. The call therefore needs no attestation against backdating
+  (§16.0 "The attestation"), and the recovery channel carries none.
+- **Bounds.** Every node keeps the open part of every call (37 B) with
+  its identifier and deposit proof, about 70 B, within 2 MB of the
+  recovery channel — about 30,000 calls; a desktop also keeps the sealed
+  part within 25 MB, about 5,000 calls, and a phone fetches the sealed
+  part only of a call whose tag matches (§16.0 "Two sizes, two ways",
+  §21.3.1). Per neighbour that hands out new objects, at most 250 new
+  objects a day (§16.7); every deposit carries the proof of work of
+  §16.7. Under ordinary load neither bound fills before some hundred
+  thousand to millions of users.
+- **Declared limit.** A holder cannot tell a real call from random bytes
+  of the same form, and a proof of work is no anchor against Sybil
+  identities (§16.5), so a determined attacker can fill both bounds;
+  then the oldest call gives way (Appendix B). A contact that was on
+  when a call was named keeps it within hours (§16.0); a contact away
+  longer comes back by re-contact (§13.5.5). The share rule of
+  Appendix C applies at scale.
+- **Traffic.** One deposit of ≤ 4,941 B with three holders; every node
+  fetches the open part of each call once, on its naming, a desktop the
+  sealed part too, a phone the sealed part only of a call whose tag
+  matches (§16.0) — in idle nothing; per
+  answering contact one request, answer and receipt (§15.1) and the
+  exchange of §13.5; the recovering device one more question per
+  post-box edge while its call lives. Nothing runs on a clock (§5.4).
 
 ---
 
-### 13.5 Restore Broadcast and progressive recovery
+### 13.5 Restore request and progressive recovery
 
-**Not built.** Type numbers 30 and 31 are reserved. Until this section is
-restated for the post box of §8.2 (Appendix C), the recovery bundle
-(§13.3) is the only way back.
+From the moment `K_AB` is computable again for a contact — from the
+bundle (§13.3), from the answer to a distress call (§13.4) or from a
+re-contact (§13.5.5) — the history comes back as
+the catching-up of §9.5, carried between the two parties of the pair as
+there, with one mark: **restore**. There is no second mechanism and no
+own message type; the type numbers 30 and 31 stay reserved.
 
-From the moment `K_AB` is computable again for a contact — via the
-bundle (§13.3) or via the distress-call response (§13.4) —, the entire
-remaining procedure is **ordinary traffic**. §15.6 already establishes
-this: the Restore Broadcast runs under the pairwise tag `tag(K_AB)` and
-needs no KEX-gate exception.
+#### 13.5.1 The restore request
 
-#### 13.5.1 The broadcast
+- **Who is asked.** Every restored contact and every group pair, once
+  (§9.5): with a bundle at the takeover (§13.2.1), after a re-contact for
+  that pair when its answer arrives, after a distress call when the
+  contact's receipt arrives (§13.4.3). One request covers the conversation
+  of the pair and every group and channel both belong to (scope R-1,
+  §13.5.4).
+- **What it carries.** The restore mark, the moment the bundle was placed
+  (without a bundle: the moment of the re-contact, or the issue minute of
+  the distress call) as the named moment of
+  §9.5, and the request identifier. It is an ordinary message (§9.1,
+  §9.2) and needs no gate exception: it travels under `K_AB` like any
+  other.
+- **What the contact does.** It shows "[Name] has set up a new device" in
+  that conversation — a recovery is made visible, never adopted silently
+  (§15.8) — and answers. The keys are unchanged in a recovery with a
+  bundle (§13.6); a changed key reaches the contact only with a chain
+  (§4.5.4) or as the warning of §15.8.
+- **One-time prekeys.** A contact that holds one-time prekeys of the
+  restored identity (§4.6) discards them when the request arrives,
+  before it answers, and seals every message to that identity that is
+  not acknowledged again, placed ones included (§9.3): they were sealed
+  against keys lost with the devices. The restored identity issues its
+  next batches under a round above the one in its bundle (§13.3.2) — or
+  above the current time without one — and has sent no capability
+  notice yet; a contact learns it reads one-time prekeys from that
+  notice (§4.6 "Within 4.2"), and the restored identity learns the same
+  of the contact from the contact's envelopes with a selector.
+- **An older 4.2 contact** that does not read the mark answers as to
+  §9.5: its own messages from 14 days before the named moment on.
+  Nothing else is sent to it.
 
-- **One** delivery per contact under `tag(K_AB, A→C)`, to that contact's
-  responsible relays with **m=3 family redundancy** (§9). One delivery
-  serves all of the recipient's devices (§14.2); the relays hold it
-  until harvest.
-- Content: `oldUserId = newUserId` (the UserID is stable, §4.1), current
-  pubkeys, **new `inbox_key`**, **fresh prekey batch**, and **pool
-  identifier** (§13.4.4), display name, timestamp, hybrid inner signature
-  (H-2, §13.4.5).
-- In the bundle case, **zero** contacts suffice, and in no case must a
-  contact be online **simultaneously**: the delivery sits on the relays
-  for up to the delivery window; simultaneity does not exist in the model.
-- The contact processes receipt through **§15.7 key change detection**
-  — the only permitted reaction path. In a genuine seed recovery, **no**
-  identity key changes (deterministic derivation); what changes is
-  `inbox_key`, prekeys, and the pool identifier. The IPC event
-  `contact_restore_detected` fires, and the UI shows “[Name] has set up a
-  new device" — a recovery is made visible to the contact, never adopted
-  silently.
+#### 13.5.2 What comes back
 
-#### 13.5.2 Progressive recovery (manifest + pull)
-
-Progressive recovery runs in three phases:
-
-| Phase | Content | Carrier |
-|---|---|---|
-| 1 — Header | Contacts, group memberships, channel subscriptions — the recovering user's contact list is built immediately | one delivery under `tag(K_AB)`; a large roster is chunked to **≤ 32 KB** like the manifest below and stays in-band |
-| 2 — Manifest | The contact announces every message it knows as an entry — `(messageId, timestamp, conversationId, senderId, type, size hint)`, without the message body. Packets of **≤ 32 KB including the hybrid seal** (~7.8 KB, §4.3), ~570 entries at ~42 B | one packet is split as §11.3 and bounded by §20.2, so recovery stays **in-band and bulk-free**: it must not be session-linkable (§13.0), and therefore must not depend on always-on holders either (E-86). |
-| 3 — Pull | The recovering user deduplicates the manifests against IDs already present and pulls what's missing in batches: `RESTORE_FETCH` (max. 50 IDs per request) / `RESTORE_DELIVER` with the message payloads; every delivered message is persisted immediately, partial progress is durable | delivery pairs under `tag(K_AB)`; large payloads via the transfer stages (§9) |
-
-Three rules of the application logic are normative:
-
-- **Cross-source deduplication.** In groups, N members announce the same
-  messages; for each message exactly **one** primary source is chosen —
-  preferably the conversation owner —, further reporters are Alternates
-  and take over automatically if delivery does not arrive. Every ID is
-  pulled exactly once.
-- **Resumability.** Assignment and fetch queues are persisted; after an
-  interruption, open fetches are reissued on restart. Unanswered fetches
-  sit on the relays for up to the delivery window.
-- **Deleted is deleted.** What a contact has deleted is missing from its
-  manifest; in groups, every member with history serves as an alternative
-  source. If the sole holder has deleted it, the history is really gone
-  — data sovereignty takes precedence over recovery.
-
-**Group restore.** Phase 1 delivers the full member roster per group,
-including the crypto pubkeys per member (`RestoreGroupMember`). With the
-stateless per-message KEM, the recovering user can therefore deliver to
-all members immediately.
+- **Automatically:** for each conversation in the scope its head — the
+  conversation with the count and size of the history the contact holds
+  — and the newest 10 messages, as at the initial reconciliation of own
+  devices (§14.6.3, D-42).
+- **On request:** the full history of a conversation, asked by the user
+  per conversation and per party, newest first, in the packets and
+  rounds of §9.5 (§20.2); the interface names size and way before it is
+  asked, not after. Attachments are named by their record and come as in
+  §14.6.3, per conversation and with consent.
+- **Whose messages.** The contact sends what it wrote itself, and — in a
+  restore only — the messages of the recovering user it holds in that
+  scope. The recovering device takes a message only if it holds none
+  with that identifier, and shows a message of its own user as its own,
+  sent and `delivered`, never as received. A group post of a third
+  member comes only from that member, under its seal (§9.5, §16.2); a
+  member that does not answer leaves its posts missing.
+- **The calendar.** The restore request also names the three values of
+  the full calendar copy, `value_C(i, h)` for h = 0..2, each with a
+  signature under `calendar_box(i, h)` over the request (§18.1.5), since
+  the recovering device does not know which contacts hold it. A contact
+  that holds one of them hands it out with the answer — every entry and
+  the last sequence number, so that the owner's next write continues
+  above it — and keeps it; a contact that holds none answers nothing for
+  it. The device takes the copy that is furthest along by sequence
+  number. **The price, named:** every restored contact learns the three
+  values, and with them that this identity keeps a calendar copy
+  somewhere; it cannot read one, and a value means something only to the
+  holder that keeps it.
+- **Deleted is deleted.** What the contact has deleted or what has
+  expired there (§21.5.3) is not sent; if the only holder deleted it, it
+  is gone — data sovereignty takes precedence over recovery.
+- **Resumable.** Open requests and what is still to be asked lie in the
+  identity's store; after a restart they are asked again at the next
+  edge, never on a clock (§5.4).
 
 **Wipe before recovery.** Before the seed is entered, any existing
 profile data is deleted completely. Recovery **takes the place of** an
-identity; it does not merge into a running one.
+identity on this device; it does not merge into a running one.
 
-**Distinction from multi-device.** A second device is enrolled, not
-recovered (§14.6): it is set up with the words and approved by a living
-device (§14.6.1). A recovery retires every previous device (§13.6).
+**Distinction from multi-device.** A device on which the words are entered
+while a device of the user lives is added, not recovered (§14.6.1): a
+living device hands over without asking its user. A recovery ends no
+device; a previous device stops only when it is locked out (§13.6, §14.4).
 
 #### 13.5.3 Cost of recovery
 
-Every message delivered back is a delivery and costs the **responding
-contact** bandwidth. A single delivery costs at least the seal
-(~7.8 KB); batched in 32 KB packets, ~24 KB of each is content — 10,000
-messages are ~130–270 packets, ~4–9 MB before the three holder copies.
-The one responding pays bandwidth. That is an argument for a prioritized
-pull (default: newest first) and **against** an automatic full pull.
-
-**How a mass restore travels (E-87).** In-band is the
-**default**: chunked to ≤ 32 KB like the manifest (§13.5.2), the drip
-restore runs newest-first and is usable long before it finishes. The
-**bulk lane (§9.4) is offered as a shortcut only**, with the same
-per-transfer consent as any file on lanes 2 and 3 (§9.4) — it is far faster and
-**linkable**, and a recovery is exactly the moment at which a user should
-not lose anonymity without being asked.
+Every message sent back costs the **answering contact** bandwidth and its
+holders storage: in packets of at most 32 768 B including the seal, 4 per
+round (§9.5). That is why only the head and the newest 10 come
+automatically and the rest only on request, newest first. The bulk lane
+(§9.4) is not used: a recovery is the moment at which a user should not
+become linkable without being asked (E-87).
 
 #### 13.5.4 Anti-abuse
 
-The following protective measures apply:
-
-- **Hybrid inner signature (H-2):** the Restore Broadcast is checked
-  against the keys stored at the contact before data is released
-  (§13.4.5).
-- **Visibility of the key change:** via §15.7 — a recovery is made visible
-  to the contact, never adopted silently.
-- **Rate limits as a receiver-side harvest rule:** the relays carry no
-  sender state; the limits act in the acceptance logic of the responding
-  contact. Normative: at most **1 broadcast per UserID per 5 min** is
-  honored; `RESTORE_FETCH` is served with at most **8 requests per
-  minute**, and only if a valid broadcast has been received in the last
-  24 h.
-- **Sealed transfer:** every delivery is sealed (§4.3) — including
-  `RESTORE_BROADCAST` and `RESTORE_RESPONSE`.
-- **The KEX gate protects structurally:** an attacker without `K_AB`
-  cannot place a Restore Broadcast that a contact would even harvest
-  (§4.3). All it can forge is a **distress call** — and its effect is
-  bounded by §13.4.5/§13.4.4.
-- **Scope of an answer (R-1).** A valid broadcast proves that the sender
-  **is** the contact, not that it is recovering — a living contact passes
-  H-2 about itself. An answer therefore carries only what the pair shares:
-  the manifest of the pair's own conversation and the groups and channels
-  both belong to, never another conversation and never the contact list.
-  An answer that no own broadcast asked for is discarded; an answer never
+- **Visibility:** every restore request is shown to the contact
+  (§13.5.1); a changed key goes through §15.8.
+- **Rate:** a contact honours at most one restore request per party in 5
+  minutes and one open request per party (§9.5, §20.2); further rounds
+  only on the requester's progress report.
+- **Sealed:** every request and answer is an ordinary sealed message
+  (§4.3).
+- **The pair gate protects structurally:** without `K_AB` nobody can
+  place a restore request a contact would accept (§15.7).
+- **Scope of an answer (R-1).** A valid request proves that the sender
+  **is** the contact, not that it is recovering — a living contact can
+  send one about itself. An answer therefore carries only what the pair
+  shares: the pair's own conversation and the groups and channels both
+  belong to, never another conversation and never the contact list. An
+  answer that no own request asked for is discarded; an answer never
   creates a contact (§12.5).
+- **Own messages from a contact, the price named.** The recovering device
+  takes the messages of its own user from the contact's word alone; it
+  has no copy to compare. A malicious contact can thus put text under the
+  user's name into the user's **own** history on that device — nobody
+  else sees it, and it can write anything under its own name anyway. This
+  is the price of a history that is not one-sided.
 
-#### 13.5.5 Last stage: contact rebuild
+#### 13.5.5 Without a bundle: distress call, re-contact, contact rebuild
 
-If both fail — no bundle, no distress-call response —, what remains is
-the path §15.8 already names for founding-key compromise: **contact
-rebuild** via a fresh ContactSeed (§15.5) over a third-party channel.
-The identity (UserID, fingerprint) is the same; the verification levels
-and the history are gone. Not an elegant floor, but an honest one — and
-it must be named as such in onboarding.
+- **Distress call.** Every contact that sees the call and answers it
+  comes back with the same pair secret (§13.4.3); this section covers
+  the others.
+- **Re-contact.** The recovering user reads a contact's invitation again.
+  The contact recognizes the identity (§15.5 "Re-contact"): with the same
+  keys, or with a rotation chain from the keys it holds (§4.5.4), it
+  answers without asking its user and returns the same `s_AB` with the
+  renewal parts it holds. The pair, the contact's verification level for
+  it and the history at the contact are kept; the restore request of
+  §13.5.1 follows for that pair. A key bundle that differs without a
+  chain — a recovering identity that had rotated before the loss, or a
+  party that holds keys the contact has seen superseded — is the warning
+  of §15.8: adoption is the contact's explicit act, its verification
+  level falls to `unverified`, and the pair starts with a new `s_AB` and
+  no renewal parts; the previous ones are never returned to it.
+- **Contact rebuild.** Where no invitation of the contact is at hand,
+  what remains is the path §15.8 names for founding-key compromise: a
+  fresh ContactSeed (§15.5) over a third-party channel. The identity
+  (UserID, fingerprint) is the same; verification level and history are
+  gone. Not an elegant floor, but an honest one — and it must be named as
+  such in onboarding.
 
 ---
 
-### 13.6 Completion of recovery and rotation (normative)
+### 13.6 Locking out from a device that holds the words, and rotation (normative)
 
-After a restore, the device set is **unclear**: the recovering device is
-new, the old ones may be alive (theft) or dead (water damage). This
-cannot be derived from the seed. Decided:
+A device that entered the words cannot tell from the seed whether the
+previous devices are alive (theft) or dead (water damage). Decided: it
+ends none of them by itself. A previous device stops only when it is
+locked out (§14.4).
 
-**Every recovery ends with an Emergency Key Rotation; with a bundle, only
-after recovery is complete.** It retires every previous device: contacts
-that take the chain discard what it signs, and it can neither collect
-under the new day values nor open what is sealed to the new keys (§4.5.4,
-§8.2).
-
-- During the procedure, everything runs on the keys the bundle carried. A
-  rotation at once would leave every restored contact that has not yet
-  written with day values the device asks for only 7 more days — the
-  recovery would cut off its own inflow.
-- The trigger is an **explicit completion in the assistant**: “12 of 15
-  contacts back — finish and renew keys", with a **reminder after a few
-  days** at the opening of the app if the user leaves it be. Once every
-  restored contact is back, the recovery completes by itself.
-- **Until then, a previous device can read along, and this must be made
-  visible.** The assistant states: “As long as recovery is running, old
-  devices can read along."
-- The rotation is the Emergency Key Rotation of §4.5.4 with N = 1: new
-  signing and KEM keys, new day keys to every contact, the chain with the
+- **With a living device** the new device is added (§14.6.1) and locks out
+  like any own device (§14.4, §14.8).
+- **With a bundle and no handover** the user can lock the previous devices
+  out from the waiting device (§14.6.1 "Locking out from the waiting
+  device"): the device takes the bundle over (§13.2.1) and performs the
+  Emergency Key Rotation of §4.5.4 with N = 1 at once — new signing and KEM
+  keys, a new renewal root and with it new pair secrets (§4.3), new day
+  keys to every contact once it is anchored (§13.2.1), the chain with the
   announcement and every envelope until acknowledged, the previous day
   values asked and the previous KEM keys kept for 7 days. The bundle is
-  placed at once (§13.3.4).
-- **Without a bundle** the rotation happened at the choice (§13.2.2).
+  placed at once (§13.3.4) and names the new chain link as its lock-out
+  link (§13.3.2). A previous device that finds it — at its next renewal,
+  however long it was off — deletes the identity as a locked-out device
+  does (§13.3.4).
+- **Without a bundle** the rotation happens at the choice (§13.2.2).
 
-**Quorum (§14.5).** An emergency key rotation after the restore requires
-countersignatures from `max(2, ⌈N/2⌉)` devices, which the recovering user
-does not have. The **visibility principle** from §14.5 applies (legacy
-case, visible warning, the key is applied anyway). Likewise, the device
-set shrinks from N to 1 **without** countersignatures — by construction,
-the case §14.5 treats as “unknown device set".
+**The price, named.** A contact that is not anchored within the 7 days
+after the rotation (§14.4 "End of the transition") loses what it sealed to
+the previous keys after that; it notices the missing acknowledgement
+(§9.2) and sends again.
+
+**Quorum (§14.5).** The rotation has no countersignatures: the device set
+of the locking device is this device alone, so the quorum of §14.8 is 1.
+For a contact this is the "unknown device set" of §14.5 — the legacy case
+with a visible warning; the key is applied anyway.
 
 ---
 
@@ -4494,24 +4987,28 @@ actively and unambiguously during onboarding and at the seed display.
 
 ### 13.9 Assurances of recovery at a glance
 
-- **In the bundle case, zero contacts suffice.** In no case must a
-  contact be online simultaneously; a restore delivery sits on the relays
-  for up to the delivery window (§13.5.1).
+- **In the bundle case, zero contacts suffice** to restore identity,
+  contacts and inbox. In no case must a contact be online simultaneously;
+  a restore request rests in its post box like any message (§8.2,
+  §13.5.1).
 - **The 24 words always restore the identity** — UserID and fingerprints
   per identity (§13.1.1). The contacts come via the bundle (§13.3) or the
   distress call (§13.4), the inbox via the bundle (§13.2.1); only without
   a bundle is the old inbox content lost (§13.2.2).
-- **One delivery per contact.** The Restore Broadcast serves all of the
-  recipient's devices with one delivery (§13.5.1, §14.2).
+- **One request per contact.** The restore request is an ordinary
+  message and reaches all of the recipient's devices with one delivery
+  (§13.5.1, §14.2).
 - **All restore types are sealed** (§4.3, §13.5.4).
 - **PQ keys are deterministic:** a seed restore regenerates bit-identical
   PQ key pairs (`oqs_ffi.dart:372,548`, §13.1.1); there is no key change
   at the contact.
-- **Cached prekeys of a recovered contact are discarded:** the pool
-  identifier forces the discard (§13.4.4).
-- **Recovering is the edge case, enrolling is the standard path:**
-  replacing a device is a device-set change per §14.4; this chapter
-  applies only when all devices are gone (§13.0, §14.6).
+- **The history comes back from the contacts:** the head and the newest
+  10 messages of each conversation automatically, the rest on request;
+  the user's own messages are shown as its own (§13.5.2).
+- **Entering the words adds a device; recovering is the edge case:**
+  replacing a device is a device-set change per §14.4 — add, then lock
+  out; this chapter applies only when all devices are gone (§13.0, §14.6).
+  Entering the words never ends a device by itself.
 
 ---
 
@@ -4519,17 +5016,21 @@ actively and unambiguously during onboarding and at the seed display.
 
 #### 13.10.1 Devices, lock-out, and rotation (§14.4/§14.5)
 
-See §13.6. Core statements: the recovering user is an **ordinary device**
-(all devices have equal standing); rotation happens only at explicit
-completion; §14.5 treats the restore as a legacy case with a visible
-warning.
+See §13.6. Core statements: a device that entered the words is an
+**ordinary device** (all devices have equal standing); it ends another
+device only by locking it out (§14.4), at once with a rotation; §14.5
+treats a lock-out from a device that was not in the set as a legacy case
+with a visible warning.
 
 #### 13.10.2 Prekey pool (§4.6, §14.3)
 
-See §13.4.4. The pool is shared across devices; a total loss destroys it
-completely; the pool identifier in the distress call and the Restore
-Broadcast is the only remedy, because the sender cannot notice the
-failure.
+See §13.5.1. A total loss destroys the own one-time prekeys completely,
+and the sender cannot notice the failure. The restore request is the
+remedy: a contact that receives it discards what it holds of the
+restored identity and seals its open messages again; the round in the
+bundle (§13.3.2) keeps the restored identity's new batches above the
+lost ones. The distress call makes a contact discard them earlier
+(§13.4.4).
 
 #### 13.10.3 Chapter 15 / finding K-7
 
@@ -4560,17 +5061,20 @@ these two sources most.
 All restore deliveries follow the four states of §9.1 — `resting`,
 `in transit`, `delivered`, `failed` — with the E2E receipt (§9.2)
 flipping `delivered`. There is **no** restore-specific
-progress state and no timer retry. The UI shows progress as harvested
-manifest/deliver deliveries, not as a progress bar.
+progress state and no timer retry. The UI shows progress per
+conversation as messages that came back, not as a progress bar.
 
 #### 13.10.6 Anchoring in other chapters
 
 The rules of this chapter are anchored at the following points outside
-it: §4.4.3/§23.7 (Ed25519 declaration of the distress call), §4.3 (distress
-call as a self-statement delivery), §4.6 (restore response as a second
-stage-3 trigger; the bundle carries the shared key), §14.3/§14.4 (pool
-identifier, rotation only after completion), §14.5 (restore as the
-standard case of an unknown device set), §15.3.3 (K-7 cross-reference).
+it: §4.4.3 (the distress call is signed hybrid), §4.6 (the bundle carries
+the current identity keys; a restore request and a distress call make a
+contact discard the one-time prekeys it holds), §9.5 (the restore request is
+its catching-up with a restore mark), §14.4 (rotation only after completion),
+§14.5 (restore as the standard case of an unknown device set), §15.5
+(re-contact; the pair secret in a request answering a distress call), §15.3.3
+(K-7 cross-reference), §16.0 (the recovery channel), §21.3.1 (its bound),
+§23.7 (RL-6).
 
 ---
 
@@ -4596,11 +5100,12 @@ not an addressing means; it carries exactly the following tasks:
 In short: the DeviceID is a **subject**, not a **signpost** — for
 authorization, revocation, and attribution.
 
-`sendToDevice()` means: seal under this device's tag. Since one's own
-devices hold shared secrets anyway, the device-scoped tag
-`HKDF(K_own, "device" ‖ deviceId ‖ n)` is derivable without any lookup
-— it is needed for the per-device payloads of twin sync (e.g., the
-handover of §14.6.2).
+Sending to one device means: placing in the post box under that
+device's value — the post-box value (§8.2) of the Ed25519 pair derived
+from `HKDF(K_own, "device" ‖ deviceId ‖ d)`, `d` the UTC day (§14.7).
+Every own device holds `K_own`, so the value needs no lookup; it carries
+every own-line delivery, and the payloads that differ per device (Type
+16, Type 20) are sealed in addition against that device's KEM keys.
 
 ### 14.2 One delivery serves all devices
 
@@ -4631,34 +5136,116 @@ lock-out, and the lock-out quorum
 
 ### 14.3 Prekey pool and multi-device (closes O-11)
 
-The forward-secrecy pool (§4.6) requires the recipient to **destroy**
-the one-time prekey **after use**. With multiple devices sharing key
-material, this applies:
+The one-time prekeys of §4.6 require the recipient to **destroy** a key
+**after use**, and the sender to use each key **once**. With several
+devices running one identity, three things break unless they are
+arranged:
 
-- Prekey secrets must be available to all devices — otherwise only one
-  device could unseal, which breaks §14.2.
-- If device A consumes a prekey and deletes it, a temporarily offline
-  device B keeps holding it.
+- Whichever device collects an envelope must hold the secret —
+  otherwise it parks what another device could have opened (§14.2,
+  §4.5.4).
+- If one device consumes a key and deletes it, another device keeps
+  holding it.
+- Two own devices that hold the same batch of a peer seal against the
+  same key; the peer deletes it after the first envelope, and the
+  second cannot be opened.
 
-**Decided: shared pool with consumption reporting.** All devices share
-the stock; whoever consumes a prekey reports it as a **twin-sync content
-type** (§14.7, type 15) to the remaining devices, which then delete it.
-Forward secrecy is thus as sharp as the sync latency between one's own
-devices — **seconds to ~5 min** on reachable platforms (seconds when the
-direct delivery stages carry it, §7; up to ~5 min via the mailbox stage,
-§8), indeterminate on iOS-closed, so minutes instead of days. This is
-the honest version of
-the commitment from §4.6 for multi-device users: per-message granularity
-holds toward third parties; toward a seized **own** second device,
-sync-latency granularity holds.
+**Decided: a shared stock.** All devices of an identity hold the own
+batches, and each device seals only against its share of a peer's
+batch. Type 15 `PREKEY_STOCK` (§14.7) carries both over the own line:
 
-**At lock-out, the entire stock is discarded and refilled** (§14.4).
-Without this, the KEM rotation would not hold: a locked-out device
-would still hold the old one-time secrets and could use them to open
-anything still sealed against them. The refill runs as an ordinary
-prekey-refill delivery under `HKDF(K_AB, "prekey-refill", …)` (§4.6,
-delivered through the mailbox stage by default) to every contact — it
-costs nothing new, just one round.
+- **Own batches.** The device that issues a batch places it, with its
+  secrets, to each other own device before the batch leaves, as the
+  rotating device places Type 19 before it announces (§4.5.4). The
+  deposit is sealed as every own-line deposit is: against the
+  identity's KEM keys in the identity form, with a fresh ML-KEM
+  capsule (§4.3) — never under a classical key alone. A device that
+  collects an envelope against a batch it does not hold yet parks it
+  (§4.5.4), collects its own-line values at once — at most once until
+  its next edge — and opens it when the batch arrives. Two own devices
+  that issue to the same peer at the same moment cost nothing: the
+  peer takes them as any two batches, a batch under a round and first
+  index it already holds changes nothing (§4.6), and every own device
+  holds both.
+- **Consumption.** A device that opens an envelope against an own key
+  deletes it as §4.6 item 3 says and names it in its next Type 15. A
+  device that receives the notice deletes that key and every `ss_n`
+  derived for it at once, and the batch's ML-KEM secret with the last
+  key of the batch. What no notice reaches is deleted 15 days after
+  issue, when the stock is read or written — not by a timer. Notices
+  are collected and sent at edges (§8.2), one deposit per other own
+  device and edge where there is something to report, never one per
+  opened envelope: a device value takes at most 100 packets (§8.2),
+  and one deposit per envelope would push out the deposits that carry
+  batches.
+- **Capsules.** A device that takes in a peer's capsule (§4.3) for an
+  own batch stores it before it acknowledges the envelope that carried
+  it, and places it at once to each other own device in a Type 15; a
+  capsule stored and not yet placed is placed at the next start. A
+  device that is off collects it when it is back, while the deposit
+  lives (§8.2); an envelope against the batch that it collected first
+  is parked (§4.5.4) and opens when the capsule arrives.
+- **Batches of peers.** A device that takes in a batch of a peer passes
+  its public part on with its next Type 15; no secret of a peer's batch
+  travels between own devices. With the `N` devices of the set ordered
+  by DeviceID, the device of rank `r` (from 0) seals only against the
+  keys at the positions `j` (0 to 15) of the batch with `j mod N = r`,
+  and forms its own capsule for them: "once per batch" (§4.3) is once
+  per batch and sending device. The peer keeps the batch's ML-KEM
+  secret until the batch's last key is used, opens each capsule with
+  it, and tries the `ss_n` of each capsule it holds for the key an
+  envelope names.
+- **The set must be settled.** Every Type 15 names the device set the
+  sending device holds. A device seals against a batch of a peer only
+  while every other device of the set it holds has sent it a Type 15
+  naming that same set. A device that learns of a change of the set
+  discards every batch of peers it holds and sends each other own
+  device a Type 15 naming the new set. Two devices that hold different
+  sets therefore never both seal against one batch, and no key is used
+  twice. Until every device of a new set has been heard from, the
+  identity seals to its peers on stage 3 (§4.6).
+- **Return.** A device that has collected nothing for more than 7 days
+  sends each other own device a Type 15 when it starts again; a device
+  that receives it answers with the own batches still unexpired and
+  the capsules taken in for them, in pieces of at most 32 KB, and what the returning device parked
+  meanwhile opens then.
+
+**Capability.** The identity shows the capability for one-time prekeys
+(§4.6 "Within 4.2") only while every device of its set has sent a
+Type 15; a device of an earlier 4.2 version never does. Before such a
+device is handed over (§14.6.2), the identity sends its peers a notice
+without the bit, and they discard what they hold of it.
+
+**Forward secrecy toward an own device.** Per-envelope granularity
+holds toward third parties. Toward a seized **own** second device, a
+key consumed elsewhere stays usable there until the next consumption
+notice reaches it — the interval between two edges, at most 15 days.
+The own line itself is sealed against the identity KEM keys, so whoever
+seized a device and recorded the own line opens its deposits of the
+current and the previous generation (§4.5.4), just as the deliveries
+mirrored over it (Type 18) open to that attacker without this section. **The
+price, named:** against that attacker, forward secrecy of an identity
+with several devices stays the rotation interval of the identity KEM
+keys; against one who recorded only what peers sent, it is per
+envelope after the next edge. Each issued batch costs one own-line
+deposit per other own device, and each edge with something to report
+one more (§5.6).
+
+**At enrolment** the handover (§14.6.2) carries the own batches that
+are still unexpired, with the round, so that what peers sealed before
+they learned of the new device opens on either device; the batches of
+peers are discarded on every device that learns of the new set
+(above).
+
+**At lock-out, the entire stock is discarded and the round raised**
+(§4.6, §14.4) on every remaining device; the raised round travels with
+the key package (Type 16). Without this, the KEM rotation would not
+hold: a locked-out device would still hold one-time secrets and could
+use them to open anything still sealed against them. A peer that seals
+against a discarded key before it holds a batch of the new round
+reaches no device: the envelope is parked (§4.5.4), and the message is
+sealed again once the peer holds the new round (§9.3) — within the
+window §14.10 names for the identity KEM keys.
 
 **Rejected: per-device pools.** They would give full per-message
 security even toward one's own devices, but would require sealing
@@ -4667,30 +5254,27 @@ fan-out §14.2 excludes would come back through the back door. The third
 variant (prekeys only on one privileged device) is out, because all
 devices have equal standing.
 
-**Consequence for chapter 13.** A total loss destroys the pool
-completely, and contacts keep sealing against dead prekeys for up to
-**15 days** (§4.6, retention) — silent message loss. Against this stands
-the **pool identifier** in the distress call and in the Restore
-Broadcast (§13.4.4), which forces the contact to discard. The mechanism
-is the same as at lock-out, just with N = 1.
+**Consequence for chapter 13.** A total loss destroys the stock
+completely, and contacts keep sealing against dead keys for up to
+**7 days** after issue (§4.6 item 3). Against this stands the restore
+request (§13.5.1): a contact that receives it discards what it holds of
+the restored identity and seals its open messages again; a distress
+call makes it discard them as soon as it sees the call (§13.4.4).
 
 ---
 
 ### 14.4 Device keys, lock-out, and rotation
 
 **No primary device.** All devices of an identity have equal standing.
-They share a **shared key** — the everyday key that carries access to
-one's own data. It sits with every device, **wrapped with that
-device's own device key**:
-
-```
-for each device d:   wrap_d = Enc(device_key_d, shared_key(n))
-inbox_key            = HKDF(shared_key(n), "inbox")
-```
+They hold the same **identity keys** — the signing keys (Ed25519 +
+ML-DSA-65) and the user KEM keys (X25519 + ML-KEM-768) — each device in
+its own store. From the first rotation on they are random and follow
+from nothing a device could compute (§4.5.4). The day keys of the post
+box (§8.2) and `K_own` of the own line (§14.7) follow the identity
+Ed25519 key.
 
 The seed from the 24 words carries the **identities** (§4.1) and opens
-the recovery bundles (§13). It is **not** the everyday key. Every own
-device holds it: each was set up with the words (§14.6.1), and each
+the recovery bundles (§13). Every own device holds it: each was set up with the words (§14.6.1), and each
 opens an identity's store with a key derived from it (§4.5.3).
 
 **All identities on every own device.** Every own device of a user
@@ -4707,70 +5291,64 @@ deletes every identity on itself as a deletion from another own device
 does (§21.5.2), and the interface says why; a key change in which it
 stays in the set never makes it delete anything.
 
-**Rotation.** The shared key is rerolled on **every change to the
-device set** and rewrapped for the then-valid set:
+**Rotation.** What changes with the device set:
 
 | Trigger | Effect |
 |---|---|
-| **Add a device** | New shared key, wrapped for **all** already-enrolled devices **and** the new one. No one loses access |
-| **Lock out a device** | New shared key, wrapped for all **except** the locked-out one. It holds the old key and its own device key — it can neither derive nor unwrap the new one |
-| **Routine hygiene** | Like “add", without a device-set change |
+| **Add a device** | Nothing rotates. The new device receives the current identity keys with the handover (§14.6.2), sealed against its device KEM keys. No one loses access |
+| **Lock out a device** | All four identity keys are drawn anew at random. Each remaining device receives them in its own key packet (Type 16), sealed against its device KEM keys; the locked-out device gets none. It holds the old keys and its own device keys — it can neither derive nor open the new ones |
+| **Routine KEM rotation** | The user KEM keys only, every 7 days, without a device-set change; the other own devices receive them as Type 19 before the contacts (§4.5.4) |
 
-Because the new key is random, the locked-out device is helped by
-neither computing time nor prior knowledge. That is the load-bearing
-property: **the exclusion is structural, not rule-based.**
+Because the new keys are random, the locked-out device is helped by
+neither computing time nor prior knowledge of the device state. That is
+the load-bearing property: **the exclusion is structural, not
+rule-based.**
 
-**What rotates along.** A rotation of the inbox key only hides **where**
-the mail sits, not **what** is in it — the relays hold ciphertext
-replicated, and a locked-out device would still hold the user KEM key.
-That is why this rotates along at **lock-out** too; on mere adding, this
-is not needed, because no one is excluded.
+**Why the signing keys rotate too.** The user KEM keys alone would not
+do: a locked-out device would still sign in the identity's name, and the
+day keys of the post box and `K_own`, which follow the Ed25519 key,
+would stay as they were. On adding and at the routine KEM rotation the
+signing keys do **not** rotate (no one is excluded). Rotated keys are
+random and **not seed-derivable**: the founding key remains the identity
+anchor from the seed; the current state, complete with continuity chain,
+belongs in the recovery bundle (§13.3.2).
 
-**The identity signature keys also rotate along at lock-out.** They sit
-— like the user KEM SK — **under the shared key on every device**; only
-this way can every device sign in the identity's name alone (§14.6.2).
-Without co-rotation, a locked-out
-device would retain the ability to sign in the identity's name. On
-adding and on routine hygiene, they do **not** rotate (no one is
-excluded — the same rule as for the KEM key). Rotated sig keys are —
-like rotated KEM keys (§4.5) — random and **not seed-derivable**: the
-founding key remains the identity anchor from the seed; the current
-operational state, complete with continuity chain, belongs in the
-recovery bundle (§13.3.2).
-
-> **Interplay with the prekey pool.** For the KEM rotation to hold, a
-> locked-out device must not keep working with existing one-time
-> prekeys. That is why the shared pool is **discarded and refilled** at
-> lock-out (§14.3). O-11 is thereby closed.
+> **Interplay with the one-time prekeys.** For the KEM rotation to
+> hold, a locked-out device must not keep working with one-time secrets
+> it still holds. That is why the stock is **discarded and the round
+> raised** at lock-out (§4.6, §14.3). O-11 is thereby closed.
 
 *The co-rotation described in this section is triggered by the
-revocation. Which keys rotate, where the trigger sits, why the prekey
-discard is currently a no-op, and the up-to-48-hour window that the
-rotation does **not** close are all set out in §14.10.*
+revocation. Which keys rotate, where the trigger sits, and the window
+of up to 7 days that the rotation does **not** close are all set out in
+§14.10.*
 
 **Who is allowed to do what.** A stolen, unlocked device is a **valid**
 member — the rotation does not protect against it, only against those
 already locked out. Therefore:
 
-- **Any device may add alone.** The rotation due in this case wraps for
-  all already-enrolled devices too; no one loses anything, and a thief
-  gains nothing they did not already have.
-- **Lock-out requires a quorum** of `max(2, ⌈N/2⌉)` of the user's
-  devices (counting rules in §14.8), and it locks the device out of
-  every identity. A thief with one device cannot lock out the rest with
-  it. At exactly one device, the rule does not apply — there, that one
-  device suffices. While a lock-out awaits its quorum, the set does not
+- **Whoever holds the words adds a device.** A living device hands over to
+  a device that asks with the words without asking its user (§14.6.1) and
+  every other own device shows it; adding rotates nothing, no one loses anything,
+  and a holder of the words gains nothing it could not read from the
+  bundle (§13.3.3) — except the history of the handing device (§14.6.3).
+- **Lock-out requires a quorum** of `max(2, ⌈M/2⌉)` of the devices that
+  remain (counting rules in §14.8), and it locks the device out of every
+  identity. With two devices one locks out the other alone (`M = 1`); a
+  thief with one device of three or more cannot lock out the rest with it.
+  While a lock-out awaits its quorum, the set does not
   grow: no device is added, and key packages (Type 16) go only to devices
   that were in the set when the lock-out began.
 
 Rationale for the asymmetry: an additional device does not harm the
 owner, lock-out does. That is exactly where the protection sits.
 
-**How contacts learn of the rotation.** Only **pairwise**: `K_AB` is
-independent of the shared key, every contact is reached individually.
+**How contacts learn of the rotation.** Only **pairwise**: every contact
+and every group pair is reached individually, with the chain, the new
+keys and the renewal part of its pair secret (§4.3, §4.5.4).
 A public object is out — it would be third-party state about a person
-(§16 public-object rule) and would make an identity's inbox attributable
-network-wide.
+(§16 public-object rule) and would make an identity's post box
+attributable network-wide.
 
 **Verification levels at sig rotation (normative).** Every lock-out
 operation is a key change toward every contact. The pairwise
@@ -4796,15 +5374,18 @@ line and sealed against that device's KEM key (Type 16, §14.7). At this
 point, every device is still asking there; each one collects its own
 packet at its next edge (§8.2) and opens it with its own device key. A
 packet lives 7 days like any post-box deposit (§8.2); a device that
-stays off longer is re-enrolled (§14.6.3). A locked-out device sees the
+stays off longer is re-enrolled (§14.6.3), and a locked-out device that
+stays off longer learns its lock-out from the bundle, which names it for
+1 year (§13.3.2). A locked-out device sees the
 deposits and can open none — distribution therefore needs no channel of
 its own. Every device keeps the old keys until it has the new ones, and
 asks under **both** lines during the transition.
 
 *Contact side.* Contacts learn of the rotation via the pairwise
-announcement. Until they have harvested it, they keep writing to the
-old address. If the old line were closed immediately, their messages
-would be **silently lost**.
+announcement. Until they have received it, they keep sealing against
+the previous keys and placing under the previous day values. If the
+previous day keys were dropped immediately, their messages would be
+**silently lost**.
 
 > **Honest consequence that falls out of this.** A device lock does not
 > take effect **immediately, but per contact** — namely as soon as that
@@ -4819,12 +5400,18 @@ keys for **7 days** after the rotation, and opens for the same 7 days
 what was sealed against its previous KEM keys (§8.2, §4.5.4); then both
 are gone. In the normal case, every contact has the new keys after one
 to two days — with the announcement, or with the next envelope, which
-carries the chain until it is acknowledged (§4.5.4). The limit is fixed
-and does not wait for the last contact: a single contact that never
-comes back would otherwise keep the previous keys in use forever, and
-with them the locked-out device in play. Anyone who still writes under
-the previous keys after that notices it by the missing acknowledgement
-(§9.2) and can send again: a visible error instead of a silent loss.
+carries the chain and the renewal part until the contact has shown them
+(§4.3, §4.5.4). The limit is fixed and does not wait for the last
+contact: a single contact that never comes back would otherwise keep the
+previous keys in use forever, and with them the locked-out device in
+play. Anyone who still writes under the previous keys after that notices
+it by the missing acknowledgement (§9.2) and can send again: a visible
+error instead of a silent loss. The pair secret needs no such limit: from
+the rotation on the identity accepts nothing that is tagged under a
+previous one, and a contact accepts nothing of the kind once it has
+taken the part. Toward a contact that has not, the locked-out device is
+still the identity; the previous pair secret of a contact that never
+comes back stays only for its codes (§4.3).
 
 **Visibility (normative).** The transition belongs in the UI, not in a
 footnote: “Device locked — fully effective once all contacts are
@@ -4837,14 +5424,14 @@ after days.
 is kept for 7 days, and the other own devices receive the new one before
 the contacts do (Type 19, §14.7).
 
-**Replacing a device is not a recovery case.** If a device breaks and a
-new one is set up, that is an ordinary **add**: the new device gets the
-shared key wrapped by one of the living devices, after which the broken
-one is locked out. No distress call, no recovery box, no network
-procedure with strangers. The real recovery case (§13) is exclusively:
-**all devices gone** — and there, rotation happens only **after full
-completion** of the recovery (§13.6), otherwise contacts not yet reached
-deliver into the void. The entire chapter-13 machinery is thus an edge
+**Replacing a device is not a recovery case.** If a device breaks and the
+words are entered on a new one, that is an ordinary **add**: the new device
+gets the identity keys in the handover of one of the living devices, and
+the broken one is locked out from any device — the new one included;
+without a living device, from the waiting new device (§14.6.1). No distress
+call, no recovery box, no network procedure with strangers. The real
+recovery case (§13) is exclusively: **all devices gone** — and there, a
+lock-out rotates at once (§13.6). The entire chapter-13 machinery is thus an edge
 case, not normal operation — that is to be kept in mind when reading
 chapter 13.
 
@@ -4858,9 +5445,11 @@ they are delivered to it.
 **Two paths that work together:**
 
 1. **Authenticity does not depend on the sending device.** A delivery
-   is authenticated by its tag (§4.4.3); every device of an identity
-   holds the same identity keys (§14.2, §14.6.2), so a contact verifies
-   nothing per device. There is no per-device certificate.
+   to a contact is authenticated by its pair tag inside the seal, or by
+   the identity signature where §4.4.3 names one; every device of an
+   identity holds the same identity keys and pair secrets (§14.2,
+   §14.6.2), so a contact verifies nothing per device. There is no
+   per-device certificate.
 2. **The device set is announced pairwise.** Changes go out to contacts
    as an ordinary delivery; the contact holds the state. The
    announcement carries the previous device count and the
@@ -4891,54 +5480,67 @@ class this design otherwise consistently avoids.
 
 ### 14.6 Enrolling a device — procedure and handover
 
-Since the device-set-change standardization, enrolling a device is the
-**standard path** for every device change: a broken or lost device is
-replaced by adding a new one and locking out the old one. Recovery from
-the 24 words (§13) is explicitly **not** this path (§13.0).
+Entering the 24 words on a device is the **standard path** for every
+device change: the device is added while a device of the user lives, and
+a broken or lost device is locked out. Recovery (§13) is only the case in
+which no device of the user lives (§13.0).
 
 #### 14.6.1 Procedure
 
-An additional device is set up with the 24 words, and an existing
-device approves it. Any device may approve; there is no primary device.
+A further device is set up with the 24 words; a living device hands over
+without asking its user, and every other own device shows the addition. Any
+device may hand over; there is no primary device.
 
 ```
 enrol_box(i, d) = Ed25519 pair from HKDF(recovery_key(i), "enrol-box" ‖ d)   // like box_key, §13.3.1
-value_E(i, d)   = first 16 B of SHA-256(enrol_box(i, d).pk)                  // a post-box value (§8.2)
+value_E(i, d)   = first 16 B of SHA-256(enrol_box(i, d).pk)                  // the LAN call (0x80–0x8F)
 ```
 
-1. **On an existing device** the user opens an *enrolment window*
-   (24 hours) for every identity of the user. The device places the
-   recovery bundle at once with the window's end (§13.3.2, §13.3.4).
-   While the window is open it adds `value_E(i, d)` of the window's days
-   to the questions of its post-box edges — no question of its own, no
-   timer (§5.4) — and answers an enrolment call on the LAN.
-2. **On the new device** the user enters the words. The device derives
-   the identities (§13.7), generates its own device keys for each of them (§4.4.2), finds
-   the bundle and its window (§13.0), and places an enrolment request
-   under `value_E(i, d)`: sealed with `HKDF(recovery_key(i),
-   "enrol-enc")`, carrying its name, platform, device public keys and
-   day keys for 7 days; on the LAN it also sends it as an enrolment
-   call. It takes nothing from the bundle into use and does nothing in
-   the identity's name before the handover.
-3. **Approval:** the request appears in the Requests tab of the existing
-   device with the new device's name, platform and DeviceID; the
-   requests of one new device for several identities are one entry, and
-   accepting it accepts all of them. Nothing is handed over before the
-   user accepts; there is no automatic approval. A device that would make
-   the user's devices more than five (§14.8) is refused and the user is
-   told so. A rejected request closes the window and tells the new
-   device so.
-4. **Handover** of the material of §14.6.2, sealed against the new
+1. **On the new device** the user enters the words. The device derives the
+   identities (§13.7), generates its own device keys for each of them
+   (§4.4.2), finds the bundle (§13.0) and leaves an enrolment request in
+   the identity's own post box, under today's day value of the keys the
+   bundle carries (§8.2), with the holders the bundle names: sealed with
+   `HKDF(recovery_key(i), "enrol-enc")`, carrying its name, platform, device
+   public keys and day keys for 7 days; on the LAN it also sends it as an
+   enrolment call under `value_E(i, d)`. It takes nothing from the bundle
+   into use and does nothing in the identity's name before the handover.
+2. **The first living device that collects the request** — at its
+   collection edge, like any post of the identity, or at once on the LAN,
+   where every device answers a call under its own `value_E(i, d)` of
+   today — opens it with the words, and adds the device for every identity
+   without asking its user. It refuses, and says so on both devices, a
+   request of the earlier form (D-108), a device that would make the
+   user's devices more than five (§14.8), and holds the request while a
+   lock-out awaits its quorum (§14.4). The requests of one new device for
+   several identities are one addition.
+3. **Handover** of the material of §14.6.2, sealed against the new
    device's KEM keys, to its values — directly while both are present,
    otherwise in the post box.
-5. **Announcement** of the changed set to the own devices (§14.7,
-   Type 9) and to the contacts (§14.5, path 2); the window closes.
-6. **Initial reconciliation** (§14.6.3).
+4. **Announcement** of the changed set to the own devices (§14.7, Type 9)
+   and to the contacts (§14.5, path 2). Every other own device shows "New device
+   ‹name› (platform) has joined" with "Lock out" (§14.9.2) until its user
+   dismisses it; "Lock out" stays available in the device list.
+5. **Initial reconciliation** (§14.6.3).
 
-**The barrier is the words.** Whoever holds them can read the bundle
-and with it the current keys (§13.3.3). The window and the approval make
-an addition visible and keep two devices from running one identity
-unenrolled by mistake; they do not stop a holder of the words.
+**Locking out from the waiting device.** While no handover has arrived,
+the new device says that it waits for the user's other device and offers
+"Lock out my other devices". Chosen with a bundle found, it locks out
+every previous device as §13.6 says; without a bundle, it is the recovery
+of §13.2.2. Nothing ends a previous device before that choice.
+
+**Within 4.2.** A device of 4.2.8 or 4.2.9 neither answers nor collects a
+request as such: it places bundles of format 5 (§13.3.2) and adds no device.
+A new device that finds only a bundle of format 5 places no request, says
+that the other device must be updated first, and offers the lock-out
+above. A request a 4.2.8/4.2.9 device collects is a cell it cannot open
+(§4.5.4).
+
+**The barrier is the words.** Whoever holds them becomes a device of the
+user without the user's act (§13.3.3). The notice on every other own device makes
+an addition visible and "Lock out" ends it — with two devices from either
+side alone (§14.8); it does not stop a holder of the words, who reads the
+next bundle (§14.10).
 
 **First device of an identity.** Generate a seed (24 words), form
 identities via HD derivation (§4), generate a fresh device key and place
@@ -4955,6 +5557,7 @@ give:
 | current and previous user KEM generation with its time | opening the same cells as the other devices (§4.5.4) |
 | per contact and group pair: address with chain, `s_AB`, the peer's day keys and fixed neighbours, invitation addresses, name, verification level | the codes, step 3 and the post box at once (§4.3, §8.1, §8.2) |
 | standing invitations with their random keys, codes and waiting requests | harvesting contact requests (§15.6) |
+| the own one-time prekeys that are still unexpired, with the round (§4.6, §14.3) | opening what contacts sealed before they learned of the new device |
 | display name, profile, groups, channels, shared settings, the device set | basic state of the UI |
 | **NOT:** device keys, node keys, the network view, local UI settings | individual per device (§14.7) |
 
@@ -5023,30 +5626,26 @@ reconciled between them. The Twin-Sync content types handle this.
 There are 24 of them.
 
 **Types 0–23** (canonical `proto/app_payloads.proto::TwinSyncType`).
-*Types 14 and 15 are assigned here and **reserved** on the wire
-(`reserved 14, 15;`) but not built in `lib/` yet; Type 16 is built.
-Whoever spends one of those numbers on something else makes this
-document's numbering and the wire's permanently different.*
 
 | # | Type | Content |
 |---|---|---|
-| 0 | CONTACT_ADDED | new contact accepted (pubkeys, display name, verification level, founding anchor, the pair secret `s_AB`, the peer's day keys and fixed neighbours) — sent by the device on which the contact came about, the accepting issuer or the requester that received the answer (§15.5.1), so that every device of the user can reach the new contact |
+| 0 | CONTACT_ADDED | new contact accepted (pubkeys, display name, verification level, founding anchor, the pair secret `s_AB` with the renewal parts held (§4.3), the peer's day keys and fixed neighbours) — sent by the device on which the contact came about, the accepting issuer or the requester that received the answer (§15.5.1), so that every device of the user can reach the new contact, and again by the device that takes a renewal part of the contact |
 | 1 | CONTACT_DELETED | contact deleted, with source marker (`inbox_reject`, `conversation_dialog`, `contacts_dialog`, `ipc`) |
 | 2 | MESSAGE_SENT | mirror a message sent on one device |
 | 3 | MESSAGE_EDITED | edit within the edit window (default 60 min, §21.6) |
 | 4 | MESSAGE_DELETED | deletion is **unbounded** — the author may delete at any time (§21.6) |
-| 5 | TWIN_READ_RECEIPT | own read on one device → other devices mark it too |
-| 6 | GROUP_CREATED | own device created or joined a group (§16.2.2) — with the group's member state and, per group pair (§4.3), the pair secret `s_AB`, the member's day keys and fixed neighbours, as Type 0 carries them per contact, so that every device of the user can reach every member; on the shared key also the key state it holds (§16.2.5); sent by the device that created or joined, and again when a member's entry it was waiting for arrives |
+| 5 | TWIN_READ_RECEIPT | own read on one device → other devices mark it too and remove the conversation's reaction notification (§22.8); sent also when only reactions were not yet seen |
+| 6 | GROUP_CREATED | own device created or joined a group (§16.2.2) — with the group's member state and, per group pair (§4.3), the pair secret `s_AB` with the renewal parts held, the member's day keys and fixed neighbours, as Type 0 carries them per contact, so that every device of the user can reach every member; on the shared key also the key state it holds (§16.2.5); sent by the device that created or joined, and again when a member's entry it was waiting for arrives or a renewal part of a member is taken |
 | 7 | PROFILE_CHANGED | the own profile changed — display name, picture or description (§15.8); only the changed field travels, so that two changes collected out of order do not undo each other |
-| 8 | SETTINGS_CHANGED | shared settings of the identity — what the identity decides and a contact notices, today the transcription language (§21.7), per contact "allow calls" (§17, RL-7), the self-declaration `isAdult` and the opt-in "evaluate channel reports" (§15.10); each value travels with the time of its change, and the later change wins; never a path, a model, a sound or a network setting |
-| 9 | DEVICE_ANNOUNCE | announce a new device to the existing devices (carries a `DeviceRecord`) |
+| 8 | SETTINGS_CHANGED | shared settings of the identity — what the identity decides and a contact notices, today the transcription language (§21.7), per contact "allow calls" (§17, RL-7), the self-declaration `isAdult` and the opt-in "evaluate channel reports" (§15.10), and, which no contact notices, the switch "reaction notifications" (§22.8); each value travels with the time of its change, and the later change wins; never a path, a model, a sound or a network setting |
+| 9 | DEVICE_ANNOUNCE | announce a new device to the existing devices (carries a `DeviceRecord`); the receiving device shows the addition (§14.6.1 step 4). Sent also in answer to a Type 15 whose device set lacks a device the receiver holds (§14.9.3) |
 | 10 | DEVICE_RENAMED | one of the user's own devices was renamed (§14.9) |
 | 11 | TWIN_DEVICE_REVOKED | device locked out — propagated to the remaining devices |
 | 12 | ROTATION_APPROVAL_REQUEST | request a countersignature for a rotation (§14.5) |
 | 13 | ROTATION_APPROVAL_RESPONSE | countersignature evidence or explicit rejection (§14.5) |
-| 14 | INVITE_LIST | invitation list (`i`, `exp`, class, label, revoked) — in particular carries the **revocation of an invitation**, which is therefore not a purely local act (§15.3.1/§15.3.3) |
-| 15 | PREKEY_CONSUMED | consumption notice: this one-time prekey has been used, delete it (§14.3) |
-| 16 | DEVICE_SET_CHANGED | device-set change with the **package of wrapped new shared keys** — one packet per remaining device, placed in the **old** line. On lock-out, the rotated user KEM secret key and the identity signing secret keys travel along underneath it — they are placed under the new shared key (§14.4) |
+| 14 | INVITE_LIST | invitation list (`i`, `exp`, class, label, revoked, time of the change; no keys) — sent to each other own device when an invitation is issued or revoked, and in answer to a list that differs; in particular carries the **revocation of an invitation**, which is therefore not a purely local act (§15.3). A revocation counts as synchronized once every device of the set has sent a list naming it revoked; a device that receives an invitation it does not hold does not take it up. A device that collected nothing for more than 7 days sends its list when it starts again and accepts no invitation request before the answer. An earlier 4.2 version skips the type |
+| 15 | PREKEY_STOCK | the shared stock of one-time prekeys (§14.3): a batch this device issued, with its secrets, placed before the batch leaves; a peer's capsule for an own batch, placed at once when taken in; at edges, the own keys it consumed and the public parts of peers' batches it took in; after a change of the device set or a long absence, the notice alone. Every Type 15 names the device set the sender holds. The receiving device deletes what was consumed, takes the batches in, opens what it parked against them (§4.5.4), and answers a device that collected nothing for more than 7 days with the own batches still unexpired and the capsules taken in for them. A device that has sent one reads the shared stock (§4.6 "Within 4.2"); an earlier 4.2 version skips the type |
+| 16 | DEVICE_SET_CHANGED | device-set change with the **key packets** — one per remaining device, sealed against its device KEM keys, placed in the **old** line. On lock-out, the rotated user KEM secret key, the identity signing secret keys and — to a device that has sent a Type 15 — the raised prekey round (§14.3) and the renewal root with the number of its rotation (§4.3) travel along underneath it — they are placed under the new shared key (§14.4) |
 | 17 | TWIN_IDENTITY_DELETED | the identity was deleted on another of the user's own devices (§21.5.2). The receiving device wipes its local copy **in full** — the store (`messages.db` and its journals), which holds the identity's keys with everything else it owns (§21.4.1) — and its host then removes the identity entry and the profile directory, attachments included. **If it was the last identity on that device, the device ends with zero identities and returns to the first-start state; it does not exit.** No second broadcast to the contacts goes out: the deletion already reached them from the deleting device (§15.7) |
 | 18 | DELIVERY_MIRROR | a delivery from a contact — or, over a group pair (§4.3), a group's or channel's settings change, a change of a group's members (D-91) and a call signal of that group (§16.2.2, §17.2) — mirrored by the own device that collected it to the other own devices (§14.2) — the other devices show it as if they had received it themselves and do not acknowledge it again |
 | 19 | KEM_ROTATED | the routine KEM rotation of the identity (§4.5.4): the new generation's secret keys (X25519 + ML-KEM-768) with its time, placed by the rotating device to each other own device before the announcement to contacts; the receiving device takes it as its current generation and opens the cells it parked |
@@ -5086,22 +5685,29 @@ members that one device receives is mirrored like any contact delivery
   An event costs N−1 deposits (N ≤ 5, §14.8); the sender takes the set
   from Types 9 and 16 (§14.9.3) and is never a recipient of its own
   delivery. The `sync_id` still detects duplicates.
-- **Stage:** the post box (stage 4) for every type, except Type 20 on
-  the LAN while both devices are present (§14.6.3) and the mirror of a
-  call signal (Type 18, §17.2), which takes steps 1 and 3 only — step 1
-  to the other device's segment address, step 3 through that device's
-  fixed neighbours under the own-device code
+- **Stage:** every twin-sync delivery goes at once on steps 1 and 3 —
+  step 1 to the other device's segment address, step 3 through that
+  device's fixed neighbours under the own-device code
   `ring(A→B, d) = first 16 B of HKDF(K_own, "ring" ‖ deviceId_A ‖ deviceId_B ‖ d)`,
   which every device registers for each other own device like a contact's
-  code (§8.1); step 2 carries no message (§7.1). A mirror through the post
-  box appears at the other device's next collection edge (§8.2), not
-  within seconds; the mirror of a call signal rings within the seconds of
-  its steps or not at all. Twin-sync deliveries carry no acknowledgement
+  code (§8.1) — and is also deposited in the post box (stage 4), which
+  carries it when neither step reaches the device; the `sync_id` discards
+  the second copy. Type 20 handed over directly on the LAN while both
+  devices are present (§14.6.3) is not deposited; where that handover
+  fails it goes like every delivery. Step 2 carries no message (§7.1). A
+  delivery the steps do not carry appears at the other device's next
+  collection edge (§8.2).
+  The mirror of a call signal (Type 18, §17.2) takes steps 1 and 3 only
+  and rings within the seconds of its steps or not at all. Twin-sync deliveries carry no acknowledgement
   (§9.2). **Every own-line deposit carries, sealed, the depositing
-  device's fixed neighbours and its segment addresses** — the way a
-  message carries them to a contact (§9.2) — so that a device knows where
-  its siblings are reachable; a change of fixed neighbours with no deposit
-  pending costs one deposit per other own device.
+  device's fixed neighbours, its segment addresses and its node
+  identifier of the current run (§7.2)** — the way a message carries them
+  to a contact (§9.2) — so that a device knows where its siblings are
+  reachable and never chooses a sibling as a holder of that sibling's own
+  post box, under whatever address it knows it (§8.2: a post box at a
+  holder the recipient never asks is not redundancy); a change of fixed
+  neighbours with no deposit pending costs one deposit per other own
+  device.
 - **Type 18 `DELIVERY_MIRROR`:** a delivery from a contact — or, over a
   group pair (§4.3), a group's or channel's settings change and a call
   signal of that group (§16.2.2, §17.2) — mirrored by the device that
@@ -5110,21 +5716,21 @@ members that one device receives is mirrored like any contact delivery
   (§4.5.4) must reach the other own devices as twin sync; otherwise a
   device collects and deletes post it cannot open. It does so as Type 19
   `KEM_ROTATED`, placed by the one rotating device (§4.5.4).
-- The **device-scoped** tag `HKDF(K_own, "device" ‖ deviceId ‖ n)`
-  (§14.1) is needed only where the payload **differs per device**:
-  Type 16 (key package), the initial reconciliation (§14.6.3), and the
-  delivery of delegated keys.
-- `K_own` is the cross-device own material. Until the shared key of
-  §14.4 is built, `K_own = HKDF(current identity Ed25519 secret key,
-  "own-line")`: it rotates with the identity signing keys — at lock-out
-  and Emergency Key Rotation — not at adding and not at the routine KEM
-  rotation.
+- Where the payload **differs per device** — Type 16 (key package) and
+  the initial reconciliation (§14.6.3) — it is sealed in addition
+  against the receiving device's KEM keys (§14.9.1).
+- `K_own` is the cross-device own material:
+  `K_own = HKDF(current identity Ed25519 secret key, "own-line")`. It
+  rotates with the identity signing keys — at lock-out and Emergency
+  Key Rotation — not at adding and not at the routine KEM rotation.
 - **Duplicate detection:** every Twin-Sync payload carries a `sync_id`
   (16 B, `proto/app_payloads.proto::TwinSyncEnvelope.sync_id`); the
   recipient discards repeats.
 - **KEX gate:** Twin-Sync needs no exception from the unknown-sender
-  gate. The tag can only be formed with `K_own`; the gate is a
-  mathematical property (§4.3, §15.6).
+  gate. An own-line deposit is an envelope from the identity to itself,
+  signed with the identity signing keys and sealed against the identity
+  KEM keys, under a value only `K_own` gives; only an own device holds
+  all three (§4.4.3, §15.6).
 
 **What is not reconciled:**
 
@@ -5134,9 +5740,10 @@ members that one device receives is mirrored like any contact delivery
 | Network view: harvest lines, decoy selection, relay partnerships | every device has its own network view and must have one, or the decoys would be correlated |
 | Detailed call history | more local than application state |
 
-**Failure mode, made explicit.** A Twin-Sync delivery is a post-box
-deposit: it appears at the other device's next collection edge and lives
-7 days (§8.2). A device that is offline longer than that never learns of
+**Failure mode, made explicit.** A Twin-Sync delivery the steps 1 and 3
+do not carry (the other device offline) waits as a post-box deposit: it
+appears at the other device's next collection edge and lives 7 days
+(§8.2). A device that is offline longer than that never learns of
 the change and must catch up on the backlog via §14.6.3. This is exactly
 what the rule in §15.3.3 rests on: a revocation
 is shown as **partially effective** until acknowledged by all devices —
@@ -5155,9 +5762,9 @@ shares (§14.4) —, for three verifiable reasons:
 3. The quorum `max(2, ⌈N/2⌉)` becomes harder to reach as N grows,
    precisely when devices are used rarely.
 
-The limit is enforced **locally, on the enrolling device**, which counts
-the devices of all identities together and refuses a sixth (§14.6.1
-step 3), and it is visible in the device-set announcement. That is
+The limit is enforced **locally, on the handing device**, which counts
+the devices of all identities together and refuses a sixth, saying so on
+both devices (§14.6.1 step 2), and it is visible in the device-set announcement. That is
 weaker than a centrally
 checked list — a tampered device could enroll more — but it is
 noticeable: contacts see the device count in the announcement, and a
@@ -5206,7 +5813,7 @@ Every device keeps a record (`DeviceRecord`,
 | **Device name** | default is the **operating system's computer name**, changeable by the user; a change travels as Twin-Sync Type 10 (`proto/app_payloads.proto::DeviceRecord.device_name`) |
 | Platform (Android / iOS / Linux / Windows / macOS) | basis for the display and the expectations from §31 |
 | Device public keys | the device KEM public key (X25519 + ML-KEM-768) and the device signing public key (Ed25519 + ML-DSA-65) the device holds for this identity (§4.4.2), taken from the enrolment request for this identity (§14.6.1 step 2) or, for an identity taken over from an identity list, from the device's Type 9 on this identity's own line; Type 16 seals each sibling's packet against its device KEM key, and a countersignature (Type 13) verifies against its device signing key |
-| first seen / last seen | “last seen" is fed by the last harvested Twin-Sync |
+| first seen / last seen | “last seen" is fed by the last Twin-Sync collected from that device |
 | “is this device" | marker for the locally running device |
 
 #### 14.9.2 Settings → Devices
@@ -5230,8 +5837,10 @@ the general settings, not under an identity. It shows:
 - **State of the recovery package** from chapter 13, one line per
   identity: “<name>: recovery package valid until <date>" or
   “expires in N days" (§13.3.1, §13.3.4).
-- **“Add device"** is available on every device and opens the window
-  for every identity (§14.6.1).
+- **The addition notice** — "New device ‹name› (platform) has joined"
+  with "Lock out" — on every other own device, for every identity at once, until its
+  user dismisses it (§14.6.1 step 4); "Add device" explains that the words
+  are entered on the new device and nothing has to be opened here.
 
 #### 14.9.3 How Devices Learn About Each Other
 
@@ -5239,24 +5848,31 @@ Devices learn about each other exclusively through the device-set-change
 deliveries (Type 9 and Type 16, §14.7), and about each other's
 identities through the identity list (Type 23). There is no directory
 and no published reachability (§4.1, §23); the device set and the list
-of identities are thus carried state, not queryable state.
+of identities are thus carried state, not queryable state. A device that
+returns after more than 7 days names its set in its Type 15 (§14.3
+"Return"); a device that holds a device the set lacks answers with that
+device's Type 9, so that an addition made while it was off reaches it.
 
 ### 14.10 Assurances of the Device Model, at a Glance
 
 What this chapter promises the user, as a list:
 
 - **There is no primary device.** All devices of an identity have equal
-  rights and share a common shared key; excluding a device follows from
-  the randomness of the new key, not from a privilege (§14.4).
-- **An additional device is enrolled by a live device** — set up with the
-  24 words and approved there — for every identity of the user, and
-  fetches its application state via the initial reconciliation (§14.6).
+  rights and hold the same identity keys; excluding a device follows
+  from the randomness of the new keys, not from a privilege (§14.4).
+- **Entering the 24 words adds a device** — a living device hands over
+  without asking its user, and every other own device shows it — for every
+  identity of the user; it fetches its application state via the initial
+  reconciliation (§14.6).
   Every own device carries every identity; one created later reaches
   all of them (§14.4, §14.7 Type 23).
-- **Replacing a device means: add and lock out** (§14.4, §14.6). Chapter
-  13 applies only when **all** devices are gone.
-- **One delivery serves all devices** — shared `inbox_key`, shared user
-  KEM secret key (§14.2). On the delivery path there is no device level
+- **Replacing a device means: add and lock out** (§14.4, §14.6) — from
+  any device, with two devices from either one alone. Entering the words
+  never ends a device by itself. Chapter 13 applies only when **all**
+  devices are gone.
+- **One delivery serves all devices** — the same day keys and the same
+  user KEM secret key on every device (§14.2). On the delivery path
+  there is no device level
   and therefore no “1 of N delivered".
 - **A revocation takes effect per contact**, as soon as that contact has
   received the pairwise announcement, at the latest 7 days after the
@@ -5275,53 +5891,54 @@ What this chapter promises the user, as a list:
   - **What rotates:** all four user keys in one step — Ed25519 and
     ML-DSA-65 (identity signing), X25519 and ML-KEM-768 (user KEM) —
     through `identity_context.dart` `rotateIdentityFull()`.
-  - **Where the trigger hangs:** in `revokeDevice()` and, mirror-
-    symmetrically, in `_handleTwinDeviceRevoked()` — the path the primary
-    takes when a linked device initiated the revocation. Both call
-    exactly the same rotation function; there is no second rotation
-    mechanism. The call is unconditionally safe because
-    `rotateIdentityKeys()` guards itself on `isLinkedDevice` (a no-op
-    with a log line there).
+  - **Where the trigger hangs:** on the device that completes the
+    lock-out quorum (§14.8). It draws the new keys, places the key
+    packets (Type 16) in the old line, and announces to the contacts;
+    every remaining device takes the keys from its packet. There is no
+    second rotation mechanism: an Emergency Key Rotation runs the same
+    way.
   - **No race with the §14.5 quorum.** `_devices.remove()` runs
     synchronously before the rotation starts, and the rotation's own
     device fan-out resolves recipients from `_devices`, never from the
     announced device set. The revoked device is out before the
     first frame is formed, however long the device-set-change approval
     round still takes.
-  - **The prekey stock needs no separate discard today**, because
-    `BootstrapPrekeys.oneTimePrekeysWired` is `false` (§4.6 stage 1 is
-    not wired): the pool is never filled and every seal falls back to
-    the long-lived user KEM keys, which the rotation above overrides.
-    When that flag flips, an explicit pool discard becomes due at the
-    same two sites.
+  - **The prekey stock is discarded at the same two sites**: what is
+    left of it is deleted and the round is raised (§4.6, §14.3), so
+    that the revoked device opens nothing sealed against a batch of the
+    new round.
 
   **What the lock does not close, stated plainly.** Rotating locally
   makes the revoked device blind to everything new **immediately**. It
   does not close the window until every contact has learned of the
-  rotation. The rotation notice is a pairwise delivery, and a contact who
-  is offline at that moment is retried on the ordinary schedule — first
-  attempt at once, then +24 h, then +48 h, then the attempt expires with
-  a UI warning. Until such a contact has it, they keep encrypting to the
-  **old** user KEM public key, and the revoked device still holds the
-  matching secret. So the honest guarantee is: *new traffic from contacts
-  who have seen the notice is out of reach at once; traffic from a
-  contact who has not can remain readable for up to about two to three
-  days.* This is inherent to pairwise, asynchronous rotation (§14.4, "a
+  rotation. The rotation notice is a pairwise delivery like any other
+  (§9.3). Until a contact has it, it keeps sealing against the
+  **previous** user KEM keys, and the locked-out device still holds the
+  matching secret. So the honest guarantee is: *new traffic from
+  contacts who have seen the notice is out of reach at once; traffic
+  from a contact who has not stays readable to the locked-out device
+  until the identity stops opening the previous keys, 7 days after the
+  rotation (§14.4 "End of the transition").* This is inherent to pairwise, asynchronous rotation (§14.4, "a
   revocation takes effect per contact") and not a property of the
   revocation trigger — the same window exists for a manual rotation. It
   is named here because a reader of this bullet would otherwise take
   "rotate along with the lock-out" for an instantaneous cut, and it is
   not one.
-- **24 Twin-Sync content types** (§14.7), each using the delivery-ladder
-  stage appropriate to its latency and linkability needs.
-- **Twin-Sync needs no KEX-gate exception:** the gate is a mathematical
-  property — only whoever has `K_own` can form the tag (§4.3, §14.7).
+
+  **What the lock does not close at all.** A locked-out device that
+  keeps the 24 words reads the next recovery bundle and with it the new
+  keys (§13.3.3). Against a holder of the words only a new identity helps.
+- **24 Twin-Sync content types** (§14.7), each at once on steps 1 and 3
+  and in the post box; the mirror of a call signal on steps 1 and 3 only
+  (§14.7).
+- **Twin-Sync needs no KEX-gate exception:** only an own device holds
+  the identity keys and `K_own` that an own-line deposit needs (§14.7).
 - **At most 5 devices per user**, carrying every identity of the user,
-  enforced locally on the enrolling device and visible in the
+  enforced locally on the handing device and visible in the
   device-set announcement (§14.8).
-- **Payload that differs per device travels over Type 16** — wrapped
-  shared keys and delegated partial keys, because their placement rule
-  is a different one (§14.7).
+- **Payload that differs per device travels sealed per device** — the
+  key packets of Type 16 and the reconciliation of Type 20, each sealed
+  against the receiving device's KEM keys (§14.7).
 
 ---
 
@@ -5370,25 +5987,29 @@ resumed.
 
 | # | Packet | Type byte | Size on the wire | Sealed |
 |---|---|---|---|---|
-| 0 | bundle request | `0x01` | 17, 40 or 52 B anonymous, 117 B signed | no — carries no identity in its anonymous form |
-| 1 | key bundle | `0x02` | 3185 B | no — the bundle is public |
-| 2 | request | `0x03` | 8725 B + payload beyond the code and the day keys | partly — 21 B of proof of work lie outside the seal (§15.5.1) |
-| 3 | answer | `0x04` | 8689 B + introduction and neighbour list | yes |
-| 4 | receipt | `0x05` | 7698 B | yes |
+| 0 | bundle request | `0x01` | 17, 40 or 52 B anonymous, 152 B signed | no — carries no identity in its anonymous form |
+| 1 | key bundle | `0x02` | 6633 B, + 5357 B per link of a rotation chain | no — the bundle is public; signed with Ed25519 and ML-DSA-65 over the request's random value and the address |
+| 2 | request | `0x03` | 8725 B + payload beyond the code and the day keys, + 1,712 B with a prekey batch (§15.5) | partly — 21 B of proof of work lie outside the seal (§15.5.1) |
+| 3 | answer | `0x04` | 8689 B + introduction and neighbour list; + 4 B sealed against a one-time prekey, + 1,712 B with a prekey batch (§15.5.1) | yes |
+| 4 | receipt | `0x05` | 7698 B, 7714 B with the doubling mark (§15.5); 4 B more each sealed against a one-time prekey | yes |
 
 Every packet begins with its type byte. Sealed packets carry one envelope
 (§4) after that byte; the envelope's fixed cost is 7696 B — 1137 B outer
-header, 3168 B sender key bundle inside the seal, 2 + 64 B for the two
+header (1141 B with a selector, 53 B with a selector and without
+capsule, §4.3), 3168 B sender key bundle inside the seal, 2 + 64 B for the two
 signatures' framing and the Ed25519 signature, up to 3309 B for the ML-DSA
 signature, and 16 B authentication tag. Packets above 1200 B are split into
-numbered parts by the wire layer (§11); a sealed request is eight parts.
+numbered parts by the wire layer (§11); a sealed request without a prekey
+batch is eight parts.
 
 **Why the round trip for the bundle.** A packet can be sealed only against
 the full key bundle (Ed25519 + ML-KEM-768 + ML-DSA-65, 3168 B),
 and that bundle does not fit in a QR code a camera can scan. The invitation data
 therefore carry a 32-byte fingerprint of it, and packets (0) and (1)
 fetch the bundle itself. The requester accepts the bundle only if its
-SHA-256 equals the fingerprint in the invitation data. The cost is one round trip; the
+signature over the random value verifies and its keys hash to the
+fingerprint in the invitation data, or its rotation chain leads there
+(§15.2). The cost is one round trip; the
 gain is that the first packet carrying anything private is already fully
 post-quantum sealed, with no classical interim step.
 
@@ -5427,15 +6048,21 @@ where the contact list survived but the stored bundle did not.
 |---|---|---|---|
 | type | 1 | `0x01` | `0x01` |
 | random value | 16 | yes | yes |
-| reply code | 16 | when the requester has a fixed neighbour | — |
-| requester's fixed neighbour | 7 or 19 | with the reply code: type + address + port | — |
-| sender identifier | 32 | — | SHA-256 of the sender's own key bundle |
+| reply code | 16 | when the requester has a fixed neighbour | always; a requester without a fixed neighbour sends only once its first one is confirmed (below) — zeros are read and not answered |
+| requester's fixed neighbour | 7 or 19 | with the reply code: type + address + port | always 19: type + address + port, an IPv4 address padded with zeros; type 0 when none |
+| sender identifier | 32 | — | the sender's identifier (§4.1) |
 | timestamp | 4 | — | Unix seconds, u32 LE |
-| Ed25519 signature | 64 | — | over the 53 preceding bytes |
-| **total** | | **17 B, or 40 / 52 B with a return way** | **117 B** |
+| Ed25519 signature | 64 | — | over the domain label `mycelium-bundle-plea-1` followed by the 88 preceding bytes; the label is not sent |
+| **total** | | **17 B, or 40 / 52 B with a return way** | **152 B** |
 
 The forms are told apart by length alone: 17, 40 and 52 bytes are the
-anonymous form, 117 the signed one, any other length is discarded.
+anonymous form, 152 the signed one, any other length is discarded — except
+the chained signed form: after an Emergency Key Rotation the requester
+appends behind the 152 bytes its current Ed25519 key (32 B), its ML-DSA-65
+key (1,952 B) and its rotation chain, and signs with the current key; a
+contact that still holds an earlier key follows the chain (§4.5.4, §13.6
+"the chain with the announcement and every envelope"). 4.2.8/4.2.9 read
+neither signed form.
 
 **The way back for the bundle.** A requester behind address translation is
 reachable only through its fixed neighbour (§8.1). It therefore registers a
@@ -5447,19 +6074,29 @@ reply code through the named neighbour (`0x20` inside `0x22` via its own
 fixed neighbour, §8.1) when it came through a neighbour — the address it
 came from is then the forwarder's, not the requester's. The request stays
 unsealed; what it shows beyond the random value is a one-time code and a
-neighbour address, the same a forwarder already sees in every `0x22`.
+neighbour address, the same a forwarder already sees in every `0x22`. The
+signed form carries the same way back, always in its fixed place and under
+its signature, and the bundle goes back by it — never under the pair's
+code: after a recovery the forwarders may still give that code to the lost
+device (§8.1 "already belong to another device"), and the bundle would
+reach no one. A requester without a fixed neighbour holds the signed
+request until its first fixed neighbour is confirmed and sends it then,
+once, with its reply code registered there: the signed request always
+arrives through a neighbour, and without a way back it could not be
+answered. No clock and no repetition — it is the one request of the run.
 
 **When a node answers.** A bundle request is answered if **either** at
 least one invitation is standing — neither revoked nor expired — **or** the
 request is in the
-signed form, its identifier belongs to a stored contact, and the signature
-verifies against that contact's stored Ed25519 key. Nothing else is
-answered.
+signed form, its identifier belongs to a stored contact or to a stored
+co-member of a shared group or private channel (§13.2.1), and the signature
+verifies against its stored Ed25519 key. Nothing else is answered.
 
 Without the second condition an established contact that lost its stored
 copy of the bundle could never get it back, because the invitation it once
 used is long gone. The signed form is not a liveness probe: only a party
-that already holds the identity's key bundle as a contact can produce one,
+that already holds the identity's key bundle as a contact or co-member can
+produce one,
 and such a party already knows the identity exists.
 
 **The timestamp bounds replay.** The signature is over fixed bytes, so a
@@ -5735,9 +6372,10 @@ the network learning which of the three it was.
 
 **Checks at the requester.** An invitation whose expiry has passed is rejected
 **before any packet leaves**, with an explicit error ("invitation expired —
-ask for a fresh one") instead of a silent non-delivery. When less than 7
-days of validity remain, reading the invitation warns ("expires in X days — an
-answer may no longer be possible") rather than proceeding without comment.
+ask for a fresh one") instead of a silent non-delivery. When less than one
+day of validity remains, reading the invitation warns ("expires in X hours — an
+answer may no longer be possible") rather than proceeding without comment;
+with more left, the request goes without a warning.
 
 **Expiry and the acceptance window are separate.** A request placed while
 the code was valid can arrive later, because it may have travelled through
@@ -5894,6 +6532,8 @@ anywhere to answer it.
 | picture preview | u16 length + JPEG, ≤ 4 KB | optional |
 | age declaration | 1 B | the requester's own `isAdult` flag (§15.10) |
 | day keys | 31 × 32 B | the requester's public day keys from today on (§8.2), so that the answer can be left in its post box |
+| prekey batch | 1,712 B | the requester's first batch (§4.6), so that the answer is already sealed against a one-time prekey — only where the invitation line shows the issuer reads one (§15.6) and the requester shows the capability itself (§4.6 "Within 4.2", §14.3) |
+| pair secret | 32 B | the `s_AB` the requester holds for the issuer — only in a request answering a distress call (§13.4.3); the issuer answers with the same value |
 
 The limits are counted in **characters, not bytes**, because that is what
 the user sees; the length prefix is in bytes and bounds what the parser
@@ -5902,9 +6542,10 @@ truncated greeting would be attributed to its sender.
 
 Beside the field limits the whole request payload is capped at **8 KB**,
 preview included, so that a request stays within a bounded number of parts;
-the day keys (992 B) count against it, and the largest introduction still
-leaves room (about 6.5 KB). With a bare code payload the request is
-8725 B on the wire — eight parts.
+the day keys (992 B) count against it, the prekey batch does not, and
+the largest introduction still leaves room (about 6.5 KB). With a bare
+code payload and without a batch the request is 8725 B on the wire —
+eight parts; a batch adds 1,712 B.
 
 #### 15.5.1 The proof of work on a request
 
@@ -5971,8 +6612,12 @@ construction rests on.
 
 **Payload of the answer (3).** One decision byte — `0x01` accepted, `0x00`
 declined — followed, on acceptance, by the same introduction fields as the
-request, the issuer's public day keys from today on (31 × 32 B) and its
-current fixed neighbours (§9.2). After that, both sides hold the other's
+request, the issuer's public day keys from today on (31 × 32 B), its
+first prekey batch (§4.6; only where the request carried one and the
+issuer shows the capability, §4.6 "Within 4.2", §14.3) and its current fixed
+neighbours (§9.2), followed on a re-contact of a pair that renewed by the
+renewal parts the issuer holds (§4.3), each with its number. An answer to a request that carried a batch is sealed
+against a key of it (§4.3). After that, both sides hold the other's
 verified key bundle, name and picture, and nothing further is needed to
 talk.
 
@@ -5992,9 +6637,12 @@ come on. A request collected by one device is deleted at the holder once
 that device acknowledges it (§8.2); the question is therefore raised on
 that device, and the contact reaches the others only after the decision.
 
-**Payload of the receipt (4).** One byte, `0x01`. It tells the issuer that
-the answer arrived and the contact stands on both sides. Delivery of
-ordinary messages is acknowledged separately (§9.2).
+**Payload of the receipt (4).** One byte, `0x01`, followed by the 16 B
+doubling mark where the side saw a doubling ("Simultaneous mutual
+requests", below), else by nothing. It tells the issuer that the answer
+arrived and the contact stands on both sides. A reader of an earlier 4.2
+version reads the receipt without its content. Delivery of ordinary
+messages is acknowledged separately (§9.2).
 
 **The decision.** Packet (2) does not create a contact. It raises a
 question to the user — **accept / decline / block** — and the contact
@@ -6031,14 +6679,63 @@ eviction removes it.
 
 **Re-contact.** If a request arrives from a party that is already an
 accepted contact — for instance because the earlier answer was lost — the
-answer is re-sent without asking the user again. Two exceptions: a
-**blocked** party gets nothing (§15.9), and a request whose key bundle
-differs from the stored one is never adopted silently (§15.8).
+answer is re-sent without asking the user again, with the `s_AB` and the
+renewal parts the issuer holds (§4.3). Two exceptions: a **blocked**
+party gets nothing (§15.9), and a request whose key bundle differs from
+the stored one is never adopted silently (§15.8) and never receives the
+pair secret held — keys the issuer has seen superseded included
+(§13.5.5).
 
-**No special path for simultaneous mutual requests.** If both sides send a
-request at the same time, each sees one request in its buffer. Two answers
-are idempotent — delivery is at-least-once in any case — and the situation
-presupposes that both had handed the other an invitation.
+**Simultaneous mutual requests: one pair secret.** If both sides send a
+request at the same time, each sees one request in its buffer, and each
+side that accepts while its own request to the other is still open gives
+its answer an `s_AB` (§4.3) the other side has not seen. A side therefore
+notes, on its open request, the `s_AB` it gave in an answer to that same
+party. When the answer to its own request arrives and carries a different
+`s_AB`, the pair holds two values — a **doubling** — and exactly one of them
+is kept:
+
+- **The mark.** The side's receipt (4) carries the doubling mark,
+  `first 16 B SHA-256("cleona-crossing/v1" ‖ min(s1, s2) ‖ max(s1, s2))`,
+  bytewise order. It says that this side saw the same two values and
+  applies this rule.
+- **The kept value.** Once a receipt from the other side has arrived whose
+  mark fits these two values — before or after the own answer — the pair
+  keeps the **smaller** of the two. Without such a mark the side keeps the
+  value it gave itself: a side without this rule adopts the `s_AB` of the
+  answer it receives, which is exactly that value. The kept value is
+  derived on both sides from what both hold; nothing is negotiated in
+  either direction, and only what the other side itself sent decides that
+  it applies the rule.
+- **The switch, bounded by an event.** The contact holds one `s_AB`, the
+  one the side sends under. Until the switch ends, the side also receives
+  under the other value — it registers its codes (§8.1) and checks pair
+  tags under it (§4.4.3) — and the value is kept only with the open
+  request, never with the contact, in a recovery bundle (§13.3) or in
+  `CONTACT_ADDED` (§14.7). Until the other side has shown that its own
+  request is complete, by its receipt or by a tagged envelope that holds
+  under the value this side sends under, envelopes to it go in the signed
+  form (§4.4.3). The switch ends with the first envelope from the other
+  side whose tag holds under the value this side sends under: the other
+  value is dropped and the open request is forgotten. There is no timer.
+- **Loss and repetition.** A lost answer is re-sent as a re-contact with
+  the value the side sends under; a side changes that value only after the
+  other side's receipt, which the other side sends only after its own
+  request is complete, so a late answer meets a completed request and is
+  discarded. A repeated receipt changes nothing. A lost receipt only
+  delays the switch: until it arrives, each side sends under its own value
+  and the other side opens it from the value it holds for the switch.
+- **An older 4.2 counterpart** draws, answers, and adopts the `s_AB` of
+  the answer it receives; it reads the receipt without its content. The
+  side with this rule keeps the value it gave and opens what the older
+  side sent under its own value before its request completed.
+
+Where a side reports the contact to its other devices before the kept
+value is fixed and the kept value differs, it reports it again with the
+kept value (§14.7 Type 0). A re-contact (above) is no doubling: the
+issuer has no open request of its own to that party and gives the value
+it holds. Two sides that both read the other's invitation again at the
+same time are a doubling and are resolved by the same rule.
 
 ### 15.6 The out-of-band form
 
@@ -6059,8 +6756,12 @@ card neighbour's record key (32 B, all zero when none is known) and a
 CRC-16 over the invitation data and that key. A reader takes it only when
 the checksum fits this invitation; a missing or damaged one leaves the
 invitation readable without it. Its presence says the issuer reads keyed
-neighbour lists (§8.1). An older 4.2 reader ends the line at the full
-stop and never sees it. QR code and NFC carry the invitation data alone.
+neighbour lists (§8.1). A second full stop and the letter `s` behind it say
+the issuer reads list stamps (§9.2); a further full stop and the letter `p`
+say the issuer reads one-time prekeys (§4.6), and stand only on the line of
+an identity that shows that capability (§4.6 "Within 4.2"). An older 4.2 reader ends the line at
+the first full stop and never sees any of them; one of 4.2.4 to 4.2.9 reads the
+key and ignores what follows. QR code and NFC carry the invitation data alone.
 
 **Truncated and corrupted are told apart, and the order matters.** The
 length of complete invitation data follows from a few bytes read in field order
@@ -6099,7 +6800,7 @@ exactly three things can reach a node, and nothing else:
 
 | Packet | What it can achieve | What bounds it |
 |---|---|---|
-| bundle request `0x01` | obtain the node's public key bundle | answered only while an invitation is standing (§15.1); the bundle is public by construction |
+| bundle request `0x01` | obtain the node's public key bundle | answered only while an invitation is standing, or in its signed form to a stored contact (§15.1); the bundle is public by construction |
 | request `0x03` — arriving directly, forwarded, or collected from the post box under an invitation value | raise one question to the user | must show a valid proof of work for a window within the span of §15.5.1 before it is unsealed, then carry a valid, unexpired, unspent code; counts against the buffer (§15.4) |
 | anything else | nothing | discarded before any processing |
 
@@ -6366,7 +7067,7 @@ are placeholders and are to be treated as such.
 | code | 16 B random |
 | random value in packets (0)/(1) | 16 B |
 | bundle request, anonymous form | 17 B; 40 B (IPv4 neighbour) or 52 B (IPv6 neighbour) with a return way |
-| bundle request, signed form | 117 B; accepted from a stored contact only |
+| bundle request, signed form | 152 B; accepted from a stored contact or co-member only |
 | signed bundle request, clock window | ± 300 s |
 | expiry field | u32 LE Unix seconds; `0xFFFFFFFF` = unlimited |
 | validity tiers | 7 d / 30 d / 90 d / unlimited |
@@ -6382,6 +7083,7 @@ are placeholders and are to be treated as such.
 | time window | Unix minutes ÷ 10; accepted from the current one + 1 back to 7 d + 1 window |
 | replay memory | random values seen within that span, max. **1000**, oldest out |
 | day keys in request and answer | 31 × 32 B each |
+| prekey batch in request and answer | 1,712 B each, where shown (§15.5) |
 | difficulty `D` | **provisional**: 20 bits single, 22 bits open — to be set by measurement so that solving takes ≈ 1 s on the weakest target device |
 | check cost at the issuer | at most 10 hashes, independent of `D` |
 | request buffer | **20** per invitation, **100** in total, evicting |
@@ -6394,7 +7096,7 @@ are placeholders and are to be treated as such.
 | profile description | ≤ 500 characters, plain text |
 | profile updates | max. 1 per hour |
 | envelope fixed cost | 7696 B |
-| request on the wire | 8725 B with a bare code payload — eight parts |
+| request on the wire | 8725 B with a bare code payload and without a prekey batch — eight parts; 1,712 B more with one |
 | key-change announcement | payload ≤ 6547 B, packet ≤ 14244 B — twelve parts |
 | verification levels | `unverified` / `seen` / `verified` / `trusted` |
 | relationship states | active / deleted / blocked |
@@ -6427,8 +7129,10 @@ are placeholders and are to be treated as such.
 ### 16.0 The durable-object class
 
 Some public objects must outlast a single delivery and must be readable by anyone who wants them: a system-channel
-report (§16.7), and later a directory entry, a registration, a case, a verdict (§16.3–§16.6). They are **public and
-self-verifying**: each carries its author's Ed25519 signature (§4.4.3) and, where a type needs it, its proof. They are
+report (§16.7), a distress call (§13.4), and later a directory entry, a registration, a case, a verdict
+(§16.3–§16.6). They are **public and self-verifying**: each carries its author's Ed25519 signature (§4.4.3) and,
+where a type needs it, its proof — except the distress call, whose author's signature is sealed (below, "The
+recovery channel"). They are
 not messages — there is no recipient who could be asked (§8.2) — and they are not the network-wide index that
 recovery rejects (§13.3.4): a private object readable only by its owner is never a durable object.
 
@@ -6441,8 +7145,21 @@ holds or reads it. This is how updates travel (§26.6.1) and how Bitcoin announc
   neighbours, and only while they are younger than 24 hours.
 - **Holders.** Every device holds the system channels within its budget (§21.3.1) — a desktop up to 25 MB, a phone
   up to 5 MB per channel — and names what it holds (§5.5); a report must be able to travel from phone to phone where
-  no desktop is near (S426 V1). A phone fetches a newly named identifier at once on an unmetered link, on a metered
-  link only at the next edge below or when its user opens the channel. A holder is chosen for a deposit as in §16.7.
+  no desktop is near (S426 V1). **The moderation channel (below) a desktop holds whole. A phone holds of it, for
+  its languages, the registrations, the directory entries, the case heads (§16.4 "Pull instead of push"), the
+  verdicts, the closures, the temp-hide objects (§16.6) and the tombstones; a case only once its own pseudonym was
+  drawn in it; of the reports, votes, consumption objects, resolution objects, objections, appeals and quorum proofs
+  only its own; and every object of its own, whatever its kind and language. Third-party reports, votes and
+  consumption objects younger than 24 hours a phone carries as a passage, not as stock:** it attests, names
+  and carries them whole and bundles its own among them (§16.5 "Feed-in") as if it held them, each within the
+  part of the budget it draws on; at 24 hours it drops them and their identifiers join the set not held (below).
+  Such an identifier enters the state root when its object arrives, so the move does not change the root.
+  Its languages are the
+  languages of its registration, and the app language while it has none. An object a phone holds for a language it
+  no longer has stays until its part of the budget trims it (§21.3.1); it is not taken out when the language goes.
+  Each part is bounded as on a desktop (§21.3.1). A phone fetches a newly named identifier at once on an
+  unmetered link, on a metered link only at the next edge below or when its user opens the channel. A holder is
+  chosen for a deposit as in §16.7.
 - **Fetching is an event, never a clock.** A holder that receives an identifier it neither holds nor has rejected,
   and that it would keep under the channel's rules (§16.7), fetches the object from the naming node at once (`0x92`).
   The object comes in fountain blocks as an update does (§26.6.1): after three answers without a new block, or a
@@ -6450,14 +7167,16 @@ holds or reads it. This is how updates travel (§26.6.1) and how Bitcoin announc
   is written off as a namer for the day, and its identifiers count for nothing until then (§11.8 logic). Nothing is
   fetched in idle, because in idle nothing new is named.
 - **The stock at an edge.** At start, on a network change, when a new neighbour is found and when the user opens a
-  system channel, a node asks each of its open neighbours (§11.8.8, at most four) that has named an identifier or
-  answered such a question before (S426 V3 — the anti-entropy half of epidemic dissemination, Demers et al. 1987;
-  with one neighbour an object that neighbour lacks stays hidden):
+  system channel, the channel search or the requests tab (§16.3, §16.4), a node asks each of its open neighbours
+  (§11.8.8, at most four) that has named an identifier of that channel or answered such a question about it before
+  (S426 V3 — the anti-entropy half of epidemic dissemination, Demers et al. 1987; with one neighbour an object that
+  neighbour lacks stays hidden):
   "identifiers of channel K since T" (`0x95`), carrying its own **state root** — SHA-256 over the sorted 16-byte hashes
-  of the identifiers it holds **and** has rejected; channel, age and kind do not enter, so the root does not change
-  with the hour and every 4.2 version computes the same. If the roots agree, the answer is one packet, "same"; otherwise the list of identifiers
-  newer than T (`0x96`), and the node fetches what it lacks. T is the age of the newest identifier the node already
-  holds; a node with nothing asks from the beginning. This is the only moment the state root is compared.
+  of the identifiers it holds, has rejected **and**, in the moderation channel, does not hold (below); channel, age
+  and kind do not enter, so the root does not change with the hour and every 4.2 version computes the same. If the
+  roots agree, the answer is one packet, "same"; otherwise the list of identifiers newer than T (`0x96`), and the
+  node fetches what it lacks and would keep. T is the age of the newest identifier the node already holds; a node
+  with nothing asks from the beginning. This is the only moment the state root is compared.
 - **Rejected identifiers.** An identifier enters the rejected set only after its object was fetched and refused —
   signature wrong, limit exceeded (§16.7), retracted. Identifiers that were heard but never delivered are forgotten,
   not rejected. A rejected identifier is never fetched again and never named; the set is part of the state root, so
@@ -6465,33 +7184,111 @@ holds or reads it. This is how updates travel (§26.6.1) and how Bitcoin announc
   100,000 identifiers per channel (2 MB); when it is full the oldest leave it. This is the lesson of
   the V3 system-channel loop (3.17 GB per node and day): a rejection that is not remembered is offered again in every
   round.
+- **Not held (moderation channel).** A device that holds the moderation channel in part (a phone, above) puts every
+  identifier of it that it learns and would not keep — an object of another language not its own, a case it was not
+  drawn in, a report, vote or consumption object not its own once its 24 hours of passage are over (above) — into
+  a third set, **not held**, beside its stock and the rejected set. Every holder of the registrations of a
+  language, a desktop too, puts there a directory entry of that language whose owner's publisher registration it
+  does not hold (§16.3 "Directory"). The set enters the state root as the
+  rejected set does, so two nodes that differ only in what one of them chose not to hold agree and do not offer each
+  other those objects again. Unlike a rejected identifier, one that is not held is fetched as soon as the device
+  needs it — its pseudonym is drawn, its user changes language, the user opens the object, a verdict of one of its
+  languages names the case (§16.4 "Pull instead of push"), the missing registration arrives — and then leaves the
+  set; a case fetched only to check a verdict returns to it once checked.
+  The set holds at most 100,000 identifiers (16 B each); when it is full the oldest leave it.
 - **Older 4.2 versions.** A version that does not read content byte `0x05` treats it as fill; the kinds `0x90`–`0x9F`
   it discards without answering (§1.2). It holds nothing, names nothing and is never asked twice, because it never
-  shows the capability (§16.0 "the stock at an edge").
+  shows the capability (§16.0 "the stock at an edge"). **The capability is per channel:** 4.2.8 and 4.2.9 hold the
+  two system channels and neither the moderation channel nor the recovery channel — they pass their identifiers over,
+  refuse a deposit in them with `0x94` and leave a question about them unanswered. A node counts as capable for
+  either only once it has shown that channel — named an identifier of it, answered a question about it or
+  acknowledged a deposit in it; a deposit in it goes only to such a node, and a node that has not shown it is not
+  asked about it again in the run. Its capability for the system channels is untouched.
 
-**What is not yet restated.** Moderation objects need two things system-channel reports do not: authorship hidden by
-feeding them in through the cover stream bundled with others (§16.5), and an anchor against backdating, checked
-against the previous epoch's state root in `k = 2` cross-partition attestations (§13.4.2). Both stand on this class
-but are restated with moderation (Appendix C); until then registry age counts as a strong hurdle, not proof.
+**The moderation channel.** Every object of §16.3–§16.6 — registration, directory entry, report, resolution
+object, consumption object, case head, case, vote, verdict, closure, objection, appeal, temp-hide object, quorum
+proof, tombstone — lives in **one** channel of this class, channel 3, beside the
+system channels 1 and 2. Its kind and the part of the budget it draws on (§21.3.1) ride in the kind byte of the
+identifier, so a holder can tell before fetching whether it would keep it. Two things this channel needs that the
+system channels do not: authorship hidden by feeding its small objects in through the cover stream, bundled with
+others (§16.5 "Feed-in"), and an anchor against backdating — the attestation below. Registry age counts as a strong
+hurdle, not proof (§16.5 "The Sybil picture").
+
+**The recovery channel.** Distress calls (§13.4) live in channel 4. Every device, a phone too, holds the open part
+of every call within 2 MB; a desktop also holds the sealed part within 25 MB, and a phone fetches the sealed part
+only of a call whose tag matches (§13.4.6, §21.3.1). A device names what it holds as for the system channels;
+nothing in it carries attestations, and no object of it is fed in through the cover stream — a call is larger than
+a cover packet and is deposited (`0x90`). Its author's signature is sealed, so a holder keeps a call by its form and
+the proof of work of its deposit alone (§13.4.2) and drops it 31 days after its issue minute; when it is full the
+oldest call gives way — a declared limit against a flood (Appendix B). A device that keeps a call compares its tag
+with its contacts (§13.4.4).
+
+**The attestation.** An attestation carries the SHA-256 of the object (32 B), the UTC minute of acceptance
+(minutes since 1970-01-01, 4 B), for a case the holder's Merkle root of the candidate registrations of the case's
+language and selection period (32 B, §16.4 "Verifiability of the selection"), the holder's witness public key
+(32 B, below) and the witness signature over all of it (64 B); it names no address and no state root. It travels
+with the object outside its signed part — identifier and hash stay those of the signed object. A holder hands an
+object out with the attestations it keeps whenever the object is fetched (`0x92`, `0x93`); inside a cover packet
+an object travels without them (§5.5 content byte `0x06`). A holder that receives an object it already holds takes
+from it every attestation it lacks and keeps, of all it then has, those this section asks for (below); two holders
+that have met the same attestations therefore keep the same ones, and until then their ages of the object may
+differ. A holder that already keeps two attestations meets others only
+when it fetches the object once more or receives a deposit of it, so
+two holders may keep different pairs for good — a different age and,
+for a case, a different root (§16.4 "Verifiability of the selection").
+This is a declared limit; its size is measured before the build
+(§28.8 "Attestation pairs before the build"). An attestation comes about in one of three ways:
+
+- **A deposit (`0x99`).** A holder that accepts a deposit in the moderation channel answers with `0x99` in place
+  of `0x91`, carrying its attestation. The depositor checks the signature and attaches the attestation to the
+  object.
+- **From the cover stream.** A holder that takes an object of this channel from the cover stream and keeps it
+  writes its own attestation into its copy; nothing goes back, for the cover stream has no way back (§5.5 rule 4).
+  A holder that knows an object only from the cover stream and holds fewer than `k = 2` attestations under
+  different witness keys fetches it once more from the next node that names it (`0x92`) and so takes the
+  attestations that node keeps — once per object, never on a clock. A further fetch that brings no attestation
+  under a witness key other than the holder's own is not spent: the holder fetches once more from the next node
+  that names the object and has not been asked for it yet; only the node that built the object may ask the same
+  node again.
+- **Its own.** A node that builds a registration, a report or a case attests it itself before it releases it. It
+  never attests its own vote: its witness key would link the vote to the juror's registration.
+
+An object carries only the attestations it needs: the earliest two under different witness keys, and for a case
+also two under different witness keys that name the root it carries; a holder adds its own only while one of
+these is missing. Two attestations under one witness key count as one. An object's age counts from the minute of
+the earliest of `k = 2` attestations under different witness keys — in whole UTC days in the live network, in
+minutes in the beta network (§16.4 "Beta network"). Nobody can check the minute of an attestation, and witness
+keys are free to draw: one node with two witness keys can write both attestations of an object with any minute.
+The attestation raises the price of backdating to two witness keys; it proves no age (§16.5 "The Sybil picture").
+Older 4.2 versions never deposit in this channel and never receive `0x99`.
+
+**The witness key.** Every device that holds the moderation channel draws once, at random, an Ed25519 key pair of
+its own — the **witness key** — keeps it in the device database (§4.5.2) and never changes it. It signs nothing but
+attestations. It is not derived from the master seed and belongs to the device, not to an identity: two devices of
+one user attest as two, and an attestation names no identity. An attestation carries the witness public key, so
+checking it needs nothing else. A device may draw as many witness keys as it likes; two attestations under
+different witness keys are therefore independent only for whoever trusts that they come from two devices — the
+attestation proves no age (§16.0 "The attestation", §16.5 "The Sybil picture").
 
 ### 16.1 Two spheres
 
 | | Private sphere | Public sphere |
 |---|---|---|
 | Objects | contacts, groups, private channels | public channels, directory, moderation cases, system channels |
-| Tags | from pairwise secrets — only participants can form them; the channel value of a group or channel on the shared key from its keys (§16.2.5) | publicly derivable **tag families**, e.g. `HKDF(objektId, zweck[, epoch])` — concrete families: §16.3 |
-| Reading | delivery to each member (§16.2); on the shared key collection from the keepers (§16.2.5) | passive harvesting |
+| Tags | from pairwise secrets — only participants can form them; the channel value of a group or channel on the shared key from its keys (§16.2.5) | **none**: objects are fetched by identifier (§16.0); a public channel's posts stand under its channel value as on the shared key (§16.2.5), with the reading material published in the directory (§16.3) |
+| Reading | delivery to each member (§16.2); on the shared key collection from the keepers through the own fixed neighbour (§16.2.5, §8.1) | fetching by identifier from the node that named it (§16.0); a public channel's posts collected from its keepers through the own fixed neighbour (§16.2.5, §8.1) |
 | Writing | secret possession = write right (KEX gate as a structural property) | only with **carried proof** (role, verdict, registration) |
 | Moderation | does not exist — no unauthorized person can reach you | core of this chapter |
 
-**In 4.2 the public sphere is restated for the system channels only.** Reading a system channel is fetching by
-identifier from the node that named it (§16.0), not harvesting; the rows "Tags", "Reading" and "Writing" still
-describe public channels and moderation as the withdrawn layer had them, until §16.3–§16.6 are restated (Appendix C).
+**In 4.2 the public sphere stands on the durable-object class (§16.0)** — the system channels on channels 1 and 2,
+directory and moderation on channel 3 — and the posts of a public channel on the construction of §16.2.5. Nothing
+in it is harvested: what a device reads it fetches from a node that named it, or collects from a keeper.
 
 The private sphere follows §4.3. Groups and private channels on pairwise
 legs leave nothing with a third party but the post box of a member that
 is off (§8.2); on the shared key they leave their posts with their
-keepers, who can count the addresses that collect them (§16.2.5, RL-3).
+keepers, who can count the fixed neighbours that collect them, not the
+members behind them (§16.2.5, §8.1, RL-3).
 
 Only objects — never persons — are publicly addressable.
 
@@ -6537,7 +7334,7 @@ decides which:
 | forward secrecy | **per message** (§4.6) | a daily key chain; a device keeps the keys of the last 7 days so that it can read what it collects; a new generation on every leaving or removal, and a new member reads from its joining on |
 | deniability | symmetric | none — the signature attributes |
 | anonymous polls (§18.4) | possible | not possible |
-| held by third parties | nothing but the post box of a member that is off (§8.2) | every post, for 7 days, by the keepers, who see how many addresses collect it (§23.6, RL-3) |
+| held by third parties | nothing but the post box of a member that is off (§8.2) | every post, for 7 days, by the keepers, who see how many fixed neighbours collect it — a member's own address where it deposits a post (`0x60`) and where a member of an earlier 4.2 version collects directly (§23.6, RL-3) |
 
 Wire bytes per short text post, **computed, not measured**, from the
 packet counts of §5.6 (a 1:1 message over the internet 7 packets, its
@@ -6680,7 +7477,13 @@ beyond the post box, and those three are the reason pairwise legs exist.
   against their **old** member state (authority gate) — the sender
   identity per leg is fixed via the pairwise secret, so no inner
   signature is needed for this. Posts from non-members are silently
-  discarded. Every post carries epoch + hash: a recipient who sees a
+  discarded. Every post carries epoch + hash, and so does every other
+  frame the authority gate or the right to post (§16.2.5 "Authors")
+  checks — a settings change, a change of role, a key delivery, a
+  request for an author certificate, the reaction totals and their
+  handover (§16.2.4), a poll change by an admin; a membership update
+  and an invitation name the epoch they bring in their content. A
+  recipient who sees a
   newer state requests a resync from the owner **once per observed
   epoch** (who responds with the full signed member state); the same
   epoch state with a differing hash is logged as a **split-view
@@ -6691,9 +7494,32 @@ beyond the post box, and those three are the reason pairwise legs exist.
   applies: the owner is the authority over its group, and a state of
   the same epoch is no downgrade. A state of the same epoch from anyone
   else, or unasked, and any state of a lower epoch still change nothing.
+  **A frame can arrive before the role it needs.** A frame that the
+  authority gate or the right to post refuses against the recipient's
+  member state — a mutation or a setting from a member that is no owner
+  or admin there, a post from a party that is no member there or from a
+  member while the group is in announcement mode — and that names a
+  newer epoch than the recipient holds is not discarded: it waits, in
+  the identity's message store like a post for a group the device does
+  not hold yet (§21.5.4), and is tried again with each newer member
+  state the recipient takes. It is applied once the gate lets it pass;
+  it is discarded once the gate refuses it against a member state of
+  the epoch it names or a newer one, and with the group's other waiting
+  frames when the device leaves the group or is removed from it. At
+  most 16 such frames wait per sender and group (§20.2); at the bound a
+  further frame of that sender is not taken and not acknowledged, so
+  its sender sends it again at its next edge (§9.2, §9.3); a piece
+  collected from a post box beyond the bound is not acknowledged for
+  deletion and is collected again later (§8.2) — none is discarded for
+  the bound. A copy from an own device (§14.7) never counts against the
+  bound: the bound guards against third parties, and an own device's
+  copy is not acknowledged and would not come again. A frame that names no epoch, or none newer
+  than the recipient holds, is discarded at once, as before. The wait
+  sends nothing beyond the resync that the newer epoch already asks.
   In a private channel a subscriber knows only the owner and the admins:
-  the epoch and hash a post carries, and a subscriber checks and asks a
-  resync for, are those of the **role state** — owner and admins with
+  the epoch and hash a post or another such frame carries, and a
+  subscriber checks, asks a resync for and waits on, are those of the
+  **role state** — owner and admins with
   their roles —, which every member holds. A subscriber's joining,
   leaving or removal advances the membership epoch that owner and admins
   keep among themselves, not the role state; an invitation into a
@@ -6859,7 +7685,9 @@ its day keys are kept and its author may still post.
 
 1. The author builds the post — post identifier (§16.2), `(g, d, j)`,
    the epoch and hash of §16.2.2, the keeper list, the content —, signs
-   it with its identity signing key (§4.4.3) and encrypts it once. An
+   it with its identity signing key (§4.4.3) — in a public channel
+   (§16.3) with its certified author key instead, which alone signs
+   there — and encrypts it once. An
    object below 256 KB travels inline with it, as its own entry that the
    post names; a larger one takes the lane §9.4 gives it, with `K_T`
    inside the post.
@@ -6890,31 +7718,59 @@ its day keys are kept and its author may still post.
    Nudges do not wait on each other (§16.2).
 4. **Collection.** At start, on a network change and when the user opens
    the group or channel — never on a clock (§5.4) — a member asks the
-   first keeper on its newest list that answers (`0x62`): the channel
-   values of the days it still lacks (today's and those of the last 7
-   days not yet closed), its state root over the hashes of the entries it
-   holds or has refused under those values (the formula of §16.0), both
-   public keys and a signature with the collect secret key over the
-   question and the keeper's address. If the roots agree the answer is
-   one packet, "same" (`0x63`); otherwise the keeper lists the hashes of
-   its entries under those values, each with the kind byte of its header
-   (`0x64`), the member fetches what it
-   lacks (`0x65`) — the entry of an inline image only as §9.4 "Loading
-   images in a group or channel" allows —, and the keeper hands each out
+   first keeper on its newest list that answers (`0x62`), **through its
+   own fixed neighbour** (§8.1 "Collecting through the own fixed
+   neighbour"): the channel values of the days it still lacks (today's
+   and those of the last 7 days not yet closed), its state root over the
+   hashes of the entries it holds or has refused under those values (the
+   formula of §16.0), both public keys and a signature with the collect
+   secret key over the question and the keeper's address. If the roots
+   agree the answer is one packet, "same" (`0x63`); otherwise the keeper
+   lists the hashes of its entries under those values, each with the
+   kind byte of its header (`0x64`), the member fetches what it lacks
+   (`0x65`) — the entry of an inline image only as §9.4 "Loading images
+   in a group or channel" allows —, and the keeper hands each out
    (`0x66`) under the flow of §11.3 and closes the pass with the number
-   handed out (`0x67`). A day is closed for the member once a question
-   after that day's end was answered "same". A keeper that does not
-   answer — §11.3a — gives way to the next.
+   handed out (`0x67`); every answer reaches the member the way the
+   question went. **A repeated fetch is not served twice.** While the
+   keeper is still handing out a fetch — from its arrival until its
+   `0x67` has gone — it remembers the fetch's request identifier with
+   the hashes it asked for. A fetch under the same request identifier
+   that arrives meanwhile — a repeat of the fixed neighbour (§11.3a) or
+   of the member — is handed out only for the hashes not already being
+   handed out under that identifier; when none remain, the keeper sends
+   nothing, since the running hand-out, carrying the same request
+   identifier, answers the repeat too. Once the `0x67` has gone, a fetch
+   under the same identifier is served anew, so that a hand-out lost on
+   the way can be fetched again. The bound is in §20.2. A day is closed
+   for the member once a question after that day's end was answered
+   "same". A keeper that does not answer — §11.3a — gives way to the
+   next. A reader of a public channel (§16.3) collects the same way.
 5. **Check.** A member decrypts, checks the signature against the
-   author's key and the author's right to post (§16.2.2), and takes the
+   author's key and the author's right to post (§16.2.2) — a reader of a
+   public channel checks it against the author key and that author key's
+   certificate against the generation public key of the directory entry
+   (§16.3); it learns that the channel posted, not which of its operators
+   did —, and takes the
    post once by its identifier. An entry that fails is refused, enters
-   the state root and is never fetched again.
+   the state root and is never fetched again. An entry whose signature
+   holds and that fails only the author's right to post, while naming a
+   newer epoch than the member holds, is not refused: it enters the
+   state root as held and waits as §16.2.2 "Membership consistency"
+   provides; beyond that bound it does not enter the state root and is
+   fetched again with a later collection. A reader of a public channel
+   holds no member state and never waits.
 
 **Keepers.** A keeper is an always-on desktop installation with
-evidenced reachability (§11.8a) that has shown the capability; a
-retention-bounded node never keeps. The owner chooses them in this
-order: desktops of the owner and the admins; desktops of the other
-members; the owner's fixed neighbours (§5.2). The list names up to five
+evidenced reachability (§11.8a) that has shown the capability — a
+member in its capability notice, a fixed neighbour in the evidence byte
+of its `0x25` (§8.1), which a device remembers until its next start or
+network change; a retention-bounded node never keeps. The owner chooses
+them in this order: desktops of the owner and the admins; desktops of
+the other members; the owner's fixed neighbours (§5.2) that have shown
+it, whether contacts or not. A fixed neighbour of an earlier 4.2 version
+shows nothing in its `0x25` and is taken only as a contact's desktop
+that has shown the capability in its notice. The list names up to five
 keepers in order; every post and every generation delivery carries it,
 and a member uses the newest list it has read. When a keeper refuses at
 the owner's deposit or its address fails (§11.3a), the owner's next post
@@ -6957,11 +7813,17 @@ and the state of the group or channel names the construction.
 **Mixed operation within 4.2** (§1.2). A version that builds this
 section says so in a **capability notice** — an ordinary 1:1 delivery
 naming the capabilities it builds (the member list of §16.2.2, the
-change of name, description and image of §16.2.2, and this section,
-each a bit) and the device class (desktop or phone) — sent
-with the acceptance of an invitation, once to each owner and admin of
-every group and channel the identity belongs to, and once to every
-contact whose fixed neighbour the node is (§8.1). Authors serve members
+change of name, description and image of §16.2.2, this section, the
+one-time prekeys of §4.6, and signed key changes with the renewal of
+the pair secret of §4.4.3 and §4.3, each a bit) and the device class
+(desktop or phone) — sent with the acceptance of an invitation, once to
+each owner and admin of every group and channel the identity belongs to,
+once to every contact whose fixed neighbour the node is (§8.1), and
+once to every contact and group pair before the first delivery to it
+after the notice's content changed (§4.6 "Within 4.2"). The notice goes
+in the signed form; the bit for signed key changes counts only from a
+signed notice and, once shown, is never cleared (§4.5.4 "Within 4.2").
+Authors serve members
 that have shown it on the shared key and every other member on pairwise
 legs, with the same post identifier, so that reactions and quotes name
 the same post on both sides. A member takes a post of an author in
@@ -6980,37 +7842,44 @@ devices receive the key state with Type 6 or Type 22 (§14.7).
 
 **What it reveals.** A keeper sees a channel value that changes every day
 and with every generation, when entries are deposited and how many under
-each author key, and how many devices from which addresses collect under
-it; it sees no content, no group or channel identifier and no member
-identity, unless it is a member (RL-3). A forwarder sees a nudge as it
-sees any packet handed on by code. A subscriber learns the owner and the
-admins and no other subscriber. Whoever obtains the keys from a member
-reads what the keepers hold until the next generation; removing that
-member ends it.
+each author key, and how many fixed neighbours from which addresses
+collect under it — a member's own address where it deposits a post and
+where a member of an earlier 4.2 version collects directly; it sees no
+content, no group or channel identifier and no member identity, unless
+it is a member (RL-3) — except for a public channel, whose channel
+values anyone computes from its directory entry (§16.3).
+A member's fixed neighbour sees that and when its device collects under
+a channel value, and from which keeper; not what — except for a public
+channel, where it knows which channel its device reads and can read
+the posts it relays. A forwarder sees a
+nudge as it sees any packet handed on by code. A subscriber learns the
+owner and the admins and no other subscriber. Whoever obtains the keys
+from a member reads what the keepers hold until the next generation;
+removing that member ends it.
 
 ### 16.3 Public channels as an object space
 
 A public channel is an **object** with a public identity
-`channelId = Hash(CreatorPubKey)` and a tag family:
-
-```
-tag_post   = HKDF(channel_secret, "post" ‖ epoch ‖ n)      // content (secret published in the directory)
-tag_report = HKDF(channelId, "report" ‖ epoch)             // channel reports — derivable by anyone
-tag_jury   = HKDF(fallId, "vote")                           // feed-in path of jury votes (§16.4; the vote itself is a durable object)
-tag_admin  = HKDF(channelId, "admin" ‖ epoch)              // individual-post reports to admins
-```
-
-Cases and verdicts are **not** ordinary cells but durable objects
-(§16.0/§16.4) — they need adversarial durability, which a TTL-bounded
-delivery does not offer by construction. The category of a report
-lives **in** the report content, not in the tag (one tag per channel
-and epoch; the grinding surface goes away).
+`channelId = Hash(CreatorPubKey)`, where `CreatorPubKey` is an Ed25519
+key the owner draws for this one channel when creating it and that its
+directory entry carries and is signed with, besides the owner's
+publisher registration (§16.3 "Directory", §16.5) — given to a public channel created from this
+version on; a channel created earlier keeps its identifier and has no
+directory entry. Its posts are those of a channel
+on the shared key (§16.2.5) whose reading material its directory entry
+publishes. Its directory entry, the reports about it, its cases, the
+votes and the verdicts are objects of the moderation channel of the
+durable-object class (§16.0) — they need adversarial durability, which
+no delivery offers by construction. There are no tags: an object is
+found by its identifier, and a report names channel and category in its
+content.
 
 - **Publisher registration (occasions restricted).** Whoever operates
   public objects (channel owner) or reports countably (§16.4) does so
-  under a **registered role pseudonym** (§16.5). The registration is a
-  durable object with a certified registration tag; the qualifying
-  quantity is the verifiable property "registration ≥ 7 days old". The
+  under a **registered role pseudonym** (§16.5). The registration is an
+  object of the moderation channel (§16.0); the qualifying quantity is
+  the verifiable property "registration ≥ 7 days old" (beta network:
+  §16.4 "Beta network"). The
   app registers the role pseudonym proactively when "I am over 18" is
   activated, so that it has aged by the time it is needed. **A channel
   subscription explicitly does not trigger a registration:** it is a
@@ -7019,33 +7888,68 @@ and epoch; the grinding surface goes away).
   The over-18 toggle, by contrast, is a one-time setting with no
   reference to a specific channel, and the over-18 attribute is
   already in the registration object anyway.
-- **Directory:** a durable object (§16.0) per channel — name,
-  language, rating, description, `channel_secret` (for public ones),
-  badge state, tombstone reference. Search = harvest the directory +
-  filter locally (name, language; NSFW entries are hidden client-side
-  for identities without an activated over-18 self-declaration).
-  **Sort signal of the search (normative):** sorting is by **post
-  frequency of the last 14 days**, determined from the local relay
-  holdings — the signal measures activity, not popularity, and is
-  labeled as such in the UI. A subscriber count does not exist: reading
-  is passive harvesting, no one registers anywhere (§16.6, §16.8).
-  **Name FCFS:** the age of an entry is the day of its **earliest
-  first-acceptance acknowledgment** (there is no such thing as a
-  self-claimed date); on a name collision, the **older entry
-  registration** wins — registration time, not identity age; this rules
-  out retroactive name theft by old identities. Tiebreak on an
-  identical day: the lexicographically smaller `channelId`
-  (anti-entropy converges). Name equality is checked normalized to
-  lowercase. Channel creation requires a **publisher registration ≥ 7
-  days old**.
-- **Posting:** owners/admins sign with publisher keys (asymmetric
-  distribution as in §4.3); subscribers can read, not write.
-- **Channel polls:** votes as cells under the poll tag family, sealed
-  against the publisher pubkey (only the creator reads votes), tally
-  anonymity via Linkable Ring Signature (§18.4); `POLL_SNAPSHOT` as a
-  channel post. It stays O(N) rather than O(N²): voters send only to the
-  creator, and the creator distributes the vote count as **one** post
-  to everyone — no vote fan-out among the subscribers (§18.3.3).
+- **Directory:** one object of the moderation channel (§16.0) per
+  channel — the channel key `CreatorPubKey`, a counter that starts at 0,
+  the publisher pseudonyms of its admins (at most 16), name (at most
+  100 bytes of UTF-8), exactly one language, rating, description (at most
+  1,000 bytes of UTF-8), for a public channel its **reading material** (the
+  generation `g` with its 8-byte generation identifier, a day `d` with its
+  day key `D_g(d)` from which a reader derives forward, `A_g`, the
+  generation public key and the keeper list, §16.2.5) —, signed under the
+  owner's publisher registration and, over the whole entry including the
+  owner's publisher pseudonym, with the secret key of `CreatorPubKey`. The
+  entry carries no badge state and no tombstone reference: both follow
+  from verdicts and tombstones alone (§16.4), never from what the owner
+  signs. A holder takes an entry only if both signatures hold, and replaces
+  a held entry of a `channelId` only by one with a higher counter. A holder
+  that holds the registrations of the channel's language (§16.0 "Holders")
+  checks the owner pseudonym against them: only a publisher registration
+  of that pseudonym that names the channel's language counts, and it must
+  be effective (§16.5) at the age (§16.0) of the entry. An entry whose
+  owner's registration that holder does not hold is not held (§16.0 "Not
+  held") until it does; an entry whose owner's registration it holds but
+  that is not effective at the entry's age is refused. Every device of the
+  owner holds the channel key; a new owner receives it with the channel.
+  The owner deposits the entry (§16.0 `0x99`; it is not fed in through
+  the cover stream — the holders it is deposited with see the owner's
+  address with the entry, and its keeper list names the owner's desktops
+  anyway, §23.7 RL-4) and renews it, with a higher counter, when the
+  reading material, the name, the description or the admins change. A
+  reader takes the reading material from the entry
+  and collects as a member does (§16.2.5 step 4) through its own fixed
+  neighbour (§8.1); it receives no nudge and is known to no one in the
+  channel. Search filters the directory entries the device holds (name,
+  language; NSFW entries are hidden client-side for identities without
+  an activated over-18 self-declaration). **Sort signal of the search
+  (normative):** sorting is by the day of the channel's **latest
+  directory renewal** — the day from which the age (§16.0) of its
+  newest entry counts —, labeled "last updated" in the UI; it measures the
+  owner's upkeep, not activity or popularity, and the owner can steer it
+  by renewing. A subscriber count does not exist: no one registers
+  anywhere (§16.6, §16.8). **Name FCFS:** the age of a name is the
+  **age** (§16.0, from attestations) of the first entry of this `channelId`
+  that carries this name (there is no such thing as a
+  self-claimed date); a renewed entry carries that entry whole with its
+  attestations, outside its signed part — a renewal that changes the
+  name carries none, and the name's age begins with it; on a name
+  collision, the **older name registration** wins — registration time of
+  the name, not age of the channel or the identity; this rules out
+  retroactive name theft by old identities and by old channels. Tiebreak on an identical
+  age: the lexicographically smaller `channelId` (anti-entropy
+  converges). Name equality is checked normalized to lowercase. Channel
+  creation requires a **publisher registration ≥ 7 days old**.
+- **Posting:** owners and admins post as the authors of §16.2.5, each
+  under its own certified author key, which alone signs the post; a
+  reader checks the author key's certificate against the generation
+  public key of the directory entry (§16.2.5). The identity signing key
+  does not sign in a public channel, so a post is known as the
+  channel's, not as an operator's. Readers read and do not write —
+  no reaction, no vote, no read mark.
+- **Channel polls** and reactions are not offered in a public channel:
+  a vote would be a write by a reader, and on the shared key a vote goes
+  as a 1:1 delivery to the poll's creator (§16.2.5), which a reader
+  holding no pair with the creator cannot send and which would make it
+  known.
 - **Contact with a member:** only if the member themselves puts a
   ContactSeed into their post profile — a deliberate self-publication,
   not a system path; otherwise a person would be publicly addressable
@@ -7068,9 +7972,17 @@ delivery primitives.
 | **Illegal: CSAM** | child pornography | **special procedure without a jury** (§16.6) |
 | **Illegal: other** | other illegal content | jury (standard) |
 
-A channel report names **3–10 concrete posts** as evidence. The jury
+A channel report names **3–10 concrete posts** as evidence. A CSAM report
+(§16.6) is the exception: the reporter ticks no post, so that nobody has to
+look at such material in order to report it; the device attaches the newest
+posts of the channel it holds, at most 10, as evidence, and no jury sees
+them (§16.6). A CSAM report carries instead the reporter's text
+description of what it claims to have seen, at most 280 bytes of UTF-8 —
+what the plausibility jury sees (§16.6); no other report carries one. The jury
 sees exactly: channel name, description, language, Content-Rating, the
-3–10 evidence posts, and the report category — never more. Consequence
+evidence posts of the case — 3–10, or 1–10 for a case carrying only
+individual-post reports ("The case" below) —, and the report category —
+never more. Consequence
 at 2/3 approval per category: *Not safe for minors* → NSFW
 reclassification; *False content* → bad badge (escalation stages below);
 *Illegal (not CSAM)* → channel tombstone via the consequence classes
@@ -7082,53 +7994,104 @@ production values apply to the entire moderation procedure
 
 | Parameter | Value |
 |---|---|
-| Trigger threshold of a case | `min(50, max(5, Registrierungen_Sprache × 0.005))` valid, deduplicated reports per category (ceiling added) |
-| Threshold modifiers | doubling with < 5 available jury candidates; halving on continuation of a tombstoned channel (identical evidence-post hashes, limited to 90 days, not cumulative) |
+| Trigger threshold of a case | `min(50, max(5, Registrierungen_Sprache × 0.005))` valid, deduplicated reports per category, rounded up (ceiling added) |
+| Threshold modifiers | doubling with < 5 available jury candidates; halving on continuation of a tombstoned channel (an identical evidence-post hash, limited to 90 days, not cumulative) |
 | Evidence per channel report | 3–10 concrete posts |
+| Evidence per case | at most 10 posts: those its carried reports name most often, ties broken by the smaller post hash; at least 3 once a carried report is a channel report, at least 1 for a case of individual-post reports only — with fewer no case is formed |
 | Report qualification (standard) | registration ≥ 7 days |
-| Report rate limit | 5 reports per pseudonym and day; exactly one report per pseudonym counts per category and epoch (publicly deduplicated) |
-| Individual-post escalation | report ≥ 7 days old without an admin resolution object → counts toward the channel report counter |
-| Jury size | `min(11, max(5, Kandidaten × 0.01))` — i.e. 5 up to 500 candidates, then 1 % of them, capped at 11 |
+| Report rate limit | 5 reports per pseudonym and day (beta network: §16.4 "Beta network"); exactly one report per pseudonym counts per channel and category until a case of that channel and category is closed — then it may report anew; a report carried in a closed case is spent and does not count again (publicly deduplicated) |
+| Individual-post escalation | an individual-post report whose age (§16.0) is ≥ 7 days (beta network: §16.4 "Beta network"), without a valid resolution object of the owner or an admin (§16.3) → counts toward the channel report counter |
+| Jury size | `min(11, max(5, Kandidaten × 0.01))`, rounded down — i.e. 5 up to 599 candidates, then 1 % of them, capped at 11 |
 | Juror qualification | registration ≥ 7 days, over-18 flag, opt-in "evaluate channel reports" |
 | Quorum | 2/3 of the **nominal** jury size, rounded up (5 jurors → 4 approvals) |
 | Juror timeout | 2 days without a vote → seat becomes free |
-| Replacement rounds | only as long as ≥ 5 seats are open; no round limit |
+| Replacement rounds | only as long as ≥ 5 seats are open and the quorum can still be reached; no round limit; once it cannot, closure without a result at once ("Replacement rounds", "Canonical form" below) |
 | Tolerance check | signer accepted if among the 2 × `jurySize` XOR-nearest candidates to the selection point |
 | Procedural deadline (wall clock) | 30 days from case creation, thereafter closure without a result |
+| Objection period (irreversible class) | 7 days from the first action verdict; an objection object of the channel operator within it forces the second procedure (consequence classes and "The objection" below) |
 | Bad-badge probation | stage 1: 30 days, stage 2: 90 days after correction; stage 3 permanent |
 | Channel creation | publisher registration ≥ 7 days |
-| CSAM stage-2 quorum (Temp-Hide) | `min(100, max(10, Registrierungen_Sprache × 0.01))` (ceiling added) |
-| CSAM stage-3 quorum (permanent) | `min(200, max(20, Registrierungen_Sprache × 0.02))` (ceiling added) |
+| CSAM stage-2 quorum (Temp-Hide) | `min(100, max(10, Registrierungen_Sprache × 0.01))`, rounded up (ceiling added) |
+| CSAM stage-3 quorum (permanent) | `min(200, max(20, Registrierungen_Sprache × 0.02))`, rounded up (ceiling added) |
 | CSAM Temp-Hide duration | 14 days |
 | CSAM appeal window (stage 3) | 14-day filing deadline; an ongoing appeal proceeding holds stage 3 until it concludes (§16.6) |
 | CSAM reporting bond | 7-day report lock in **all** categories per CSAM report |
 | CSAM reporter qualification | registration ≥ 30 days + over-18 flag |
 
+**Every period of this procedure counts from the age (§16.0) of the object that starts it:** the juror timeout
+and the procedural deadline from the case (for a replacement round, from its case head), the gap between two
+procedures and the objection period from the first action verdict, probation from the renewed directory entry,
+the CSAM temp-hide window from the temp-hide object and the CSAM appeal window from the quorum proof (§16.6),
+the reporting bond from the consumption object. No object asserts a date of its own.
+
+**Beta network (normative).** A build for the beta network (`NETWORK_CHANNEL`, the constant of §16.7) shortens the
+ages and periods of this procedure for every beta device alike, so that the lab is a beta network like any other.
+It does so for every age and period §16.0–§16.6 name, also where the text gives only the live value.
+Ages count in minutes there (§16.0 "The attestation"), and wherever §16.4–§16.6 speak of the **selection
+day** or `day`, the beta network uses the **selection period** of 2 minutes, numbered from 1970-01-01 00:00 UTC:
+
+| Value | Live | Beta network |
+|---|---|---|
+| Registration age for reporting, jurying and channel creation | 7 days | 2 minutes |
+| CSAM reporter qualification | 30 days | 6 minutes |
+| Validity of a registration / grace period (§16.5) | 365 days / 90 days | 7 days / 1 day |
+| Longest wait of the bundling (§16.5) | 3 days | 2 minutes |
+| Individual-post escalation | 7 days | 3 minutes |
+| Selection period: jury selection and candidate root (§16.4), one own registration per device (§16.5) | 1 UTC day | 2 minutes |
+| Day of the report rate limit (5 reports per pseudonym, §16.4 table) | 1 UTC day | 2 minutes (the selection period) |
+| Juror timeout | 2 days | 10 minutes |
+| Temporal gap between the two procedures of a tombstone | 7 days | 3 minutes |
+| Objection period (irreversible class) | 7 days | 3 minutes |
+| Procedural deadline (also of the plausibility jury, §16.6) | 30 days | 1 hour |
+| Retention of a closed procedure and of the other kinds of its part, from their own end, except the temp-hide object (§16.4 "Procedure duration") | 30 days | 12 minutes |
+| Retention of the temp-hide object, from the end of its window (§16.4 "Procedure duration") | 30 days | 1 hour |
+| Bad-badge probation, stage 1 / stage 2 | 30 days / 90 days | 12 minutes / 36 minutes |
+| CSAM appeal window (stage 3) | 14 days | 6 minutes |
+| CSAM Temp-Hide window (stage 2) | 14 days | 6 minutes |
+| CSAM reporting bond | 7 days | 2 minutes |
+| Halving on continuation of a tombstoned channel, limited to | 90 days | 36 minutes |
+
+Every other value of the table above is the same in both networks. A live build never uses a beta value; the
+live network checks the real aging and the real periods.
+
 **Reports.**
 
-- *Individual post:* cell under `tag_admin`; admins decide. The 7-day
-  escalation is **deterministically derivable from the holdings**: an
-  individual-post report with an age ≥ 7 days for which no admin
-  resolution object exists automatically counts toward the channel
-  report counter — every observer evaluates it identically, no single
-  reporter device has to survive. (Possible because the default TTL is
-  14 d, long enough for every observer to have seen it.)
-- *Channel report:* cell under `tag_report` with category + 3–10
-  evidence-post references, signed by the **registered reporter
-  pseudonym** (≥ 7 days, §16.3/§16.5; this closes R-10: exactly one
-  report per pseudonym counts per category and epoch; multiple reports
-  are publicly recognizable and get deduplicated). The report rate
-  limit is bound to the registered pseudonym, not to a user or device
-  identity — fresh identities are free, only aged registrations are
-  scarce.
-  **Eviction protection:** the publicly derivable tag families get
-  their **own quota in the tag-line budget (~5 %)**, which ordinary cells
-  cannot occupy; eviction inside that quota follows the same rules as
-  everywhere else (§9). A relay can derive these tags itself and
-  therefore recognize the cells; the public sphere is not wire-blind
-  anyway. In addition, the reporter app re-places its report (the report
-  feeds into the durable-object class, §16.0, so it outlasts its own
-  delivery TTL).
+- *Individual post:* an object of the moderation channel (§16.0) naming
+  the channel, the post and a report category — never CSAM, which has no
+  individual-post report (§16.6) —, signed by the **registered reporter
+  pseudonym** (≥ 7 days, as a channel report) — never by the report
+  pseudonym of §16.7, which is unregistered. It is public: every device
+  that holds it sees which post is reported. The owner settles it with
+  a resolution object signed with the channel key, an admin with one
+  signed under the publisher registration of an admin the directory
+  entry names (§16.3); the one who settles deposits it (§16.0). The 7-day escalation is **deterministically derivable
+  from the holdings**: an individual-post report whose age (§16.0) is
+  ≥ 7 days and for which no valid resolution object exists
+  counts toward the channel report counter of its category — every observer that holds
+  the same attestations (§16.0) evaluates it identically, no single
+  reporter device has to survive.
+- *Channel report:* an object of the moderation channel with channel,
+  category, 3–10 evidence-post references and a sequence number — the
+  reporter's n-th report of its type on this channel and category, so that
+  a report anew after a closed case is a new object even with the same
+  posts —, signed by the
+  **registered reporter pseudonym** (≥ 7 days, §16.3/§16.5; this closes
+  R-10: exactly one report per pseudonym counts per channel and category
+  until a case of that channel and category is closed, and a report
+  carried in a closed case is spent — a further case needs `threshold`
+  new reports; multiple reports
+  are publicly recognizable and get deduplicated). The report rate limit is bound to the registered
+  pseudonym, not to a user or device identity — fresh identities are
+  free, only aged registrations are scarce.
+  **Eviction protection:** reports draw on the rolling part of the
+  moderation channel's budget (§21.3.1), which only reports and
+  resolution objects occupy; inside it the trimming of §21.1 applies,
+  except to a report a held quorum proof or a held temp-hide object names
+  (§16.6), which is not trimmed as long as that object is held.
+  The reporter's device keeps its
+  report and feeds it in again at the edges of §16.0 until it has heard
+  its identifier named by two other nodes, as §16.7 does for a
+  system-channel report; how it leaves the device: §16.5 "Feed-in".
 - The report qualification is solely the **registry age of the reporter
   pseudonym** (§16.5); no connectedness check between reporters takes
   place, because the connectedness of two unrelated identities cannot be
@@ -7164,49 +8127,74 @@ content-blind plausibility jury (§16.6).
 
 Two modifiers apply to the trigger threshold: doubling with fewer than
 5 available jury candidates, halving for a channel that continues the
-content of a tombstoned one — the trigger is **identical evidence-post
-hashes**, not the name (§16.4, "Limit of enforcement"). Its proof is the
-report set itself (the threshold count of valid, deduplicated report
-cells is carried along). **Canonical report set:** the `threshold`
-**oldest** valid reports are carried along, and the `tag` entering the
-selection point H is the tag of the **latest report cell of this carried
-set** — not the tag at which some individual node happened to harvest the
-threshold to completion. Both quantities are thus readable from the
-object content itself and identical for every checker; the attack
-"delay-feed one's own report to generate two competing juries" thereby
-disappears. Its content is therefore a deterministic function of the
-report set — two independent placements of the same case produce
-bit-identical objects and deduplicate (there is no grindable planter
-role). The case contains: channel metadata, category, the
-evidence-post references, the selection context (below), and — since
-the procedure-fixed relay set — **all cells belonging to the procedure
-follow the same responsible-relay set until closure**; this ensures that
-a relay rotation in the middle of a procedure does not make parts of the
-report set invisible. Cases are **discoverable** via the replicated
-durable-object class — no language or jury tag line is needed.
+content of a tombstoned one — the trigger is **an identical evidence-post
+hash**, not the name (§16.4, "Limit of enforcement"). Its proof is the
+report set itself (the threshold count of valid, deduplicated reports
+is carried along with their attestations). **Canonical report set:**
+the `threshold` **oldest** valid reports are carried along — ordered by
+the minute from which their age counts (§16.0), then by object hash —,
+and the `day` entering the selection point H is the selection period
+(below) in which the age of the **latest report of this carried set**
+begins — not the period in which some individual node happened to
+complete the threshold. Both
+quantities are thus readable from the object content itself and
+identical for every checker that holds the same attestations of these
+reports (§16.0); the attack "delay-feed one's own report to
+generate two competing juries" thereby disappears. Its content is
+therefore a deterministic function of the report set and its
+attestations — two independent placements of the same case from the
+same attestations produce bit-identical objects and deduplicate. Where
+two cases of the same channel, category and report set differ in the
+attestations they carry, the one whose `day` is earlier holds, at an
+equal `day` the one with the smaller object hash; the other is not
+drawn for, and a vote names the case it was cast in. The case contains:
+channel metadata, category, the evidence-post references, the carried
+reports with their attestations, and the selection context (below).
+**Evidence of the case:** of the posts the carried reports name, the
+case carries the at most 10 named most often, ties broken by the smaller
+post hash. A case that carries at least one channel report carries at
+least 3 posts, otherwise it is not formed; a case that carries only
+escalated individual-post reports, each naming one post, may carry 1 or
+2. The case
+does not carry the reporters' registrations: whoever holds a carried
+reporter's registration checks the reporter's qualification against it,
+and a checker that does not hold it does not check it.
+Cases are **discoverable** by their identifiers in the moderation
+channel (§16.0) — no language or jury list is needed, and which holder
+keeps which object of a procedure does not matter, because every object
+is fetched by its identifier.
 
 **Jury selection (normative; implemented in
 `lib/core/moderation/jury_selection.dart`).** Selection point and
 selection:
 
 ```
-H    = SHA-256("jury-select" ‖ channelId ‖ kategorieIndex ‖ tag ‖ juryRound)
+H    = SHA-256("jury-select" ‖ channelId ‖ kategorieIndex ‖ day ‖ juryRound)
 Jury = the jurySize XOR-nearest registration objects to H
 ```
 
 - None of the inputs is freely grindable by the reporter; `reportId` is
-  deliberately excluded. `tag` is the tag of the **latest report cell of
-  the carried evidence set** (above) — readable from the object content,
-  identical for every checker, and not selectable.
+  deliberately excluded. `day` is the number (4 B) of the **selection
+  period** in which the age (§16.0) of the **latest report of the carried
+  evidence set** (above) begins — in the live network the UTC day (days
+  since 1970-01-01), in the beta network the period of 2 minutes (§16.4
+  "Beta network"). It is readable from the object content, identical
+  for every checker that holds the same attestations, and selectable as
+  far as the reporter chooses when to report and, because an attestation
+  proves no minute (§16.0), which minute its report claims (§16.5 "The
+  Sybil picture").
 - Candidate set: all registration objects of the juror registry (§16.5)
   with matching language, age ≥ 7 days, over-18 and opt-in flag in the
   registration object, that were not drawn for this channel in an
   existing earlier case (no-repeat — this holds within the lifetime of
   the case/verdict objects; the verifiable memory of the class does not
-  reach further).
+  reach further). A registration's place in the XOR space, and its leaf in
+  the candidate root (below), is its **record ID**
+  `SHA-256("juror" ‖ pseudonym_pubkey)` — taken from the key, not from the
+  object, so a renewal keeps it and one pseudonym has one record ID.
 - Jury size (normative):
-  **`min(11, max(5, Kandidaten × 0.01))`** — 5 jurors up to 500
-  candidates, 1 % of them above that, capped at 11. Below 5
+  **`min(11, max(5, Kandidaten × 0.01))`**, rounded down — 5 jurors up
+  to 599 candidates, 1 % of them from 600 on, capped at 11. Below 5
   candidates, no jury is formed and the trigger threshold is doubled
   instead.
 
@@ -7246,13 +8234,20 @@ locally. The bare tolerance check does not carry this: it tolerates at
 most a **doubling** of the candidate set — the gap between a node four
 weeks old and one that joined yesterday. With 5 % of the registry
 missing, roughly a third of observers would reject a valid verdict, and
-harvesters that do not hold the class in full could not check at all.
+a phone that holds only the registrations of its languages (§16.0
+"Holders") could not check a case of another language at all.
 
 Therefore the case carries **two pieces of evidence** instead of just
 one hash:
 
-1. a **Merkle root over the sorted candidate record IDs** at the time
-   of selection (a bare hash of the candidate IDs could indicate
+1. the **Merkle root over the sorted record IDs of the candidate
+   registrations of the case's language for its selection period** —
+   the registrations that at the start of that period have the minimum
+   age (§16.0), with over-18 and opt-in flag as below; one root per
+   language and period, the same for every case of that language and
+   period, whenever a holder computes it; the IDs the case
+   excludes by no-repeat are carried in the case and taken out before
+   the ranking (a bare hash of the candidate IDs could indicate
    divergence but not resolve it: no set can be reconstructed from a
    hash);
 2. an **inclusion proof** against this root for each drawn juror
@@ -7267,32 +8262,70 @@ signer is accepted if, by their own registry view, they lie among the
 
 **What this explicitly does not prove:** whether the claimed root
 describes the *legitimate* candidate set. Against this stands only a
-weaker rule — the root must be acknowledged by **≥ 2 independent
-relays** as the current day's class state (§16.0). That is not
-consensus, but it is a positive quorum instead of a self-declaration. The
-construction as a whole is tracked as a review item.
+weaker rule — a case counts as verifiable once **≥ 2 attestations under
+different witness keys** (§16.0 "The attestation") name the root it
+carries as their own root for that language and period. That is not consensus, but it is a
+positive quorum instead of a self-declaration. Against an attacker it proves nothing: witness keys
+are free to draw (§16.0 "The attestation"), so one node can write both attestations; the rule shows
+whether honest holders agree on the candidate set. Holders that keep
+different attestation pairs of a registration (§16.0 "The attestation")
+compute different roots; a case whose root fewer than two witness keys
+name stays unverifiable — a declared limit, its share measured before
+the build (§28.8). The construction as a whole is tracked as a review item.
 
-**Pull instead of push.** No one addresses the drawn candidates. Every
-opt-in juror pulls the **global index** of the durable-object class
-(§16.0, ~48 B per object), recomputes H against it, and locally
-determines whether their pseudonym was drawn. **They fetch the full case
-only once they are actually affected** — against at least 2 independent
-partners. This keeps the juror role portable on mobile devices and
-makes the default "on" setting (the opt-in "evaluate channel reports" is
-switched on by default once the over-18 declaration is activated) an
-honest statement; if every juror pulled the complete case holdings of
-all 34 languages, jurying would in practice be a desktop-only role, and
-the node would additionally be recognizable as a juror to its sync
-partner. The request then appears in the UI as a **locally computed
+**Pull instead of push.** No one addresses the drawn candidates. A
+desktop holds every case (§16.0 "Holders"); a phone learns of a new case
+of its language from its **case head** (below), recomputes H against the
+registrations of its language it holds, and locally determines whether
+its pseudonym was drawn. **It fetches the full case only once it is actually affected** —
+and checks it against at least 2 independent holders: two nodes under
+different node keys that named or handed out the case, or two witness
+keys other than its own among the attestations of the case it keeps
+(§16.0 "The attestation" — only a holder attests), whichever count is
+higher; after a restart only the attestations remain. A desktop, which
+holds every case, counts no holders. This keeps the
+juror role portable on mobile devices and makes the default "on"
+setting (the opt-in "evaluate channel reports" is switched on by
+default once the over-18 declaration is activated) an honest statement;
+if every juror fetched the complete case holdings of all 34 languages,
+jurying would in practice be a desktop-only role, and the node would
+additionally be recognizable as a juror to the neighbour it fetches
+from. The request then appears in the UI as a **locally computed
 template** — there is no directed delivery path or receive capability;
 §4.3 needs no exception.
 
-**Vote via Linkable Ring Signature.** The juror places their vote
-under `tag_jury`. **The tag is the feed-in path:** the vote is placed
-as an ordinary cell (this way the cover stream conceals authorship,
-§16.5) and taken over by the relays into the durable-object class,
-where it neither expires with the delivery TTL nor can be evicted by
-flooding. Content:
+**A verdict on a phone.** When a verdict of one of its languages arrives
+(a verdict of §16.4 or a plausibility verdict of §16.6), a phone fetches
+the case the verdict names by its hash (`0x92`, §16.0) — an event, not a
+clock: one fetch per verdict — and checks the verdict whole against it, as
+a desktop does: the ring of every round and every carried vote. Until it
+has checked it, the verdict has no effect on that phone; a verdict whose
+case it cannot fetch is not rejected (§16.0 "Rejected identifiers"), it
+waits for the next node that names the case. A verdict the check refuses
+is rejected.
+
+**The case head.** With every case, and with every replacement round of
+it, whoever deposits the case also deposits its **case head**: a small
+object of the moderation channel carrying channel, category, language,
+`day`, `juryRound`, `jurySize` and the SHA-256 of the case. Like the
+case it is a deterministic function of the report set and its
+attestations (§16.4 "The case") and, from round 1 on, of the votes and
+timeouts the case records, so two assemblers that hold the same produce
+the same head. It is all a phone needs to compute H;
+a phone holds the case heads of its languages (§16.0 "Holders") and
+fetches the full case only when H draws its own pseudonym, then checks
+that the case hashes to what the head names. A desktop holds both. A
+case head draws on the part of the budget for cases (§21.3.1).
+
+**Vote via Linkable Ring Signature.** The juror's vote is an object of
+the moderation channel. **It leaves the device whole inside the cover
+stream** (§5.5 content byte `0x06`, §16.5 "Feed-in") and is **not
+bundled**, so that it arrives within the juror timeout: the juror's
+device carries its own vote ahead of the third-party objects it carries
+whole (§5.5 rule 2). It mixes with third-party objects in the stream,
+so that no holder learns from the packet alone from which device it
+came, and lives in the class, where it neither expires nor can be
+evicted by flooding (§21.3.1). Content:
 
 ```
 vote = (fallId, stimme, LRS-Signatur)
@@ -7304,13 +8337,27 @@ The primitive already exists
 (`lib/core/crypto/linkable_ring_signature.dart`, MLSAG style, used by
 the anonymous polls §18.4). Properties:
 
-- **Ballot secrecy:** what is visible is *that* a drawn juror has voted
-  and *how many* votes exist per option — not **which** juror voted how.
-  The retaliation path against individual jurors is closed; the vote
+- **Ballot secrecy:** what is visible in the objects is *that* a drawn
+  juror has voted and *how many* votes exist per option — not **which**
+  juror voted how. The vote is in the object; whoever attributes a vote
+  object to the device that fed it in knows that juror's vote (§16.5
+  "Feed-in", residual leaks). The retaliation path against individual
+  jurors is closed only against whoever cannot attribute; the vote
   **distribution** is public — it is the quorum proof.
 - **Double vote:** the key image is deterministic per (key, case) — two
   votes from the same juror are recognizable as a duplicate and count
-  once. Across cases it remains unlinkable.
+  once: the vote whose object has the smaller SHA-256 counts, whatever
+  their ages, so every holder that holds both counts the same one. Two
+  exceptions: for whether the quorum can still be reached ("Replacement
+  rounds" below) a *no* is final — a key image with a *no* among its
+  votes counts as a *no* there, whatever else it cast; and a juror whose
+  abstention had freed the seat when a replacement round was drawn for
+  it was replaced ("Denominator stays nominal" below) — that abstention
+  stays, a later vote of the same key image does not count. Across
+  cases it remains unlinkable. A vote whose age (§16.0) lies before the
+  start of its round is not refused: nobody can check the minute of an
+  attestation, and a bound would only hit honest holders with other
+  attestations.
 - **No last-mover advantage:** there are no tickets to underbid; the
   selection is fixed before the first vote.
 
@@ -7328,11 +8375,18 @@ the quorum.
   up replacement by up to two days — the price is the juror's consumed
   key image.
 - **Replacement rounds.** `juryRound + 1` draws the next XOR candidates
-  for the open seats, **but only as long as at least 5 seats are open**.
-  If there are fewer, the case is closed with the state on hand — this
+  for the open seats, **but only as long as at least 5 seats are open
+  and the quorum can still be reached** — it cannot once the nominal jury
+  size minus the key images with a *no* over all rounds (a *no* is final
+  here, "Double vote" above) is below the quorum. If fewer seats are open
+  and nobody is left to vote, the case is closed with the state on hand.
+  Once the quorum can no longer be reached, the case is closed without a
+  result at once: no further round is drawn, and its closure object may be
+  placed at once ("Canonical form" below) — this
   way the ring of a replacement round can never fall below 5 members,
-  and the ring signature can never shrink to an attributable individual
-  signature.
+  the ring signature can never shrink to an attributable individual
+  signature, and no juror is spent by no-repeat on a case that can no
+  longer reach a measure.
 - **Denominator stays nominal.** Whoever was replaced in a replacement
   round **loses their voting right**; their key image no longer counts.
   The quorum denominator therefore stays the nominal jury size and does
@@ -7350,26 +8404,42 @@ the quorum.
   no-repeat rule it would consume, round after round, the jurorship of
   its language and thereby **immunize the channel against any future
   moderation**; and the channel would indefinitely and visibly carry the
-  state "procedure running." The retention rule of the type table does
-  not catch this — on the contrary: it counts "until closure + 30 d,"
-  so its clock only starts with closure.
+  state "procedure running." The retention of a closed procedure does
+  not catch this — on the contrary: a case, its case heads, its votes and
+  its closure leave the moderation channel 30 days (beta network: §16.4
+  "Beta network") after the closure, counted from the age of the closure
+  object (§16.0), so that clock only starts with closure; verdicts and
+  tombstones stay. The other kinds of that part go by the same rule, each
+  from its own end: an appeal (§16.6) with its procedure, 30 days after
+  its closure; an objection stays as long as the verdict it names stays,
+  as the tombstone does; a temp-hide object and a
+  consumption object 30 days after the end of their window (§16.6); a
+  quorum proof stays, as the tombstone does. A node that has let such an
+  object go does not fetch it again.
 - Even cases without a result (rejection, closure without quorum)
   leave behind a closure object, so that no-repeat and the procedure
   history remain verifiable.
 
 **Verdict.** The quorum of ring signatures against the selection fixed
-in the case forms the **verdict proof**; it is attached as a durable
-object to the channel's directory object: NSFW reclassification, bad
-badge (with probation state), or tombstone. A tombstone means at the
-user level: the channel disappears from search (its directory entry is
-replaced, "limit of enforcement" below), the client creates no new
-subscriptions to it, and the content expires on its own with the delivery
-TTL. **Verdict cryptography (normative):** the verdict core hash is
-SHA-256 over `juryId ‖ channelId ‖ reportId ‖ vote ‖ consequence ‖ tag
-‖ juryRound`; the votes are ring signatures over this core hash.
-Feedback to the reporter: no directed message — the reporter harvests
-the verdict themselves (they see the result "action taken / no action";
-the vote distribution is publicly viewable, above).
+in the case forms the **verdict proof**; it is an object of the
+moderation channel that names the channel's directory entry: NSFW
+reclassification, bad badge (with probation state), or tombstone. A
+tombstone means at the user level: the channel disappears from search
+(its directory entry is replaced, "limit of enforcement" below), the
+client stops collecting from its keepers and creates no new
+subscription to it, and what the keepers hold lapses with their 7 days
+(§16.2.5). **Verdict cryptography (normative):** the verdict core hash
+is SHA-256 over `juryId ‖ channelId ‖ reportId ‖ vote ‖ consequence ‖
+day ‖ juryRound`; the votes are ring signatures over this core hash.
+`juryId` names the procedure: the SHA-256 of the case as it stood in
+round 0, the same over every replacement round — it is the `fallId` of
+the vote and of its key image, so a pseudonym drawn in two rounds of one
+procedure has one key image. `reportId` is the SHA-256 over the SHA-256
+of the carried reports, sorted ascending.
+Feedback to the reporter: no directed message — the reporter's device
+fetches the verdict by its identifier like every holder (§16.0; they
+see the result "action taken / no action"; the vote distribution is
+publicly viewable, above).
 
 **Canonical form.** Ring signatures are randomized — two nodes
 assembling the same verdict would otherwise produce two different, both
@@ -7377,11 +8447,21 @@ valid, objects that do not deduplicate and occupy the sub-budget twice.
 Hence, normative: the verdict object carries **exactly `quorum` votes
 — the ones with the smallest key images —, sorted ascending by key
 image.** This way, two assemblers produce bit-identical objects, just as
-with the case object. Any relay that has the votes is responsible; who
-places it is immaterial. **Precedence:** an action verdict **takes the
+with the case object. Any holder that has the votes may assemble and
+deposit it; who does is immaterial. Holders that hold different votes may
+still assemble two valid verdicts of one procedure; of these the one
+whose sequence of key images is smaller holds, at an equal sequence the
+one with the smaller object hash, and the other has no effect. **Precedence:** an action verdict **takes the
 place of** a closure object of the same case, never the reverse; a closure object
 "without result" may only be placed after the procedural deadline has
-expired.
+expired, or once the quorum can no longer be reached ("Replacement
+rounds" above). A closure of the second kind carries its proof as a
+verdict does: exactly `jurySize − quorum + 1` *no* votes of distinct key
+images — the ones with the smallest key images, of one key image the
+*no* with the smaller object hash —, sorted ascending by key image; it
+counts before the deadline only if these votes verify against the rings
+of their rounds, and it is checked as a verdict is ("Pull instead of
+push" above).
 
 **Consequence classes (normative).** CSAM is excluded from this and
 runs via its own path in §16.6.
@@ -7389,7 +8469,7 @@ runs via its own path in §16.6.
 | Class | Actions | Procedure |
 |---|---|---|
 | **Reversible** | NSFW reclassification, bad badge + probation | one jury procedure |
-| **Irreversible** | channel tombstone | **two independent procedures**: two cases, two draws, the second with a disjoint jury (excluding everyone drawn in the first procedure), **temporal gap ≥ 7 days**. Alternatively, an **objection period** suffices, in which the channel operator forces escalation to the second procedure by mere objection |
+| **Irreversible** | channel tombstone | **two independent procedures**: two cases, two draws, the second with a disjoint jury (excluding everyone drawn in the first procedure), **temporal gap ≥ 7 days** (beta network: 3 minutes) from the first action verdict to the age of the second case; the two verdicts may be of any of the illegal categories other than CSAM. Alternatively, an **objection period** of **7 days** from the first action verdict (beta network: 3 minutes) suffices, in which the channel operator forces escalation to the second procedure by mere objection (an objection object, "The objection" below) |
 
 **Exception CSAM.** The permanent deletion in the CSAM procedure is
 likewise irreversible, but does **not** run via these classes: the §16.4
@@ -7401,6 +8481,25 @@ An irreversible consequence from a single procedure would be the most
 dangerous combination in this chapter; the second jury is the price of
 finality.
 
+**The objection (normative).** The channel operator objects with an
+**objection**, an object of the moderation channel (§16.0): it names the
+first action verdict of the irreversible class by its SHA-256 and the
+channel, and is signed — under its own label — with the channel key or
+under the publisher registration of the owner or of an admin the
+directory entry names, as a resolution object is ("Reports" above);
+163 B. It carries no language, no reason and nothing of the operator
+but the key that signs it. It is deposited like a verdict (§16.5
+"Feed-in") and draws on the middle part of the budget (§21.3.1).
+An objection counts only if its age (§16.0) lies within the objection
+period of the verdict it names — 7 days from that verdict (beta network:
+3 minutes); a later one has no effect. A timely objection takes the
+tombstone through the objection period away: the channel is tombstoned
+only by the second procedure. A holder that holds a timely objection
+gives a tombstone that rests on the first verdict and the passed
+objection period alone no effect. A phone holds only its own objections
+(§16.0 "Holders"); it takes such a tombstone as the verdicts it holds
+show it — the declared limit of this rule.
+
 **Bad-badge escalation (normative).** The bad badge is a **trust
 signal** to prospective subscribers ("caution, content and description
 do not match"), not a punitive mechanism. Three stages:
@@ -7408,13 +8507,15 @@ do not match"), not a punitive mechanism. Three stages:
 | Stage | Trigger | Label | Probation |
 |---|---|---|---|
 | **1** | first confirmed "false content" verdict | "content questionable" | 30 days after correction |
-| **2** | second confirmed verdict during probation | "repeatedly misleading" | 90 days after correction |
-| **3** | third confirmed verdict | **permanent**, not removable | — |
+| **2** | second confirmed verdict while stage 1 stands (before the correction or during probation) | "repeatedly misleading" | 90 days after correction |
+| **3** | third confirmed verdict while stage 2 stands | **permanent**, not removable | — |
 
 The badge remains until the owner corrects the name or description;
-probation starts after the correction. A new confirmed verdict during
-probation escalates to the next stage; if probation runs out without a
-new verdict, the badge state drops. Channels are **never hidden**
+probation starts after the correction. A new confirmed verdict while the
+badge stands — before the correction or during probation — escalates to
+the next stage; if probation runs out without a new verdict, the badge
+state drops to none, and a later verdict starts again at stage 1.
+Channels are **never hidden**
 because of a badge — stages 1–2 sort down in search with a warning
 icon, stage 3 to the end with a clearly visible warning notice; the
 decision stays with the user.
@@ -7425,8 +8526,9 @@ the channel's directory object carries a changed name or a changed
 description since the verdict (comparison of object hashes; the owner's
 renewal of the directory entry is a permissible object type anyway). If
 the probation period expires without a new confirmed verdict, every
-node lowers the badge state locally — deterministically from the
-verdict timestamp + period, no timer actor needed.
+node lowers the badge state locally — deterministically from the age
+(§16.0) of the renewed directory entry that began probation + period,
+no timer actor needed.
 
 **Limit of enforcement (declared).** Moderation acts against
 **objects**, not against persons — this is a permanent structural
@@ -7438,32 +8540,43 @@ renewal — its lifetime is tied to the directory semantics, not shorter
 threshold** for the same category if it continues the content of a
 tombstoned channel (person-free, compatible with the
 objects-not-persons property). **Binding:** the trigger is **not the
-name alone** — otherwise any term could be permanently burned by
+name** — otherwise any term could be permanently burned by
 someone creating a channel of the same name themselves and bringing
-about its deletion. The halving applies only if **the same
-evidence-post hashes** reappear; it is limited to **90 days** after the
-tombstone, **not cumulative** (multiple tombstones do not halve
-repeatedly), and the name comparison is done normalized to lowercase.
+about its deletion. The halving applies only if **at least one
+evidence-post hash** of the new case equals one of the cases that led to
+the tombstone; it is limited to **90 days** after the
+tombstone and is **not cumulative** (multiple tombstones do not halve
+repeatedly).
 (3) The owner's publisher registration must be kept 7 days old —
 re-creation therefore costs at least the aging of a fresh pseudonym, if
 the operator wants to avoid the link to their old pseudonym.
 
 ### 16.5 Juror Registry and Role Pseudonyms
 
-**The registry is durable-object holdings.** Per role pseudonym,
-**one** registration object:
+**The registry is part of the moderation channel (§16.0).** Per role
+pseudonym, **one** registration object — its newest generation:
 
 ```
-registrierung = { pseudonym_pubkey, sprache(n),
-                  flags (ü18, opt-in-jury), sig_pseudonym,
-                  erstannahme_quittungen[k] }
+registration = { version, pseudonym_pubkey, generation,
+                 flags (over-18, opt-in jury), languages, sig_pseudonym }
+               + attestations           // outside the signature (§16.0 "The attestation")
+               + first generation       // in a renewal only: generation 0 whole, with its
+                                        //   attestations, outside the signature
 ```
+
+`generation` starts at 0; a renewal is a new object of the same
+pseudonym with `generation + 1`, and a holder keeps per pseudonym only
+the highest generation. The languages are ISO 639-1 two-letter codes in
+lower case, one to eight per object, in strictly ascending order; the
+encoding is canonical, so two own devices that register the same fields
+produce the same object; the self-signature
+is made under the label `cleona-role-registration-v1`.
 
 The report pseudonym of §16.7 is **not** a role pseudonym: it is never registered, carries no age, never enters a
 draw and cannot vote; the two are derived from different labels, so a report and a juror cannot be linked by key.
 
-There is **no** self-asserted registration date; age is the day of the
-earliest acknowledgment. The over-18 flag is a **self-declaration** in
+There is **no** self-asserted registration date; age counts from the
+earlier of two attestations under different witness keys (below). The over-18 flag is a **self-declaration** in
 the registration object; it is not externally verifiable, and this is
 declared as such.
 
@@ -7481,56 +8594,111 @@ an Ed25519 point (the vote's ring signature requires this
 unconditionally), `sig_pseudonym` an Ed25519 self-signature. No ML-DSA:
 it would prevent the forgery of *new* objects, while a CRQC attacker
 simply computes the private keys of **already registered** jurors and
-votes as them — at a factor-17 storage cost (~5,580 B instead of ~320 B
-per object) and thus roughly 1,100 instead of 19,000 sustainable
-registrations network-wide. Full rationale and the declaration "the
+votes as them — at a factor-17 storage cost and thus roughly 1,100
+instead of about 17,000 sustainable registrations network-wide (6 MB
+at ≈ 370 B per registration with two attestations, §16.0, §21.3.1). Full rationale and the declaration "the
 object space is classically secured": §4.4.
 
-- **Age from relay attestations.** The object asserts no date. `k`
-  independent relays acknowledge on acceptance (object hash ‖ own day of
-  receipt); age is taken as the day of the **earliest** acknowledgment.
-  One object per pseudonym (~320 B). No presence requirement: someone
-  who was offline for two weeks loses nothing; the registration lapses
-  only when the annual renewal is missed (90-day grace period). And
-  because no time window is checked, the node may freely choose the
-  feed-in time — a prerequisite for the bundling below.
-- **Anchor against backdating (closes O-25).** Every acknowledgment
-  **names the previous epoch's class-state root** (§16.0); a backdated
-  acknowledgment can thus be checked against what other nodes saw on
-  that day — collusion becomes provable rather than merely expensive. In
-  addition, the `k` acknowledgments must come from different partitions,
-  insofar as this is locally determinable. **Remaining:** whether the
-  roots converge sufficiently network-wide is not proven (§16.0); until
-  the external review confirms this, registry age counts as a **strong
-  hurdle, not proof**.
+- **Age from attestations.** The object asserts no date. Holders attest
+  it on acceptance (§16.0 "The attestation"); age counts from the
+  **earliest** of `k = 2` attestations under different witness keys — in
+  days in the live network, in minutes in the beta network (§16.4 "Beta
+  network"). One object per pseudonym. No presence requirement: someone
+  who was offline for two weeks loses nothing. **Renewal is an event,
+  not a clock:** at the first edge of §16.0 after day 365 of its current
+  generation the device feeds in the next generation. A renewal carries
+  the first generation whole with its attestations, so it keeps
+  the pseudonym's age and every holder can check that this age belongs
+  to this pseudonym; the registration lapses only when no renewal is
+  attested within the 90-day grace period after day 365, and a pseudonym
+  whose registration lapsed registers anew from age zero. And because no time
+  window is checked, the node may freely choose the feed-in time — a
+  prerequisite for the bundling below. A change is a new generation as
+  well: when the user changes the languages or switches the jury opt-in
+  or the over-18 declaration, the device feeds in the next generation at
+  the next edge of §16.0, at most one per selection period. What a change
+  takes away — a language dropped, the opt-in or the over-18 flag
+  switched off — takes effect from that generation on. What it adds
+  counts only from the age of the newest generation: a language or the
+  opt-in the first generation did not carry makes the pseudonym a
+  candidate for it, or entitles it to it, only once that newest
+  generation has the minimum age (§16.0) — so a change never lets an
+  aged pseudonym skip the minimum age for a language or role it newly
+  takes up.
+- **Anchor against backdating.** The `k` attestations must be signed
+  under different witness keys (§16.0); an attestation names neither the
+  holder's address nor a state root. **Honestly:** witness keys are free
+  to draw, and nobody can check the minute an attestation states, so one
+  node with two witness keys can write both attestations with any
+  minute. The anchor raises the price of backdating to that of two
+  witness keys; it does not prove an age, gives no protection by subnet,
+  and registry age counts as a **strong hurdle, not proof**.
 
 **Pseudonyms.** The juror role never runs under the main identity, but
-under a dedicated **HD-derived secondary identity** (multi-identity
-mechanics, §4) — the registry lists exclusively role pseudonyms, never
-user keys. Only this is made public: "a registered pseudonym was drawn /
-has judged." The link to the main identity is never published anywhere.
+under a **role pseudonym**: an Ed25519 key derived from the master seed
+under its own label and the identity's index (§4.5.1), as the report
+pseudonym of §16.7 is, under a different label. It is not an identity:
+it has no post box, no contacts and no traffic of its own and does not
+appear in the list of identities; the same seed gives the same
+pseudonym on every own device. The registry lists exclusively role
+pseudonyms, never user keys. Only this is made public: "a registered
+pseudonym was drawn / has judged." The link to the main identity is
+never published anywhere.
 
-**Write-path correlation (mitigated).** The durable-object path does
-not automatically have the cover stream's mixing property. Hence,
-normative: (1) Registration, case, and verdict objects are **fed in via
-the cover stream** — first placed as an ordinary cell in the cover
-stream and only adopted into the class after diffusion by relays
-(authorship hidden within the cover; a latency of hours is uncritical
-for these types). (2) The app **jitters** registration and renewal times
-and never registers more than one of its own pseudonyms within the same
-window. (3) **Bundling (normative):** a node feeds in an object of its
-own only together with at least `k` **third-party** objects of the same
-class — it collects until enough third-party objects have passed
-through, then hands everything on together. This is necessary because
-the cover-stream mixing of §5 does not fully carry for publicly
-readable objects: against a single honest partner it does, but an
-attacker who syncs with many relays at once (fake relays are cheap) can
-narrow down the origin via the timing of first sightings. Bundling, by
-contrast, establishes a genuine, if small, anonymity set; it costs
-hours to days of delay, which is free — waiting only costs age, and that
-grows in the reserve anyway. The remaining channel (vote times
-correlate with the main identity's online times) is a documented
-residual leak.
+**Feed-in: write-path correlation (mitigated).** The durable-object
+path does not by itself have the cover stream's mixing property: a node
+that deposits its own object shows the holder that it has it first.
+Hence, normative: (1) **Small objects ride whole in the cover stream.**
+A registration, a vote, a report and a consumption object (§16.6) leave
+the device inside a cover packet (§5.5 content byte `0x06`) to an open
+neighbour, without attestations. A node that receives such an object,
+checks it and would keep it — or, a phone, carries it as a passage
+(§16.0 "Holders") — holds it as if it had fetched it, writes its own
+attestation into its copy where one is missing (§16.0 "The
+attestation"), names its identifier (§5.5 `0x05`) and carries it whole
+itself while it is younger than 24 hours. Because every node carries
+third-party objects whole in the same way and without attestations,
+the packet alone does not tell a neighbour whether the sender wrote the
+object it carries — except on a link with reduced empty packets
+(§5.1), where a node carries only its own. A case — together with its
+case head (§16.4) — and a verdict are deposited (`0x90`) unbundled, as
+soon as they arise; a case does not fit a cover packet (≈ 20 KB,
+§16.4). The first holder a case is deposited with sees who assembled
+it; a case is a function of public reports that anyone holding them
+may assemble, so this shows no reporter. A directory entry and a resolution object
+are deposited by the owner or admin, unbundled: the holders it is
+deposited with see the owner's or admin's address with it, and the
+directory entry names the owner's desktops as keepers anyway (§23.7
+RL-4). An objection, an appeal, a temp-hide object and a quorum proof
+(§16.6) are deposited like a verdict. (2) A device feeds in at most
+one registration or renewal of its own per selection period (§16.4
+"Beta network": a UTC day in the live network); a further one waits
+for the first edge of §16.0 in a later period. (3) **Bundling
+(normative):** a node feeds in an object of its own that rides whole —
+except a vote — only together with at least `k = 2` **third-party**
+objects of the same kind that it carries: it waits until enough have
+passed through, then puts its own among them. A vote is not bundled:
+it must arrive within the juror timeout (§16.4); it mixes in the cover
+stream only, ahead of the third-party objects its device carries (§5.5
+rule 2). This is necessary because the cover-stream mixing of §5 does not
+fully carry for publicly readable objects: against a single honest
+partner it does, but an attacker who syncs with many nodes at once
+(fake nodes are cheap) can narrow down the origin via the timing of
+first sightings. Bundling, by contrast, establishes a genuine, if small,
+anonymity set; it costs hours to days of delay, which is free — waiting
+only costs age, and that grows in the reserve anyway. **Longest wait:**
+a node waits at most **3 days** (beta network: §16.4 "Beta network");
+then an object it carries whole joins those it carries and goes with
+the next cover packet that draws it — with as many third-party objects
+of its kind as it holds, alone if it holds none ("young network",
+below); no clock is started for it. The remaining
+channels are documented residual leaks: vote times correlate with the
+main identity's online times; because a juror's device carries its own
+vote first, the first cover packets after a vote carry it more often
+than chance would; and an attacker who attributes the first sighting
+of a vote to a node knows that node as a drawn juror **and how it
+voted** — the vote is in the object; the ring signature hides the voter
+only from whoever cannot attribute it.
 
 **Documented residual leaks.**
 
@@ -7543,11 +8711,22 @@ residual leak.
 3. **Encrypting the registry is fundamentally impossible**: there is no
    "the network" as a trusted party — every evaluation key would sit
    with the attacker as soon as they start a node.
+4. **Young network.** Where fewer than `k` third-party objects of a
+   kind pass a node within the longest wait of the bundling, its own
+   object goes with fewer or alone; then the first holder, or an
+   attacker watching first sightings, can narrow its origin to that
+   node. In a young network, and in the beta network after its short
+   longest wait (§16.4 "Beta network"), this is the rule rather than
+   the exception.
 
 **The Sybil picture, honestly.** An entry costs a registered pseudonym
 at least 7 days old; registrations are parallelizable, and whoever
 controls the reporting time can know H days in advance and grind keys
-for XOR proximity. Standing against this: the no-repetition rule, the
+for XOR proximity. The age itself rests on attestations under witness
+keys anyone may draw: one node with two witness keys can write both
+attestations of a registration or a report with any minute (§16.0), so
+an age is a price of two witness keys, not a proof. Standing against
+this: the no-repetition rule, the
 2/3 quorum of the nominal size, the tolerance check of independent
 observers, and the consequence classes (irreversible = second,
 disjoint jury). **PoW has been examined as an additional Sybil anchor
@@ -7559,27 +8738,46 @@ of the residual surface: external review as a subject (optional).
 
 The special procedure relies on a graduated response based on the number
 of independent reporters — without a content-viewing jury. Temp-hide
-and appeal windows (14+14 d) live as durable objects (§16.0):
+and appeal windows (14+14 d) live as objects of the moderation channel
+(§16.0): the **temp-hide object**, which names the stage-2 reports by
+their SHA-256 as the quorum proof names the stage-3 reports, so that a
+device that does not hold the reports — a phone — can fetch them and see
+that the stage-2 quorum was reached; the **appeal** of an admin; and the
+**quorum proof** (below). Any node that holds the reports may assemble
+the temp-hide object and deposit it, as a verdict (§16.4):
 
 | Stage | Trigger | Measure |
 |---|---|---|
 | **1** | first report | registered, nothing visible happens |
-| **2** | reporter quorum "Temp-Hide" (table below) | channel **temporarily hidden from search** (14-day window). Admins are informed ("temporarily hidden due to multiple content reports" — without indicating the category); the admin can file an **appeal** (below). If the stage-3 quorum is not reached within the deadline, the channel is unhidden again |
+| **2** | reporter quorum "Temp-Hide" (table below) | channel **temporarily hidden from search** (14-day window). Admins are informed ("temporarily hidden due to multiple content reports" — without indicating the category); the admin can file an **appeal** (below). If the stage-3 quorum is not reached within the deadline, the channel is unhidden again: a quorum proof whose age (§16.0) lies after the end of the temp-hide window does not count. A holder that holds a quorum proof but not the channel's temp-hide object fetches the temp-hide object first (§16.0 "Not held") and decides on stage 3 only once it holds it |
 | **3** | reporter quorum "permanent" (table below) | initially only **extended hiding** — no immediate deletion. A mandatory **14-day appeal window** opens; only after it elapses without a successful appeal is the tombstone placed, accompanied by the **`CsamReporterQuorumProof`** |
 
 **`CsamReporterQuorumProof` (normative; Ed25519, §16.5).** The proof
-lists the reporting registered pseudonyms together with their
-signatures over the respective report cells; every node can thereby
+names the reports of the registered pseudonyms that reach the stage-3
+quorum by their SHA-256 alone — the `quorum` oldest counted CSAM reports,
+ordered as the canonical report set of a case (§16.4 "The case"); 32 B
+per report, at most 6.4 KB at the ceiling of 200. A checker fetches the
+reports it lacks, with their attestations, from nodes that name them
+(§16.0 `0x92`) and checks their signatures, ages and the qualification of
+their reporters (§16.5); every node can thereby
 verify that the stage-3 quorum was reached by distinct, qualified
-reporters. **No tombstone is applied without this proof.** It lives as
+reporters. Until a checker holds every report the proof names, the proof
+has no effect on it. A holder takes the proof on its form — the number
+of reports in the band of the stage, none twice —; their order by age,
+which rests on the attestations each holder holds, is checked where the
+procedure is evaluated. The reports a held proof names are not trimmed
+while it is held ("Reports" in §16.4, "Eviction protection").
+**No tombstone is applied without this proof.** It lives as
 a durable object attached to the channel's directory object.
 
 **Basis of assessment (normative).** Public channels have no fan-out and
 no subscriber list (§16.3); a subscriber count does not exist: a post is
-**one** cell under a publicly derivable tag family, reading is passive
-harvesting, and no one registers anywhere. Whoever reads is, by
-construction, not countable; that is the gain of read anonymity and at
-the same time its price. A quorum denominator must, however, be
+held **once** by the channel's keepers (§16.2.5), a reader collects it
+through its own fixed neighbour (§8.1), and no one registers anywhere.
+A keeper can count the fixed neighbours that collect, not the readers
+behind them; whoever reads is, by construction, not countable — that
+is the gain of read anonymity and at the same time its price. A quorum
+denominator must, however, be
 determinable **identically and verifiably by every observer** — an
 estimated or self-reported number would be worse than none at all in a
 security formula. The quorum denominator is therefore the only
@@ -7633,7 +8831,10 @@ following applies:
 - **Right of appeal and deadline:** the channel operator (owner/admin)
   is entitled to appeal from the stage-2 hiding onward — during the
   14-day Temp-Hide window as well as within the 14-day stage-3 appeal
-  window. The appeal convenes a plausibility jury. The 14 days are the
+  window. The appeal is an object of the moderation channel signed with
+  the channel key or under the publisher registration of the owner or of
+  an admin the directory entry names, as a resolution object is (§16.4
+  "Reports"). The appeal convenes a plausibility jury. The 14 days are the
   deadline for **filing**, not for deciding.
 - **Suspensive effect (normative).** A timely filed appeal **stays the
   onset of stage 3** for as long as the plausibility jury is running.
@@ -7655,16 +8856,35 @@ following applies:
   — selection point H, the `jurySize` XOR-nearest registration objects,
   size `min(11, max(5, Kandidaten × 0.01))` (see §16.4 for why the floor
   sits inside the formula), juror qualification and no-repetition as in
-  the parameter table of §16.4.
+  the parameter table of §16.4. The `day` of H is the selection period in
+  which the age (§16.0) of the appeal begins — the appeal is what starts
+  this procedure.
 - **Question and verdict:** the jury assesses whether the channel is
   thematically plausible in relation to the allegations. Two verdicts:
   "**plausible**" (the hiding remains in place) or "**fabricated**"
-  (the channel is restored).
+  (the channel is restored). Either is an object of the moderation
+  channel, a **plausibility verdict**: a verdict (§16.4 "Verdict") of the
+  plausibility case, naming the appeal and that case and stating its
+  result. "Fabricated" carries the quorum of ring signatures over its
+  core hash in the canonical form of §16.4 (about 1.7 KB at 5 jurors,
+  6.4 KB at 11). "Plausible" counts as a closure "without result" does
+  (§16.4 "Canonical form"): without votes only if its age (§16.0) lies
+  at or after the age of the plausibility case plus the procedural
+  deadline; at once, as soon as "fabricated" can no longer reach the
+  quorum, if it carries that proof as such a closure does — exactly
+  `jurySize − quorum + 1` *no* votes of distinct key images in the same
+  canonical form, verified against the rings of their rounds.
+  "Fabricated" takes the place of either, never the reverse. Both are
+  deposited, held, checked — on a phone too (§16.4 "Pull instead of
+  push") — and retained as a verdict.
 - **Quorum and procedure:** the voting mechanics of §16.4 —
   ring-signature vote, 2/3 of the nominal jury size, 2-day timeout,
-  replacement rounds only at ≥ 5 open seats, 30-day wall clock. The
+  replacement rounds only at ≥ 5 open seats and while the quorum can
+  still be reached, 30-day wall clock. The
   quorum applies to the measure of the appeal proceeding, the verdict
-  "fabricated"; if it is not reached, the verdict is "plausible".
+  "fabricated"; if it is not reached, the verdict is "plausible". Where no
+  plausibility case is assembled, the verdict is "plausible" once the
+  procedural deadline has run from the age of the appeal.
 - **Success:** an appeal is **successful** if the verdict is
   "fabricated"; it lifts the hiding. Only a successful appeal prevents
   the stage-3 tombstone.
@@ -7677,7 +8897,8 @@ never as a §16.4 jury.
 expressed as **self-signed consumption objects** (type "self-statement
 about one's own identity", compatible with the objects-not-persons
 property): every CSAM report carries along an object "pseudonym P
-submitted a CSAM report on day t"; the counter credits a report only if
+submitted a CSAM report", whose day t is its age (§16.0) — not a date it
+states; the counter credits a report only if
 no further such object exists for the same pseudonym within the last 7
 days. Every CSAM report thus costs **7 days of a reporting lock in all
 categories** — verifiable as a consumption object rather than asserted.
@@ -7688,8 +8909,9 @@ table above.
 ### 16.7 System Channels
 
 Bug Log and Feature Requests are public channels without an owner, built on the durable-object class (§16.0):
-structured reports as objects, crash-fingerprint dedup and +1 entries as objects of the same class. Moderation via
-the procedure of §16.4 follows when that procedure is restated (Appendix C).
+structured reports as objects, crash-fingerprint dedup and +1 entries as objects of the same class. The procedure of
+§16.4 does not apply to them: they have no owner and no directory entry, a report is structured and carries no free
+text, and its author can retract it.
 
 - **Crash reports** only after an opt-in popup with a preview of the exact publication. No free-text input in the
   Bug Log, only structured reports.
@@ -7790,23 +9012,26 @@ sphere.
 
 - **Report rate limit per registered pseudonym.** The rate limit binds
   exclusively to the registered role pseudonym (§16.5), never to a user
-  or device identity: 5 reports per pseudonym and day, and per category
-  and epoch, exactly **one** report per pseudonym counts. Multiple
+  or device identity: 5 reports per pseudonym and day, and per channel
+  and category, exactly **one** report per pseudonym counts until a case
+  of that channel and category is closed, and a report carried in a
+  closed case does not count again (§16.4). Multiple
   reports from the same pseudonym are publicly recognizable and are
-  deduplicated — every observer counts the same quantity. A rate limit
+  deduplicated — every observer that holds the same reports counts the
+  same quantity. A rate limit
   at the identity level would accomplish nothing: fresh identities are
   free, only aged registrations are scarce. This limit concerns moderation
   reports. The rates of the system channels (§16.7) bind to the
   unregistered report pseudonym and, for the same reason — fresh
   identities are free —, protect against careless senders only.
-- **Sorting signal instead of subscriber count.** The directory index
+- **Sorting signal instead of subscriber count.** The directory
   maintains no subscriber count and no popularity sorting. The sorting
-  signal of search is the **post frequency of the last 14 days** from the
-  node's own relay holdings; it measures activity, not popularity, and
-  is labeled as such in the UI. Public channels have no fan-out and no
-  subscriber list, reading is passive harvesting, and no one registers
-  anywhere; whoever reads is, by construction, not countable — that is
-  the price of read anonymity.
+  signal of search is the day of a channel's **latest directory
+  renewal** (§16.3), labeled "last updated" in the UI; it measures the
+  owner's upkeep, not activity or popularity. Public channels have no fan-out and no
+  subscriber list, a reader collects through its own fixed neighbour,
+  and no one registers anywhere; whoever reads is, by construction, not
+  countable — that is the price of read anonymity.
 - **Over-18 trait as self-declaration.** The juror and NSFW read gate "I
   am over 18" is a flag in the registration object (§16.5) and a
   **self-declaration**; it is not externally verifiable, and it is
@@ -8280,8 +9505,9 @@ Everything is **call-scoped** (content is discarded on hangup unless
 explicitly saved), runs under the same call key as audio and video,
 and has lower priority than audio.
 
-**Still open:** FREE_BUSY signaling. The group-call topology is **settled
-in §17.7** (K31-3); it presupposes addressability only between
+Free/Busy needs no signaling here: it is a copy placed at contacts
+beforehand (§18.1.5). The group-call topology is **settled
+in §17.7**; it presupposes addressability only between
 participants that hold a media pair, and each hop carries a pairwise
 `call_key`.
 
@@ -8508,8 +9734,8 @@ delivery of the twelve protocol messages (six calendar, six poll) as
 ordinary cells in §18.1.2 and §18.3.2, external sync with third-party
 infrastructure in §18.2, the five poll types together with their
 permission and tallying rules in §18.3, and anonymous voting in §18.4.
-Free/Busy is the only calendar round trip that is open, and is worked
-out in §18.1.5.
+Free/Busy has no round trip: it is a copy placed at contacts beforehand
+(§18.1.5).
 
 Purely local components with no delivery-layer relevance that this
 chapter does not develop further:
@@ -8523,8 +9749,8 @@ chapter does not develop further:
   §18.1.6), daemon-local;
 - the multi-identity merge together with cross-identity privacy — all
   identities of the same master seed appear in one calendar view, and
-  Free/Busy responses contain busy blocks from all identities without
-  disclosing which one caused them (§18.1.5).
+  the Free/Busy copy of an identity carries that identity's events only,
+  so a contact learns nothing about the user's other identities (§18.1.5).
 
 ---
 
@@ -8552,8 +9778,8 @@ that are not the recipient (§8.2). Normative:
 | `CALENDAR_RSVP` | likewise N pairwise legs |
 | `CALENDAR_UPDATE` | likewise |
 | `CALENDAR_DELETE` | likewise |
-| `FREE_BUSY_REQUEST` | see §18.1.5 — **open** |
-| `FREE_BUSY_RESPONSE` | see §18.1.5 — **open** |
+| `CALENDAR_COPY_WRITE` | one message to the contact that keeps the copy (§18.1.5) |
+| `CALENDAR_COPY_DELETE` | likewise (§18.1.5) |
 
 **Payloads.** `CalendarInvite` carries `eventId`, title, description,
 location, start/end time, `allDay`, IANA time zone, optional RFC 5545
@@ -8643,91 +9869,98 @@ here as application rules:
    as a post), analogous to §18.3.3. The threshold is the same as in
    §16.2, so that two thresholds do not need to be maintained.
 
-#### 18.1.5 Free/Busy — the open point
+#### 18.1.5 Free/Busy and the calendar copy at contacts
 
-§17 carries FREE_BUSY forward as an unresolved remainder. This section
-works out the finding instead of passing it along.
+**Decided (S439, owner 24.11.2026).** There is no Free/Busy request and no
+automatic response. A planner who adds invitees to a new event needs their
+availability at that moment; it can only be there if it was placed with
+the planner beforehand. Every user therefore keeps two kinds of copy of
+their calendar at contacts, both written on change and never on a clock
+(§5.4):
 
-**First state the diagnosis.** The finding is not "no channel", and the
-distinction matters:
+1. **The Free/Busy copy** — at every contact the user has released
+   Free/Busy for. Per event the start, the end and, by the event's
+   visibility (FULL, TIME_ONLY; HIDDEN events are left out) and the
+   per-contact override, title and location. It is sealed under a key
+   derived from `K_AB` (§4.3): the contact reads it, nobody else does. It
+   lies in the contact's identity store (§21.4), area `calendar_peer`,
+   one entry per contact; the scheduling view of an event shows it per
+   invitee with the time of its last change ("as of …").
+2. **The full copy** — at three contacts. Every event complete, sealed
+   under `calendar_key(i) = HKDF(seed, "calendar" ‖ i)`; no contact can
+   read it. It is the calendar's way back after a total loss and is
+   fetched with the restore request (§13.5.2). Holders are three
+   contacts that have shown the capability (below), desktops before
+   phones; a holder that is deleted or blocked as a contact, or that
+   fails, is replaced, and the new holder receives the complete copy.
 
-- Free/Busy is explicitly limited to **contacts**: whoever is not a
-  contact cannot even ask — the KEX Gate silently drops messages from
-  unknown senders.
-- Between contacts the way exists: the sender knows the recipient's
-  addresses and post box (§7.1, §8.2), and the recipient receives the
-  message. **The channel exists.**
-- What is structurally missing is something else: the addressability of
-  **non**-contacts — that affects channel votes (§18.3.3) and
-  moderation reports (§16), not Free/Busy.
+**What a contact without a release sees.** Only traffic: that a
+calendar transmission of so many entries arrived. It cannot tell a new
+event from a change or a deletion:
 
-**The real finding** is therefore **"no round trip"**. The feature
-requires an interactive flow: Alice opens the scheduling assistant, her
-node queries each of the N invitees for the desired time window (e.g.,
-"next 7 days"), each counterpart automatically answers with its
-filtered busy blocks, and Alice sees a merged availability grid in the
-style of the Outlook scheduling assistant, from which she picks a slot
-on which everyone is free. Four points fail to carry this:
+- Both copies consist of **entries of one size** (1,024 B of payload,
+  padded). An event longer than that takes several entries.
+- **Every change appends.** A new event, a changed event and a deletion
+  (a tombstone entry) are all new entries; the holder never replaces
+  or deletes one entry, so it never sees which event a change concerns.
+- **Compaction is a rewrite of the whole.** When the entries held
+  exceed twice the live ones, the owner sends every live entry anew and
+  the holder replaces the whole set — it learns that a rewrite happened,
+  not what changed.
 
-1. **Latency is the maximum over N, not the average.** One round trip
-   costs two delivery latencies. In the foreground that is 1–3 s per
-   direction when delivered directly (§7); in the background, up to ~5 min
-   per direction when delivered via the mailbox stage (§8). A single invitee with a closed app turns
-   that into ten minutes; on iOS with a closed app, the timing is not
-   even predictable (§31). The grid is therefore never "finished", always
-   "partially there".
-2. **An invitee who is away answers on return.** The request may rest
-   up to 14 days at the sender (§9.3) and lie up to 7 days in a post
-   box (§8.2); an invitee who stays away longer receives it with the
-   answer to their catch-up request (§9.5), so there is no bound on
-   how late the answer can arrive. The `FreeBusyRequest` carries a
-   `requestId` to correlate the response, but no expiry semantics. A
-   response can arrive when the scheduling session has long since ended
-   and the event already created.
-3. **Egress-cost amplification.** The requester places **one** small
-   cell and thereby triggers **N** response cells on N foreign devices.
-   There is no PoW on this path; the cost is N egress cover-slots. The
-   rate limit (at most one request every 20 s per contact) applies
-   **only once the cell has been received and unsealed** — that is the
-   only point at which the recipient knows the sender. The cost of
-   receiving it accrues regardless of the rate limit, but the egress
-   cost of the response is reliably capped by it.
-4. **Holder cap.** A holder keeps at most 100 packets per day value
-   (§8.2). Whether automatic responses count against it, and what happens
-   when it binds, is not regulated.
+**Whose calendar it is stays unknown at rest.** A holder keeps a full
+copy in its device database (§21.4.1), like the post it holds for others
+(§8.2), under a value it cannot tell from any other and cannot link to a
+contact:
 
-**What the feature guarantees beyond that.** The auto-responder — the
-response is generated automatically by the requested party's daemon
-from the local calendar, without user interaction, even with the GUI
-closed — is workable: the daemon sends and receives regardless. The
-cross-identity merge — all identities of the same master seed contribute
-their busy blocks into the one response, without the requester being
-able to tell which identity caused a given block — is purely local. The
-three-tier visibility (FULL: title, time, and location; TIME_ONLY: only
-"busy from–to"; HIDDEN: the event is simply left out), together with
-per-contact overrides, is likewise purely local filtering.
+    calendar_box(i, h) = Ed25519 pair from HKDF(calendar_key(i), "calendar-box" ‖ h)   // h = holder slot 0..2
+    value_C(i, h)      = first 16 B of SHA-256(calendar_box(i, h).pk)
 
-**OPEN (CAL-3).** The state model needs to be decided. Three options,
-with cost:
+It hands the copy out, and deletes it, only against the proof of §8.2
+under `calendar_box(i, h)`, which only the seed can give. On arrival the
+copy comes as an ordinary 1:1 delivery, so the receiving device sees the
+sender in that moment; it does not record the sender with the copy.
 
-| Option | Construction | Cost |
-|---|---|---|
-| **A — Asynchronous grid** | The request carries an `expiresAt` (proposal: 24 h — a response's value decays with the scheduling process, not with a delivery bound; a request can reach an invitee who stays away longer only with the answer to their catch-up request, §9.5). The UI shows a **partial grid** with an explicit count ("3 of 8 have answered") instead of blocking. Responses after `expiresAt` are discarded. A new request is a new `requestId` | The feature is preserved, but loses the assurance of a "complete grid". The planner decides on an incomplete basis — which is what they already do today, just without knowing it |
-| **B — Push instead of pull** | No request. Every user periodically (e.g., daily) places a filtered Free/Busy window as a cell to the contacts they want to show it to | No round trip, no egress amplification, an immediately available grid. Cost: traffic even without demand, and a stockpile of data — the contact learns about bookings they never asked about. This must be opt-in per contact |
-| **C — Replace with date poll** | Free/Busy is not offered; the use case "find a shared time" is covered entirely by `DATE_POLL` (§18.3), which needs no round trip because every participant answers on their own | The most honest variant and the smallest amount of code. Cost: the planner only sees the offered slots, not actual bookings; there is then no Outlook-style assistant |
+**When it is written.** After a contact is established or a release is
+granted, the owner places **all future events** — not past ones — in the
+Free/Busy copy of that contact; a new holder of the full copy receives
+the future events in the same way. From then on every change to an event
+appends to every copy it concerns, bundled with the owner's next send. A
+change of visibility or override rewrites the affected Free/Busy copy.
+Withdrawing a release sends a deletion of the Free/Busy copy; what the
+contact has read stays read. The copy therefore holds the events from
+its first placement on; events already past at that moment are not in
+it.
 
-Plane D (§17) is **explicitly rejected** for Free/Busy: a calendar ping
-is not a reason to disclose the IP address via consent (§17). The
-metadata cost is out of proportion.
+**Transport.** Ordinary 1:1 deliveries (§9), through the post box when
+the contact is off (§8.2); a placement of many entries is one delivery
+and counts once against the post box limit of §8.2. The cover stream does
+not carry it: what cover carries is public and goes to whichever
+neighbour the draw picks (§5.5 rules 2 and 3), and a calendar copy is
+private and for one contact. Plane D (§17) is not used: a calendar is no
+reason to disclose an IP address.
 
-**OPEN (CAL-4).** Independent of the CAL-3 decision, it must be decided
-whether automatic responses count against a holder's cap of 100 packets
-per day value (§8.2) and
-whether the response may be held for less than the 7 days of the post
-box (§8.2). A response older than the scheduling process has no value —
-call signals (§17.2) are no model for it, they take no post box at all,
-and the post box has one retention for everything. A shorter one would
-be a change to §8.2 and belongs there, not here.
+**Bounds.** A holder keeps at most 4,096 entries per value and refuses
+more (`0x37`); the owner then compacts. A value not written for 365
+days is dropped. The full copies a device holds count within the post
+box total bound of Appendix C.
+
+**Compatibility (§1.2).** The capability notice (§16.2.5) carries one more
+bit, "calendar copy". Holders of the full copy are chosen only among
+contacts that have shown it. The Free/Busy copy is sent without the bit;
+a version that does not know the type discards it with a log line
+(`cleona_service_receive.dart`, default branch) — the copy then simply
+does not exist there. The former request and response (types 194, 195)
+are removed and reserved.
+
+**What a holder learns.** The number of entries and when they arrive —
+that is, how large the calendar roughly is and when its owner works on
+it. Not the content, not whether an event is new or changed, and for a
+full copy at rest not whose calendar it is. **Price:** the full copy is
+sealed under a seed-derived key and is not forward-secret, like the
+recovery bundle (§13.3.3) — whoever later holds the seed and a holder's
+device reads the calendar; unlike the bundle the copy does not expire
+after 7 days.
 
 #### 18.1.6 ReminderService
 
@@ -8759,7 +9992,7 @@ As designed: with `hasCall: true`, the button appears at the start time,
 a click starts a group call with everyone who accepted; those of them
 that hold no media pair hear each other through a broker, or are told
 that nobody connects them (§17.7). The topology
-itself is no longer the obstacle — §17.7 settles it (K31-3), and §17.5 gives each hop a pairwise `call_key`, so up to
+itself is no longer the obstacle — §17.7 settles it, and §17.5 gives each hop a pairwise `call_key`, so up to
 the full-mesh ceiling every pair of contacts holds real material. What is still
 missing above that ceiling is the relay path of the crystal.
 
@@ -8779,8 +10012,11 @@ Calendar events reside per identity in the identity's store
 
 Multi-device: calendar changes between the devices of **one** user run
 as twin sync (§14.7) and therefore over the same pairwise legs as
-everything else. There is no dedicated calendar sync path, and none is
-introduced.
+everything else. There is no dedicated calendar sync path between own
+devices, and none is introduced. The copies at contacts (§18.1.5) are
+not a sync path: every own device writes them when it changes an event,
+and they are read only by the contact (Free/Busy) or by a recovery
+(§13.5).
 
 ---
 
@@ -8883,37 +10119,15 @@ counts locally; that is why the "no trustworthy tallier exists"
 principle (§16.1, public sphere) never even becomes a problem for
 groups.
 
-#### 18.3.3 Polls in channels — governed by §16.3
+#### 18.3.3 Polls in channels
 
-§16.3 governs the subscriber→publisher path:
-
-> **Channel polls:** votes as cells under the poll tag family, sealed
-> against the publisher pubkey (only the creator reads votes), tally
-> anonymity still via ring signature; `POLL_SNAPSHOT` as a channel
-> post. The creator-only path costs O(N) instead of O(N²).
-
-From this follows, for this chapter:
-
-1. The poll tag family is **publicly derivable** (from `pollId` or
-   `channelId`), and therefore belongs to the public sphere (§16.1) and
-   is read the same way as any other public tag family there (§16.1,
-   §16.3) — the explicit exception to the single-use-tag invariant.
-2. The vote is **sealed against the publisher pubkey**. No other
-   subscriber can read it.
-3. `POLL_SNAPSHOT` is an ordinary channel post under `tag_post`
-   (§16.3) — **one** cell for all subscribers.
-
-**Reason for the O(N) advantage.** A snapshot costs one cell either way;
-the O(N) advantage of the creator-only path follows from subscribers
-having no channel among themselves.
-
-**Decided.** A publicly derivable tag can be written by anyone; that is
-the eviction surface, and §16.4 already solves it for the moderation
-tag families. **The poll tag families (channel polls and the
-`tag_vote` family from §18.4.2) attach to exactly that same protection
-(§16.4)** — it is the same object class of "context tags derivable
-publicly or within a group", and a channel vote is therefore just as
-protected against flooding as a report.
+In a channel on the shared key (§16.2.5) a vote travels as a 1:1
+delivery to the poll's creator, so no other subscriber reads it, and
+the creator deposits the tally as **one** post for all subscribers
+(`POLL_SNAPSHOT`). It stays O(N) rather than O(N²): subscribers have no
+channel among themselves. A public channel (§16.3) offers no polls: its
+readers read and do not write, and a vote would make a reader known to
+the poll's creator.
 
 **No "only members may vote".** Public channels have no subscriber list
 (§16.8): nobody knows who is reading, so a setting that lets only members
@@ -9143,8 +10357,6 @@ known set of voters. Both are quantum-independent.
 
 | # | Topic | Status |
 |---|---|---|
-| **CAL-3** | Free/Busy: state model for the round trip. The channel exists (contacts share `K_AB`), the **round trip** does not. Options A (asynchronous partial grid with `expiresAt`) / B (push instead of pull, opt-in per contact) / C (replace with DATE_POLL). Plane D rejected | open (§18.1.5) |
-| **CAL-4** | Free/Busy auto-responder: egress-quota assignment; possibly a shorter post-box retention for the response — that would be a change to §8.2 | open (§18.1.5) |
 | **Editorial** | §5 needs a caveat for opt-in services (external calendar sync, media archive), otherwise the cover-uniformity commitment is false as an assurance | change outside this chapter (§18.2) |
 
 ---
@@ -9195,7 +10407,9 @@ declared limit and a declared behaviour when it is reached.
 | post box per day value (§8.2) | 100 packets | oldest discarded |
 | post box, all identifiers together (§8.2) | [OPEN: measured, not yet set] | oldest discarded |
 | post box, size of one packet (§8.2) | [OPEN: measured, not yet set] | refused |
+| calendar copy at a holder, per value (§18.1.5) | 4,096 entries; dropped after 365 days without a write | refused (`0x37`); the owner compacts |
 | forwarder loop memory (§8.1) | 60 s | oldest discarded |
+| frames that came before the role they need (§16.2.2) | 16 per sender and group or channel; a frame leaves when it is applied, when the device holds the epoch it names and the gate still refuses it, or with the group | a further frame of that sender is not taken and not acknowledged; its sender sends it again (§9.3), a post-box piece is not acknowledged for deletion and is collected again (§8.2) — nothing is discarded; copies from own devices do not count |
 | request buffer (§15.4) | 20 shown, 100 held | oldest evicted, never blocked |
 | neighbours (§11.8) | 32 | the one whose newest stamp is oldest gives way; fixed places excepted |
 | links (§11.8.7) | 64 | the one used longest ago gives way |
@@ -9206,9 +10420,15 @@ declared limit and a declared behaviour when it is reached.
 | reconciliation queue on the new device (§14.6.3) | the count the source's header announces | a header above the bound is refused and named |
 | reconciliation tombstones on the new device (§14.6.3) | 7 days, 10 000 | oldest discarded |
 | reconciliations a source serves (§14.6.3) | 1 per own device | the second replaces the first |
+| own one-time prekeys issued to one contact or group pair (§4.6) | 2 batches (32 keys) | no third batch is issued; the peer seals on stage 3 — no loss |
+| one-time prekeys held of one contact or group pair (§4.6) | 2 batches | the oldest is discarded |
+| unused one-time secrets and a batch's ML-KEM secret (§4.6) | 15 days from issue | deleted when the stock is read or written |
+| envelopes opened against a one-time prekey, kept against a second copy (§4.6 item 3) | 15 days | dropped on expiry; its growth is bounded by what the device itself opens, like the identifiers of received deliveries |
+| consumption notices and peers' batches waiting for the next edge (§14.3) | what the own stock and the batches held of peers contain — at most 2 batches per pair each | sent at the next edge; a key or batch that expired meanwhile is dropped |
 | catching up, packets per round (§9.5) | 4, never more than 80 under one day value | the next round only on the requester's progress report |
 | catching up, open requests on the returning device (§9.5) | 1 per party | a new one replaces the open one and keeps the earlier moment |
 | catching up, answers a party gives (§9.5) | 1 per party and named moment | a backdated request is discarded and named; the same moment under a new request is answered again as long as the earlier answer has not been reported complete — otherwise a lost answer would never arrive |
+| fetches a keeper is handing out, kept against a repeat (§16.2.5 step 4) | 64 request identifiers, as the open passes; each with the hashes of its running fetches (at most 70 per fetch); an identifier leaves with the `0x67` of its last running fetch | the identifier of the oldest gives way; a repeat of it is handed out again — a second copy, never a loss |
 | identifiers of received deliveries, and of deleted messages and calendar events, kept against a second copy (§7.1, §9.5, §21.5.2, §18.1.3) | none — kept as long as the identity exists | nothing is evicted; the list grows only with what the device itself receives and deletes, as its messages do (§21.4.2); a second copy of a delivery is refused and still acknowledged (§9.2), a copy of something deleted is not shown |
 
 The one list without a bound in this table is not a queue: it holds
@@ -9301,7 +10521,7 @@ The storage order has four tiers:
 |---|---|---|
 | **1** | **Own chats, media, calendar, polls, contacts, metadata.** The user's personal data | **never automatic** — except via rules the user has set themselves (per-chat expiry §21.5.3, media archive §21.6, voice retention §21.7) |
 | **2** | **What the node holds for others in its post box** (§8.2): sealed packets under day values | the collector's acknowledgement, expiry after **7 days**, **or** — above 100 packets per day value — the oldest gives way (§8.2, §20.2) |
-| **3** | **Durable-object class** (§16.0): objects fetched by identifier from the node that named them, compared by state root at an edge | Type rules per object (table in §16.0); on sub-budget overflow, trimming **within** the sub-budget, newest-first by first-acceptance day |
+| **3** | **Durable-object class** (§16.0): objects fetched by identifier from the node that named them, compared by state root at an edge | The rules of each channel (§16.0, §16.7; for the moderation channel the parts of §21.3.1 and the retention of §16.4 "Procedure duration"); on sub-budget overflow, trimming **within** the sub-budget, newest-first by age (§16.0) |
 | **4** | **Operational state:** the remembered neighbours and their addresses (§11.8; device database, area `node`) | discardable and re-acquirable at any time |
 
 **The invariant.** The local data store on the device is the **only**
@@ -9369,7 +10589,8 @@ where a bound is still missing, then the rule.
 |---|---|---|
 | **Post box** — what a node holds for others as a holder (§8.2), on every platform | **7 days**; at most **100 packets per day value**, the oldest gives way; no total bound per platform yet (§21.3.2) | Storage, third-party data |
 | **Keeper holdings of groups and channels on the shared key** (§16.2.5) | desktop only, counted within the post box (§21.2); 7 days; at most 100 entries per author key and 1,000 per channel value; a phone holds none | Storage, third-party data |
-| Durable-object class per node, target size | **≤ 10 MB**, split fixed **6 / 2 / 2 MB** (directory+registrations / verdict and deadline-bound types / rolling) — applies with the restatement of public channels and moderation (Appendix C) | Storage |
+| **Moderation channel** of the durable-object class (§16.0, channel 3), per node | **≤ 10 MB** on a desktop, split fixed **6 / 2 / 2 MB** (directory entries and registrations / case heads, cases, votes, verdicts, closures, objections, appeals, temp-hide objects, quorum proofs, tombstones and consumption objects / reports and resolution objects); no flooding eviction in the middle part — a full part refuses the newcomer; a phone holds the kinds §16.0 "Holders" gives it, each part within the same bound as on a desktop | Storage, third-party data |
+| **Recovery channel** of the durable-object class (§13.4, §16.0, channel 4), per node | **2 MB** open parts on every platform (≈ 70 B a call); sealed parts on a desktop within **25 MB**; held 31 days from its issue minute; when it is full the oldest call gives way — a declared limit against a flood (Appendix B) | Storage, third-party data |
 | **System channels** (§16.7), own class beside the durable-object class above | **desktop 25 MB per channel** (Bug Log and Feature Requests, 50 MB together); **mobile 5 MB per channel** (10 MB together), newest first, what the user has seen never first out (S426 V1) | Storage, third-party data; what the user has seen is own data |
 | **Bulk cache** (lane 3, §9.4) | **desktop 1 GB, phone 100 MB default** (D-32), user-overridable in the tiers 100 MB, 250 MB, 500 MB, 1 GB, 2 GB on every platform (the range of the media budget, §21.3.1); pieces held for `TTL_media` = 7 days | Storage, third-party data, lowest priority |
 | **Objects of the in-network update** (§26.6.1) | desktop only: the complete binaries and deltas of the current manifest, as files; a phone holds none | Storage, own copy served to others |
@@ -9488,7 +10709,8 @@ carried 3.45.1 at the time of writing.
   the device and to no identity: the list of identities, the device
   keys, device-wide settings, the secret of the daemon–GUI connection,
   and the node's own state — its fixed port and neighbours, the sealed
-  packets it holds for others in its post box, the key of its own
+  packets it holds for others in its post box, the sealed calendar
+  copies it holds for contacts (§18.1.5), the key of its own
   address record. No message, no conversation and no contact of the
   user is ever stored in it; what it holds for others it cannot read
   (§8.2). On the desktop the daemon and the GUI both open it; a writer
@@ -9572,7 +10794,11 @@ invitations — and the group pairs, first contact and parked cells lie as
 sealed files under `<profile>/mycelium/` (§4.5.2). The frame of every own
 message still open and the identifiers against a second copy lie in the
 identity's store (area `delivery_history`); the identity's keys, its KEM
-generations included, lie in the store's area `keys`. A cache of any of
+generations included, lie in the store's area `keys`; the one-time
+prekeys — the own batches with their secrets, the batches held of
+peers, the round and the envelopes opened against them (§4.6) — lie in
+its area `prekeys`, one record per pair, so that opening an envelope
+touches one record. A cache of any of
 these outside this encryption is impermissible.
 
 **What the node holds for others** lies under the device-wide key and is
@@ -10141,10 +11367,11 @@ are independent of the delivery model:
   (§22.7) is the only health statement the GUI has, and it comes
   exclusively from the daemon.
 - **Tray** (Linux GTK3+libappindicator3 via FFI, Windows Win32
-  Shell_NotifyIcon via FFI), **clipboard** (wl-copy/xclip),
-  **notification backends** (notify-send/D-Bus, Windows Toast, Android
-  NotificationManager, UNUserNotificationCenter) — all platform-native
-  integrations with no network relation.
+  Shell_NotifyIcon via FFI), **clipboard** (Linux wl-copy/xclip, Windows
+  Win32 clipboard via FFI — images written as `CF_DIB` from memory, never
+  a decrypted file), **notification backends** (notify-send/D-Bus,
+  Windows Toast, Android NotificationManager, UNUserNotificationCenter) —
+  all platform-native integrations with no network relation.
 - **SafeArea requirement** on Android: `main.dart` sets
   `SystemUiMode.edgeToEdge`, the status bar and gesture bar sit above the
   Flutter canvas; every scaffold body with its own scroll/content wraps
@@ -10236,10 +11463,9 @@ primitives from `lib/core/` and nothing from above the seam (§22.5).
 | Module | Carries | Normative Source |
 |---|---|---|
 | `mycelium/` | The delivery layer: one UDP socket per family on the data port, drawn in 20000–60000 at first start (`wire.dart`, `host_memory.dart`); the shell — Elligator2-X25519 outside, ML-KEM-768 inside, every packet 1200 B (`shell.dart`, `shell_start.dart`); parts and re-requests (`split*.dart`); envelope and ladder; neighbours, board, open set and fixed neighbours (`neighbour*.dart`, `board*.dart`); forwarding and codes (`forward*.dart`, `code_*.dart`); the post box (`post_box*.dart`); the cover stream (`cover_stream*.dart`); external address records (`outside_*.dart`); media lanes 2 and 3 (`stream_*.dart`, `bulk_*.dart`); the in-network update (`update*.dart`); first contact, invitation, group pairs, the recovery bundle on the post box; the readiness state machine (§22.7); **interface precedence — wired, Wi-Fi and VPN before cellular, cellular as the last choice** (§10, §22.6, §23.1), and with it the choice of which own address invitation data and an address record carry (§11.1, §11.9, §15.2) | §5–§11, §15.2, §22.7, §23.1 |
-| `lib/core/link/` | Primitives the shell uses: the Elligator2 binding (`elligator_ffi.dart`) and the link key `link_key = KDF(kNetworkChannel ‖ x25519_ss ‖ mlkem_ss)` (`link_kdf.dart`); the data port draw (`data_port.dart`). Its other files belong to the superseded V4.1 link layer | §4.2, §11 |
-| `lib/core/link_io/` | The Plane D socket and frame (`d_socket.dart`, `d_frame.dart`, §17); router mappings — UPnP IGD, NAT-PMP, IPv6 pinhole (`port_mapper.dart`, `upnp_igd.dart`, `nat_pmp.dart`, `ipv6_pinhole.dart`, §7.3); the native send shim (§22.4.4). Its other files belong to the superseded V4.1 link layer | §7.3, §17, §22.4.4 |
+| `lib/core/link/` | Primitives the shell uses: the Elligator2 binding (`elligator_ffi.dart`) and the link key `link_key = KDF(kNetworkChannel ‖ x25519_ss ‖ mlkem_ss)` (`link_kdf.dart`); the data port draw (`data_port.dart`) | §4.2, §11 |
+| `lib/core/link_io/` | The Plane D socket and frame (`d_socket.dart`, `d_frame.dart`, §17); router mappings — UPnP IGD, NAT-PMP, IPv6 pinhole (`port_mapper.dart`, `upnp_igd.dart`, `nat_pmp.dart`, `ipv6_pinhole.dart`, §7.3); the native send shim (§22.4.4) | §7.3, §17, §22.4.4 |
 | `lib/core/config/` | Beta/live network-channel separation (`network_channel.dart`); the built-in relay list for external address records (`rendezvous_relays.dart`) | §11.9 |
-| `lib/core/sync/`, `lib/core/rendezvous/`, `lib/core/field/` | The rest of the superseded V4.1 layer: reconciliation, entry records, Nostr entry source, tag derivation. No new delivery code goes here; what the calls and the service still read from `sync/` (`entry_record.dart`, `cover_stream.dart`) is named at its user | — |
 
 The durable-object class (§16.0) has no module yet (Appendix C).
 
@@ -10297,7 +11523,7 @@ assembly without a compression step would only surface at runtime.
   one. This is a property of the Dart VM, not of the Cleona network
   layer. See §27.
 
-*(E-60 decides §22-O-4 in favor of (b): addresses that travel between
+*(E-60: addresses that travel between
 nodes have **one** format in **one** module — the address entries of
 cover and board (`mycelium/lib/address_entries.dart`, §5.5, §11.8a),
 which write every address with the codec of the card (§15.2).)*
@@ -10356,8 +11582,7 @@ delivery guarantees of §7–§9 and is impermissible.
 abstract class ICleonaService {
   /// Sends ONE sealed payload for this user. Where it exceeds a single
   /// cell it travels as split pieces under the SAME seal (§20, split
-  /// bound 32 KB); a capsule-bearing first-of-day message always does
-  /// (§4.3). All of the recipient's devices share the inbox_key and
+  /// bound 32 KB). All of the recipient's devices share the inbox_key and
   /// receive the same cells (§14.2).
   ///
   /// How the payload actually reaches the recipient is described in §7
@@ -10391,14 +11616,28 @@ its own (§9).
 
 **Media and delivery state.** The announce cell for a media message
 carries the same four states as any other cell (§9.1). The running
-transfer itself is a parallel `TransferPhase`
-(`negotiating` → `streaming n %` | `seeding n %` → `available`), shown as
-progress and never folded into the delivery state — a running stream is
-not itself `resting` or `inTransit` in the message sense. `delivered`
-flips only on the acknowledgement of the announcement, sent once the object decodes (§9.4); `failed` covers every reason
-of §9.4, and a file that a later message found incomplete. The announce travels with
-`TTL = TTL_media`, so preview and blocks die together; the state that
-produces follows the four in §9.1.
+transfer itself is a parallel `TransferPhase` — at the sender
+`negotiating` → `streaming` | `seeding` → `available`, at the recipient
+`negotiating` (lane 2) → `collecting` —, shown as progress and never
+folded into the delivery state — a running stream is not itself
+`resting` or `inTransit` in the message sense. Progress is counted in
+parts, "x of y": stripes (§9.4), the unit of the reason "incomplete
+(x of y stripes)". At the recipient on lane 3 it is the pieces held,
+counted in stripes — seven pieces make one, and no stripe counts more
+than seven, so pieces that arrive spread over many stripes count at
+once —, on lane 2 the stripes complete; at the sender the pieces handed
+over, counted in stripes; both ends show the same y. It is reported at
+most once per whole percent or change of phase. A surface that shows a
+running transfer only later (it opens, the identity is switched, its
+connection to the service returns) shows the current count at once, not
+from the next change. The line goes when the transfer failed or, at the
+recipient, when the object is complete. An inline object (lane 1)
+arrives as one message and shows no progress. `delivered` flips only on
+the acknowledgement of the announcement, sent once the object decodes
+(§9.4); `failed` covers every reason of §9.4, and a file that a later
+message found incomplete. The announce travels with `TTL = TTL_media`,
+so preview and blocks die together; the state that produces follows the
+four in §9.1.
 
 **What the signature does not know.** Contacts are never addressed per
 device: a contact gets **one** delivery, and the device of the recipient
@@ -10439,7 +11678,7 @@ described in §7 and §8. It follows that:
   UserID (§14): it deposits once per other own device under that
   device's value (§14.7).
 
-**Decided (§22-O-1 = (b), restricted to one's own devices):** a single
+**Restricted to one's own devices:** a single
 own device can be named for per-device payloads (§14.6.1 step 4, Type 16);
 contacts are never addressed per device (§14.2).
 
@@ -10594,20 +11833,48 @@ native libs (jniLibs arm64-v8a + x86_64, `scripts/build-android-libs.sh`)
 what the code does:**
 
 - The delivery layer binds a **wildcard socket per address family it
-  has** on the data port and listens unconditionally —
-  `mycelium/lib/wire.dart:107–125` (`Wire.open`, `RawDatagramSocket.bind`
-  on `anyIPv4`; IPv6 only where a usable address exists, `:135–162`),
-  `listen` subscribes both sides (`:229–235`, `_Side.subscribe`
-  `:311–317`); the node opens it at start
-  (`mycelium/lib/node_helpers.dart:232`).
-- There is **no platform branch on receive.** `mycelium/lib` contains
-  no `Platform` check. The one platform branch at the socket is the
-  native send path on Windows (`wire.dart:273–282`,
-  `NativeSendPath.usesNativeSendPath` = `Platform.isWindows`), which
-  sends only; receiving stays on the socket. The platform branches of the
-  seam (`lib/core/service/mycelium_seam.dart:479–509`, `:553`) set the
-  bulk-cache size and class, the metered default and whether the node's
-  own cover carries update pieces — none of them on receive.
+  has** on the data port and listens unconditionally — `Wire.open` in
+  `mycelium/lib/wire.dart` (`RawDatagramSocket.bind` on `anyIPv4`; IPv6
+  only where a usable address exists), `Wire.listen` subscribes both
+  sides (`WireSide.subscribe`, `mycelium/lib/wire_side.dart`); the node
+  opens it at start (`socketBuild`, `mycelium/lib/node_helpers.dart`).
+- **No platform is excluded from receiving; the one case in which a
+  platform drops an address family is named below.** The platform checks
+  of `mycelium/lib` are a closed set, and each is named here with its
+  reason:
+  - the native send path on Windows: `dartSendForbidden`
+    (`mycelium/lib/wire_family.dart`; `NativeSendPath.usesNativeSendPath`
+    = `Platform.isWindows`) forbids sending to IPv6 over Dart's own
+    socket; the native side is opened in `WireSide` (`wire_side.dart`),
+    and `wire.dart` sends through it instead of Dart's socket. Receiving
+    stays on the socket, with one consequence (§22.4.4, §27): where the
+    native IPv6 side does not open, the IPv6 socket is not kept
+    (`wire.dart`), because Dart's own socket must not send to IPv6 there —
+    a family the node cannot send on is not served at all, and the node
+    speaks IPv4. A Windows host with IPv6 only and no native IPv6 side
+    therefore receives nothing on the data port;
+  - the reading of "no route" (`_noRoute`,
+    `mycelium/lib/wire_target.dart`), per platform because the operating
+    systems report the same condition under different error numbers;
+  - the `reusePort` option of the neighbour-search sockets on 41341
+    (`reusePortAsked`, `mycelium/lib/neighbours_channel.dart`), left off
+    on Windows and Android, where the Dart VM does not set it and only
+    prints a line per bind; the socket is the same with and without it;
+  - the path separator of the update's partial state on disk
+    (`update_assembler.dart`, `update_partial.dart`) — file-system
+    syntax, not a branch of behaviour.
+  Not a check, and not in this list: behaviour recognised by its failure
+  (the "address in use" numbers of all platforms in `wire_port.dart`, the
+  §7.2 fallback in `neighbours_listener.dart`), and the platform-specific
+  code behind `lib/core` that `mycelium/lib` calls (native libraries,
+  router discovery). Every other platform decision is taken in the seam
+  and handed in. The platform checks of the seam
+  (`lib/core/service/mycelium_seam.dart`, `_mobile` and
+  `attachUpdateToService`) set the bulk-cache size and class, the metered
+  default and whether the node's own cover carries update pieces — none
+  of them on receive. A new platform check in `mycelium/lib` is either
+  added to this list with its reason or taken in the seam; rule 5 of
+  `scripts/check-mycelium-rules.sh` holds the list.
 - The foreground service keeps the process — and therefore the bound
   socket — alive with the activity closed (§12.6), and a timed wake lock
   keeps the CPU awake for arriving packets (§23.2).
@@ -10736,7 +12003,8 @@ neighbours, so the failure names its cause instead of a timeout.
 
 ### 22.8 Notifications, Sounds, Vibration
 
-Incoming messages pass through five suppression layers; they are checked
+Incoming messages, and reactions to the user's own messages (see "A
+reaction" below), pass through five suppression layers; they are checked
 in this order, and the first hit suppresses:
 
 - **L1 — active conversation:** the chat the user currently has on screen
@@ -10747,8 +12015,10 @@ in this order, and the first hit suppresses:
   channels: off); defaults apply to newly created conversations and are
   overridable both per conversation and as a global default per type.
 - **L3 — first collection** (see below).
-- **L4 — debounce:** at most one notification every 2 s per conversation
-  — protection against group burst storms.
+- **L4 — debounce:** at most one sound every 2 s per conversation,
+  messages and reactions together — protection against group burst
+  storms. A reaction within the 2 s still gets its line in the reaction
+  notification, silently.
 - **L5 — Android app-resumed gate:** if the app is in the foreground
   (`_isAppResumed`), the system banner is suppressed, but not the
   in-app sound/vibration.
@@ -10758,8 +12028,9 @@ vibration while the app is in the background; in the foreground only
 the app plays them. On the desktop the notification is silent and
 Cleona plays its own sound (D-116).
 
-Tapping a message notification opens its conversation; the batch
-notification opens the app.
+Tapping a message notification, and on Android and iOS a reaction
+notification, opens its conversation; the batch notification opens the
+app.
 
 Below these lie the platform gates outside Cleona's control (system DND,
 notification-channel settings, POST_NOTIFICATIONS on Android 13+), as
@@ -10768,25 +12039,29 @@ well as the rule that notifications are held back during an active call.
 **What a system notification shows.** The same on every platform: the
 sender's display name as its title and the beginning of the message —
 at most 100 characters — as its text; for media and files, the kind or
-the file name in place of the text. A reminder shows the event's title
-and how long until it starts. The text is handed to the
-platform's notification service and to nothing else: it is not written
-to a log, and it is not passed as an argument of a process, where every
-local user could read it.
+the file name in place of the text. A reaction shows the reacting
+person's display name as its title and, as its text, the reaction and
+the beginning of the user's own message it concerns — at most 100
+characters, for media and files the kind ("reacted 👍 to: …"). A
+reminder shows the event's title and how long until it starts. The text
+is handed to the platform's notification service and to nothing else: it
+is not written to a log, and it is not passed as an argument of a
+process, where every local user could read it.
 
 **A notification without content.** One setting, device-wide and off
-by default, reduces every message notification to the fact that a
-message arrived — no sender, no text, no file name — every
+by default, reduces every message notification and every reaction
+notification to the fact that a message arrived — no sender, no
+person, no reaction, no text, no file name — every
 invitation to a group or channel to the fact that an invitation
 arrived, and every reminder to the fact that a reminder is due. A call
 keeps showing the
 caller's name. The reason for the setting: what is handed to the
 platform's notification service is readable by every application the
 user has granted notification access, by a paired watch, and on the
-lock screen. On Android a message notification is additionally marked
-private (`VISIBILITY_PRIVATE`), with or without the setting: a locked
-device then shows it without sender and text wherever the system is
-set to hide sensitive content.
+lock screen. On Android a message or reaction notification is
+additionally marked private (`VISIBILITY_PRIVATE`), with or without the
+setting: a locked device then shows it without sender and text wherever
+the system is set to hide sensitive content.
 
 **L3 in detail.** A message can arrive at any age — up to 14 days
 resting at the sender (§9.3), up to 7 days in a post box (§8.2), and
@@ -10799,12 +12074,44 @@ transition `searching`/`connecting` → `ready`: a bundled batch
 notification instead of N individual sounds. Every subsequent collection:
 individual notifications, regardless of the message's age.
 
-**Bundling rule (§22-O-2, decided D-124):** the first collection after a
+**Bundling rule (D-124):** the first collection after a
 start reports one batch notification ("N new messages in M
 conversations"); every later collection reports individually. The same
 on every platform; on iOS it also covers a start of the app in the
 background, where the running services report and the native side only
 sets the badge.
+
+**A reaction.** When a contact or a member reacts to one of the user's
+own messages — a new reaction or one that replaces the person's earlier
+one — the device notifies as for a message in that conversation: quiet
+hours, the master mute and the layers L1, L2, L4 and L5 apply, and it
+rings and vibrates like a message of that conversation. A reaction to
+someone else's message, a reaction from the user's own identity and a
+reaction taken back notify nobody. One switch, on by default, switches
+reaction notifications off; it is a setting of the identity and holds on
+every own device (§14.7, Type 8). A conversation whose notifications are
+off notifies no reaction either. A reaction does not count as unread and
+moves no badge. Each conversation has one reaction notification of its
+own beside its message notification, in the same group: it lists every
+reaction not yet seen, one line each (on iOS one notification each,
+stacked with the conversation; on the desktop the newest replaces the
+one before). A reaction within the 2 s of L4 adds its line silently. A
+removed reaction leaves the list, silently; when none is left, the
+reaction notification goes. Opening the conversation removes it. A
+change of the badge leaves it: on iOS a badge of 0 removes the message
+notifications only, and on Android a reaction notification that the
+system removed with its group is set again, silently. Opening the
+conversation on one own device sends the read on the own line (§14.7,
+Type 5) also when only reactions were not yet seen, and the other own
+devices remove their reaction notification of that conversation; on the
+desktop neither taking back nor reading removes it, as with a message.
+Each own device notifies a mirrored reaction (§14.7, Type 18) like a
+received one. A reaction that arrives in the first collection after a
+start is neither counted for the batch notification nor notified (L3).
+In a private channel, and in a group whose reactions its owner counts
+(§16.2.4, §16.2.5), no reaction notifies: there nobody is shown who
+reacted. After a restart of the service the list starts empty; a
+notification still shown goes at the first opening of its conversation.
 
 Ringtones (6 predefined sounds plus a custom file; the same sound pool
 for call ringtone and message sounds), per-conversation settings, global
@@ -10887,11 +12194,6 @@ exist in all 34 locales (§24).
 
 | # | Topic | Options |
 |---|---|---|
-| ~~§22-O-1~~ | ~~Whether a device-addressed send is needed to reach a single device (§22.5.2)~~ | **Decided: (b), restricted to one's own devices** (§22.5.2): a single own device can be named for per-device payloads (§14.6.1 step 4, Type 16); contacts are never addressed per device (§14.2). The own-device line: §14.7 |
-| §22-O-2 | Bundling rule for the first-collection notification (§22.8) | **decided (D-124):** (a) one batch notification per first collection |
-| ~~§22-O-3~~ | ~~Text of the Android foreground notification (§22.9)~~ | **Decided: (a)** three fixed texts, followed by the connection kind (§22.9) |
-| ~~§22-O-4~~ | ~~Whether the entry cascade carries a bundled entry-record format as its own module (§22.4.4)~~ | **Decided by E-60 in favor of (b):** one format in one module for addresses that travel between nodes — the address entries of cover and board, written with the card's address codec (§5.5, §11.8a, §15.2; §22.4.4) |
-| ~~§22-O-5~~ | ~~Directory name of the device-identity module (§22.4.2)~~ | **Decided:** no module of its own; the files live in `lib/core/identity/` and `lib/core/crypto/` (§22.4.2) |
 | §22-O-6 | Whether `Eingang` carries the roster version (membership version + roster hash) (§22.5.3) | (a) no — the deterministic `K_AB` derivation from the roster pubkeys already answers the membership question (§14); (b) yes, as its own field. Today, five places read it. Decision deferred to open work (Appendix C) |
 
 ---
@@ -11118,9 +12420,10 @@ OPEN K23-2).
 | Observer | Sees |
 |---|---|
 | ISP / global passive attacker | Poisson-timed packets of one size (§5.2) to the node's neighbours, and on ladder steps 1 and 2 to the recipient itself (§7). The first hop of every packet is visible, beyond it not to whom (§3.5). The open set holds up to three contacts' devices (§5.2), so the observable graph contains part of the social graph |
-| Network insider | Nothing pollable **about persons** — no liveness record, no state on a third party's identity, no search quantity derivable from a pubkey. **Exception, honestly:** the public object space (§16) is enumerable — role registrations, directory entries, cases, verdicts, CSAM consumption objects (the durable-object class, §16.0). It counts **pseudonyms, not persons**, and contains no addresses; the link to the main identity is published nowhere — system-channel reports are signed by a report pseudonym and carry no identity key; in beta builds only, a report also names its author's UserID (§16.7) |
+| Network insider | Nothing pollable **about persons** — no liveness record, no state on a third party's identity, no search quantity derivable from a pubkey. **Exception, honestly:** the public object space (§16) is enumerable — role registrations, directory entries, reports, case heads, cases, votes, verdicts, closures, CSAM consumption objects (the durable-object class, §16.0). It counts **pseudonyms, not persons**. It contains the witness keys of holders that attested an object, each never changing, with the minute of acceptance (§16.0), and the keeper addresses of every public channel (§16.3) — as a rule the desktops of its owner and admins (RL-4); the link to the main identity is published nowhere — system-channel reports are signed by a report pseudonym and carry no identity key; in beta builds only, a report also names its author's UserID (§16.7) |
 | Neighbour (§11.8) | The packets of its own shell link with the node — cover and real alike, 1200 B each — with their times and number; as forwarder on step 3 a code and opaque bytes (§8.1); as holder the sealed deposits under day values, the address that leaves each and the address that collects it — a collector asks for up to seven day values in one question, so the holder links those values to one collector (§8.2); as bulk holder the fragments of a transfer and the addresses that place and collect them, both ends of that transfer (§9.4, B-29). A **fixed neighbour** — a contact's device (§5.2) — thereby learns when and how much the node sends and receives. Not: content, authorship, the recipient behind a code |
-| Keeper of a group or channel on the shared key (§16.2.5) | a channel value that changes every day and with every generation, the times of its deposits and their number per author key, and the number and addresses of the devices that collect under it (RL-3). Not: content, the group or channel, who is a member — unless the keeper is a member itself, which then also sees the addresses of the other readers |
+| Keeper of a group or channel on the shared key (§16.2.5) | a channel value that changes every day and with every generation, the times of its deposits and their number per author key, and the number and addresses of the fixed neighbours through which members collect under it — a member's own address where it deposits a post and where a member of an earlier 4.2 version collects directly (RL-3). Not: content, the group or channel, who is a member — unless the keeper is a member itself, which then also knows the group or channel; of a public channel it knows the channel and reads its posts, since anyone computes its channel values from the directory entry (§16.3) |
+| Fixed neighbour relaying a collection (§8.1) | that and when its own device collects under a channel value, and the keeper's address. Not: content, the group or channel — except for a public channel, whose channel values anyone computes from its directory entry (§16.3): there the fixed neighbour knows which channel its device reads and can read the posts it relays |
 | Malicious contact | What every contact holds: the node's addresses from its invitation data (§7.1), its current fixed neighbours (§9.2), and its day public keys for the next 31 days (§8.2) — it can leave post under the node's day values, not collect or delete it. Leaving costs a proof of work, and at most 100 packets per day value are held (§8.2, §20.2). The day keys derive from the current signing key, so an Emergency Key Rotation takes them away (§4.5.4, §8.2) |
 | Confiscator | What the device holds for others: sealed packets with no key reference — post-box packets not yet collected and media fragments, none older than 7 days (§8.2, §9.4, §21.8) |
 
@@ -11152,11 +12455,11 @@ device can read is not a leak of the design and is stated in §23.10.
 | # | Leak | Against whom | Why it remains | Mitigation |
 |---|---|---|---|---|
 | RL-1 | **Neighbour graph** — who exchanges packets with whom, when, and how much | ISP, global passive observer | Without an observable channel there would be no network | Cover makes real and filler packets inseparable (§5.2); beyond the first hop it is not visible to whom a packet goes (§3.5). **Honestly:** up to three of the four places of the open set are contacts' devices (§5.2) — a contact's device cannot be bought with servers (§10.2), and the price is that the link to it is part of the observable graph |
-| RL-2 | **Public object space is enumerable** — role registrations, directory entries, cases, verdicts, CSAM consumption objects, system-channel reports and their +1 entries (durable-object class, §16.0, §16.7) | every network participant | Moderation without enumerable evidence cannot be audited | Counts **pseudonyms, not persons**; no addresses; the link to the main identity is published nowhere (§16.7) |
-| RL-3 | **Readership of a group or channel on the shared key at its keepers** (§16.2.5) | the keepers | Members that were off must find the posts somewhere, and there is no server | The value changes every day and with every generation; keepers are taken from the desktops of owner and admins first, then of other members, then the owner's fixed neighbours, so a group or channel stays with its own members where it can; a keeper sees no content and no identity. **Honestly:** a keeper counts the readers and sees their addresses; a keeper that is a member also knows which group or channel it is. Groups and private channels on pairwise legs are free of this |
-| RL-4 | *withdrawn with the tag layer; public channels are not restated (Appendix C)* | | | |
+| RL-2 | **Public object space is enumerable** — role registrations, directory entries, reports, case heads, cases, votes, verdicts (plausibility verdicts included), closures, objections, CSAM consumption objects, system-channel reports and their +1 entries (durable-object class, §16.0, §16.7) | every network participant | Moderation without enumerable evidence cannot be audited | Counts **pseudonyms, not persons**; the only addresses it contains are those of public channels' keepers (RL-4), never a reporter's or a juror's; attestations carry a witness key and a minute, no address (§16.0); the link to the main identity is published nowhere (§16.7) |
+| RL-3 | **Readership of a group or channel on the shared key at its keepers and at the readers' fixed neighbours** (§16.2.5, §8.1) | the keepers; a reader's fixed neighbour | Members and readers must find the posts somewhere, and there is no server | The value changes every day and with every generation; keepers are taken from the desktops of owner and admins first, then of other members, then the owner's fixed neighbours, so a group or channel stays with its own members where it can; a keeper sees no content and no identity; a reader collects through its own fixed neighbour, so the keeper sees the neighbour's address, not the reader's. **Honestly:** a keeper counts the fixed neighbours that collect and sees their addresses — several readers behind one fixed neighbour count once, a member of an earlier 4.2 version collects directly and is seen, and a member that posts deposits directly and is seen with its author key; a keeper that is a member also knows which group or channel it is; a reader's fixed neighbour learns that and when its device collects under a value, and from which keeper; for a public channel, whose channel values anyone computes from its directory entry, keeper and fixed neighbour know which channel it is. Groups and private channels on pairwise legs are free of this |
+| RL-4 | **Public channels and moderation objects are readable by anyone** — a directory entry publishes its channel's reading material, so whoever fetches it reads the channel (§16.3), its keeper list, as a rule the addresses of the desktops of the owner and the admins (§16.2.5), and the publisher pseudonyms of its admins; the holders a directory entry, a resolution object or an objection is deposited with see the owner's or admin's address (§16.5, §16.4 "The objection"); every attestation publishes a witness key that never changes and the minute of acceptance, so that many objects give a trace of when one device accepted what (§16.0); an individual-post report names the post it reports (§16.4); a registration, report or consumption object fed in alone shows its first holder its origin (§16.5 "young network"); a juror's device carries its own vote ahead of other objects, so the first cover packets after a vote carry it more often than chance would; whoever attributes the first sighting of a vote to a node knows that node as a drawn juror and how it voted — the vote is in the object (§16.4, §16.5) | every network participant | A public channel is public by intent, and its readers must find its keepers; moderation without enumerable evidence cannot be audited; the attestation is the anchor against backdating; a vote must arrive within the juror timeout | Readers collect through their own fixed neighbour (RL-3); posts in a public channel are signed by author keys, not identity keys (§16.2.5); attestations carry no address (§16.0); small objects are fed in through the cover stream without attestations, and all but votes bundled (§16.5) |
 | RL-5 | **First contact** — the invitation data name the issuer's addresses, an invitation neighbour and relays (§15.2), so whoever holds an invitation knows where the issuer was reachable when it was issued; a request is left under the invitation's own value (§15.1) | any holder of the invitation | First contact with no shared secret at all cannot be established anonymously | Every invitation has its own key pair (§15.2); validity at most 90 days, revocation (§15) |
-| RL-6 | *not built with stage 2 of recovery (§13.4, Appendix C)* | | | |
+| RL-6 | **A distress call tells whoever holds the identity's founding key that the identity is recovering** — since when, and the addresses of the fixed neighbours its post lies with; the holders a call is deposited with see the depositing device's address and that it deposited a call, not whose; calls of several identities deposited from one device at one time can be linked to that device (§13.4) | contacts, co-members of groups and channels, anyone who fetched the identity's key bundle from one of its invitations (§15.1); the first holders | Contacts must find the call without knowing where the recovering device is, and the device knows none of them | Tag and body depend on the founding key and a salt drawn per call: without that key a call is random bytes; it names no address of the device itself and no publisher key; it lives 31 days and is not renewed (§13.4.6) |
 | RL-7 | **Plane D discloses IPs** — per call to the other party, in a group call only to participants that are contacts with call consent and never to one that is not (§17.7), and to the volunteer on relay opt-in (§23.6 second table); **for media streams (§17.6) only to the volunteer, never to the other party**. The volunteer sees both addresses, the transfer's duration and its approximate size — bounded per transfer by the relay size cap `C` (§9.4) | call partner, relay volunteer, group-call broker (learns that two participants hold no media pair) | Real time without a direct connection does not exist | Calls: consented, per-contact togglable (on unless switched off), revocable, labeled in the UI. Two participants of a group call that are not contacts with call consent hear each other only through a broker or the tree, or are told that nobody connects them. Media streams: every always-on node volunteers without a switch (§17.6); the sender's consent per file (§24.4.5) names it. **Honestly:** revocation does not take back an already-seen address |
 | RL-8 | **Data-saving mode makes the node distinguishable** — a reduced cover share is visible from outside (§24.4.2, §5.4) | ISP, neighbours | Whoever sends less looks different | Never automatic, only user-chosen, as a **visible state** with a named consequence (§24.4.2) |
 | RL-9 | **A malicious contact knows where the node's post lies** — its day public keys for the next 31 days and its current fixed neighbours (§8.2, §9.2) | accepted contacts | A contact must be able to leave post for an absent node, and to know with whom | It can leave post, not collect or delete it (§8.2); a deposit costs a proof of work and at most 100 packets per day value are held (§20.2); an Emergency Key Rotation takes the day keys away (§4.5.4) |
@@ -11169,20 +12472,12 @@ device can read is not a leak of the design and is stated in §23.10.
 | RL-16 | **Captive portal — no way out at all until a human logs in.** Before the portal conditions are satisfied, the enforcement device of a hotel, airport, or guest network discards everything except traffic to the portal (RFC 8952). Every stage of §11 fails, and no port, transport or disguise changes it; the node has no outbound path even though the platform reports a connected network | operator of a guest network — not necessarily an adversary; this is the ordinary case | Cleona cannot satisfy the portal conditions: they require a human at a browser. An automated login would be credential handling for a third party's network | Not solvable, but **nameable**: `searching` carries the reason (§22.7), worded as a possibility rather than a diagnosis, because the signal cannot distinguish captivity from a hard block. Detection uses **no external contact** — an external probe URL is rejected (no-fixed-point property, and it would disclose that this device is online). RFC 8910 (portal URL via DHCP/RA) is the clean refinement and is left open |
 | RL-17 | **The update fetch reveals the installed version** — a node that still lacks pieces asks an always-on holder for one object (a delta from V-1, one from V-2, or the full binary), so the holder learns how many releases behind it is (§26.6.1) | the holder asked | The fetch path may not depend on cover (§3.1), and a request that names nothing cannot be answered | Only while an update is incomplete; the holder sees the requester's address as any neighbour does, and a version lag, nothing more |
 | RL-18 | **The search call names the identity sought** — the identifier travels in the clear on the local segment, and the answer tells every listener at which address that identity runs (§7.2) | every listener on the local segment | A call that finds an identity on the segment must say which one it looks for | Sent only when a send has no way (§7.2), with the repeats of §11.3a, then silence; the neighbour call carries no identity identifier and a node identifier drawn anew at every start, so ordinary neighbour finding discloses no identity |
-| RL-19 | **A deposit and a fetch reveal who sends and who reads a system channel** — the holder a report is deposited with learns from which address it came and reads it (it is public); a node that names an identifier learns from the fetch that the fetching node holds or reads that channel; an observer of the line sees the fetch as a burst of packets outside the Poisson stream (§16.0, §16.7) | the holder, the naming neighbour, an on-path observer | A report nobody can be given cannot be published; an object nobody asks for cannot be read | The report is signed by a pseudonym, not the identity (§16.7); holders are non-contacts first and contacts only fill up, and the preview names a contact in one line; the fetch names a channel and an object, never a person, as the update fetch names a version (RL-17); in idle nothing is fetched |
+| RL-19 | **A deposit and a fetch reveal who sends and who reads a system channel or the moderation channel** — the holder a report, case, verdict, directory entry or resolution object is deposited with learns from which address it came and reads it (it is public); a node that names an identifier learns from the fetch that the fetching node holds or reads that channel; a phone fetches a full case only when its own pseudonym was drawn in it, so the node that named the case learns that the phone holds a drawn juror (§16.4 "The case head"); an observer of the line sees the fetch as a burst of packets outside the Poisson stream (§16.0, §16.7) | the holder, the naming neighbour, an on-path observer | A report nobody can be given cannot be published; an object nobody asks for cannot be read; a phone cannot hold every case | The report is signed by a pseudonym, not the identity (§16.5, §16.7); holders are non-contacts first and contacts only fill up, and the preview names a contact in one line; the fetch names a channel and an object, never a person, as the update fetch names a version (RL-17); in idle nothing is fetched |
 
 **The KEX gate is a structural property:** whoever cannot compute a tag
 never reaches the recipient (§4, §10.1, §15). There is no protocol level
 at which a message from an unknown sender first arrives and is then
 dropped.
-
-**Declared crypto deviation:** the **distress call** (§13.4.3) is signed
-**Ed25519-only**, even though the architecture requires hybrid signatures
-for continuity documents. A classical break of this signature buys the
-attacker response traffic and prekey discard, not data access — the
-confidentiality of the responses rests on the KEM sealing. The PQ
-commitment from §23.8 applies to this one message type in correspondingly
-limited form.
 
 ### 23.8 Commitments to the user
 
@@ -11332,41 +12627,37 @@ deliberately **not** specified here. A disguised transport that is not maintaine
 than none — it promises protection it does not hold once DPI rules move.
 Whoever implements it commits to maintaining it.
 
-**Open questions, to be answered before a disguise ships:**
+**Shape, not cryptography (E-75).** Nobody operates the server side of a
+genuine TLS 1.3 handshake. A genuine handshake needs a certificate, a
+certificate needs a name, and a name is a fixed point (no-fixed-point
+property). A self-signed certificate buys almost nothing, since a DPI
+that inspects certificates flags it at once; a real CA certificate per
+node would not be a *network* fixed point — each operator has their own
+— but it binds a node to a registered identity, which is too high a
+price to ask. **The disguise therefore imitates the shape, not the
+cryptography.** What that gives up — networks that pass only genuine TLS
+on 443 — lies beyond the boundary of K23-8 (§23.9.3): 4.2 builds nothing
+on 443. Paying twice for the same boundary buys nothing.
 
-1. ~~Who operates the server side of a genuine TLS 1.3 handshake?~~
-   **Answered (E-75): nobody — the ambition is dropped.** A genuine
-   handshake needs a certificate, a certificate needs a name, and a name
-   is a fixed point (no-fixed-point property). A self-signed certificate
-   buys almost nothing, since a DPI that inspects certificates flags it
-   at once; a real CA certificate per node would not be a *network* fixed
-   point — each operator has their own — but it binds a node to a
-   registered identity, which is too high a price to ask. **The
-   disguise therefore imitates the shape, not the cryptography.** What
-   that gives up — networks that pass only genuine TLS on 443 — lies
-   beyond the boundary of K23-8 (§23.9.3): 4.2 builds nothing on 443.
-   Paying twice for the same
-   boundary buys nothing.
-2. ~~Is imitating QUIC or DTLS realistic without pulling in a library?~~
-   **Answered (E-75): yes, by hand, and a library would be worse than the
-   effort it saves.** Only the visible header shape is rebuilt — no real
-   QUIC. Beyond binary size and foreign attack surface, a library **owns
-   the connection ID**, and a disguise needs that field for a check value
-   of its own that is verified before anything else is interpreted; RFC
-   9000 §7.2 makes the Destination Connection ID the natural place for it
-   (E-69).
-3. Which side selects the transport, and from what signal — a failure
-   counter reproduces an escalation-ladder approach already tried and
-   discarded.
-   **Settled in part:** neither an address record (§11.9) nor an address
-   entry (§5.5) carries a transport field, so the choice is local state on
-   the connecting side, and the receiving side recognises both forms on
-   every packet — the first byte is a hint there, not a decision. A
-   disguise may run on UDP only if a check value under the key already
-   shared with that peer (§11.8.7) sits at a fixed offset in the disguised
-   header and is verified before anything else is interpreted; otherwise
-   it stays on TCP (E-69). What remains open is the disguise itself —
-   questions 1 and 2 above.
+**By hand, without a library (E-75).** Only the visible header shape of
+QUIC or DTLS is rebuilt — no real QUIC — and a library would be worse
+than the effort it saves. Beyond binary size and foreign attack surface,
+a library **owns the connection ID**, and a disguise needs that field for
+a check value of its own that is verified before anything else is
+interpreted; RFC 9000 §7.2 makes the Destination Connection ID the
+natural place for it (E-69).
+
+**The transport is chosen locally (E-69).** A failure counter would
+reproduce an escalation-ladder approach already tried and discarded.
+Neither an address record (§11.9) nor an address entry (§5.5) carries a
+transport field, so the choice is local state on the connecting side,
+and the receiving side recognises both forms on every packet — the first
+byte is a hint there, not a decision. A disguise may run on UDP only if a
+check value under the key already shared with that peer (§11.8.7) sits
+at a fixed offset in the disguised header and is verified before
+anything else is interpreted; otherwise it stays on TCP.
+
+**Open before a disguise ships:** the disguise itself.
 
 **What (b) does not cover.** Option (c) — polymorphism, size and timing
 variation — was **not** adopted, because it does not answer the question
@@ -12091,20 +13382,19 @@ bundle by hand: the sources of §11.8 are the only ones.
 |---|---|
 | **Class occupancy, total** | against the target size (durable-object budget, §21.3) |
 | **Sub-budget: directory + registrations** | occupied / 6 MB |
-| **Sub-budget: verdict and deadline-bound types** | occupied / 2 MB (cases, votes, tombstones, badges, CSAM) |
-| **Sub-budget: rolling** | occupied / 2 MB (dedup counters, Feature Request votes) |
-| **Overflow display (normative)** | Per sub-budget: whether it was trimmed, how many objects, and the **first-acceptance day of the newest objects still held**. §16.0 trims "newest first, ascending by first-acceptance day" — the user must see from which age onward their state was cut off. Without this number the overflow is visible but not interpretable |
+| **Sub-budget: verdict and deadline-bound types** | occupied / 2 MB (case heads, cases, votes, verdicts, closures, objections, appeals, temp-hide objects, quorum proofs, tombstones, consumption objects) |
+| **Sub-budget: rolling** | occupied / 2 MB (reports, resolution objects) |
+| **Overflow display (normative)** | Per sub-budget: whether it was trimmed, how many objects, and the **age (§16.0) of the newest objects still held**. §21.1 trims "newest first, by age" (§16.0) — the user must see from which age onward their state was cut off. Without this number the overflow is visible but not interpretable |
 | **Objects by type** | directory entries, role registrations, open cases, votes, tombstones, badges, CSAM objects, crash fingerprints, Feature Requests |
 | **Per-class index** | number of entries and bytes (§16.0) |
-| **Partition share** | full objects held for the node's own partition |
-| **Class state (per-class state root)** | §16.0: the per-class state root, anti-entropy replicated across relays. The comparison state is displayed, **not** the hash |
-| **Verification state** | "complete" (the root matches with ≥ 2 independent relays in different partitions, §13.4.2/§16.0) / "diverging" / **"verification state unknown"** before the first successful reconciliation with ≥ 2 independent relays. The third state is normative (§16.0): it prevents a node from showing "no badge" where it actually means "I don't know" |
+| **Not held** | number of identifiers the device chose not to hold (§16.0, phone only) |
+| **Class state (state root of the moderation channel)** | §16.0: the state root compared at the edges with the open neighbours. The comparison state is displayed, **not** the hash |
+| **Verification state** | "complete" (the root matched at the last edge with ≥ 2 neighbours whose addresses differ in the `/24` (IPv4) or `/48` (IPv6)) / "diverging" / **"verification state unknown"** before the first such match. The third state is normative (§16.0): it prevents a node from showing "no badge" where it actually means "I don't know" |
 
-**Retention-bounded devices show this section differently.** They do
-not hold the class in full; instead they retrieve directory and badge
-objects on demand (§16.0). For them there are
-no sub-budget bars and no partition share; what is displayed is
-verification state, class state, and the number of objects held locally.
+**Phones show this section differently.** They hold the moderation
+channel in part (§16.0 "Holders"). For them there are no sub-budget
+bars; what is displayed is verification state, class state, the number
+of objects held and the number not held.
 
 ---
 
@@ -12140,6 +13430,29 @@ router settings as a UI workflow when inbound reachability is missing.
 **Normative:** it carries no statement about message delivery — that runs
 outbound (§22.5.2). Its text exists in 34 locales, like all the rest
 (§24).
+
+**When it appears.** The node offers it by itself only at the edges of
+§11.8 (start, network change), never on a timer, and at most once per
+start and device: when it is reachable from outside by no evidence at all
+(§11.8a — no address family found open, no mapping proven, no packet
+arrived unasked), for at least one address family the open check of §8.1
+found the data port not open, and the own router, asked to its end,
+granted no mapping or pinhole (§7.3). It does not offer it over a metered
+connection, nor while the user postponed it ("later", 7 days) or declined
+it ("do not show again"). The node holds the offer until a user interface
+connects. The offer is a notice on the start screen, not a dialog: it takes
+no focus and blocks no input elsewhere; the user opens the assistant from
+it, postpones it or declines it there. The user opens it at any time from the inbound line of the
+dashboard (§25.4) and from the router-mapping switch (§12.7); opening it
+by hand lifts an earlier "later" or "do not show again". Its "check now"
+asks the router again (§7.3) and, for every address family not already
+evidenced open, runs the first open check of §8.1 once more — only on that
+press, never on a timer and never by itself: a forward the user set by
+hand is found although the router reports nothing about it. A press within
+a minute of the last check of that family runs none (the neighbour answers
+`0x48` at most once a minute per device). It reports reachability from
+outside only from evidence (§11.8a) and sends no packet of its own beyond
+that check.
 
 **The connection indicator is not defined here.** It shows the readiness
 state of §22.7, with the number of answering neighbours as a secondary
@@ -12206,8 +13519,8 @@ Two decisions shape it technically:
    manifest is signed, and the binaries travel as fountain blocks over
    the bulk cache held by the always-on tier (E-40, §26.6.1).
 2. **The maintainer key carries signatures exclusively.** It signs the
-   update manifest and controls no network access; the donation targets
-   carry their own key pair (§26.7).
+   update manifest and the donation targets, and controls no network
+   access (§26.7).
 
 The in-app update path is fully specified: signed manifest, fetching the
 binaries from the network's own bulk cache, verification
@@ -12337,8 +13650,8 @@ in the build, and the app verifies the signature via
 `SodiumFFI.verifyEd25519()` (libsodium `crypto_sign_verify_detached`)
 before it displays an address. The donation configuration — address
 plus Base64 signature — lives in `lib/ui/screens/donation_screen.dart`.
-The key pair is its **own** Ed25519 pair, kept permanently offline,
-separate from the update key (E-43, §26.7).
+The key is the Ed25519 half of the maintainer key — the same public key
+the update check uses (D-132, §26.7).
 
 **Normative:** The check is **not optional**, and a negative result
 **hides the address**, instead of merely placing a warning next to it.
@@ -12375,7 +13688,12 @@ Three mechanisms with separate roles:
    continuity proofs, identity anchors" (§4). An update manifest is
    exactly this case: it must still be verifiable when a node catches up
    after months of offline time, and a manifest that could be forged
-   retroactively would be full access to every installation.
+   retroactively would be full access to every installation. The
+   per-platform binary signatures it carries follow the same reasoning:
+   beside the Ed25519 signature `binSig` stands an ML-DSA-65 signature
+   `binSigPq` over the same hash, outside the signed text, so that a
+   reader of an earlier 4.2 version still checks the manifest unchanged
+   (§4.4.3).
 
 The fields `minRequiredVersion` and `minRequiredReason` carry the
 hard-block enforcement (§26.5.4).
@@ -12660,7 +13978,8 @@ the server:
 |---|---|---|
 | `s` | ContactSeed (Base64) | the inviter becomes the new user's first contact (§15) |
 | `h` | SHA-256 hashes per platform (JSON map, Base64) | the new user can verify the downloaded binary |
-| `m` | Maintainer signatures per platform (JSON map, Base64) | each signature covers the raw 32-byte SHA-256 hash of the respective platform — the same signatures as in the manifest |
+| `m` | Maintainer Ed25519 signatures per platform (JSON map, Base64) | each signature covers the raw 32-byte SHA-256 hash of the respective platform — the Ed25519 signatures of the manifest (`binSig`) |
+| `mq` | Maintainer ML-DSA-65 signatures per platform (JSON map, Base64), optional | over the same hashes — the post-quantum signatures of the manifest (`binSigPq`, §4.4.3). Written only when the link leaves the device as text, never over NFC or QR (≈ 5.9 KB per platform); a reader with liboqs requires it where present, the browser assembler and readers of earlier 4.2 versions pass it by |
 | `v` | Version number | platform detection and version mapping |
 | `f` | Fallback URL (optional) | GitHub Release or similar as an external fallback |
 | `z` | Binary sizes per platform (Base64 JSON) | see below |
@@ -12887,13 +14206,13 @@ The distribution path consists of these building blocks:
 
 | Building block | Role |
 |---|---|
-| `UpdateManifest` (`lib/core/update/update_manifest.dart`), `UpdateChecker`, `scripts/sign-update-manifest.sh` | signed version manifest with a hybrid signature (§26.5.2); the fields `dhtBin`/`deltaBin` (Dart `binaryTag`/`deltaBinaryTag`) only mark per platform that an in-network distribution exists — no reader evaluates their value —, plus `minMonotoneSeq`, `binaryHashes`, `binarySignatures`, `binarySizes` |
+| `UpdateManifest` (`lib/core/update/update_manifest.dart`), `UpdateChecker`, `scripts/sign-update-manifest.sh` | signed version manifest with a hybrid signature (§26.5.2); the fields `dhtBin`/`deltaBin` (Dart `binaryTag`/`deltaBinaryTag`) only mark per platform that an in-network distribution exists — no reader evaluates their value —, plus `minMonotoneSeq`, `binaryHashes`, `binarySignatures`, `binarySizes`, and outside the signed text `binarySignaturesPq` (`binSigPq`, ML-DSA-65 per platform, §4.4.3) |
 | `BinaryUpdateManager` (`lib/core/update/`) | checks the manifest, verifies the collected binary against it, cleans up |
 | `updateTargetFor`, `updateBinaryFromObject` (`lib/core/update/update_target.dart`); `bsdiff`, `bspatch`, `delta_format` (`lib/core/update/delta/`) | chooses which object the node collects, full binary or delta (§26.6.2), and turns a collected delta into the full binary, falling back to the full binary if the delta fails |
 | `update_assembler.dart`, `update_partial.dart` (`mycelium/lib/`) | collects the object from the network and keeps the partial state on disk |
 | Fountain content layer | encoding and fetching of the binary blocks via the bulk cache (§9) |
 | `BinaryHttpServer`, `BootstrapWebApp` (`lib/core/update/`) | HTTP path for first installation; the assembler downloads the complete binary (§26.6.5) |
-| `InviteLink`, `InviteLinkService`, `InstallSourceDetector` (`lib/core/update/`) | generate and evaluate the invitation link, choose the update path by installation source; link format open (§26.6.3, OPEN L-4) |
+| `InviteLink`, `InviteLinkService`, `InstallSourceDetector` (`lib/core/update/`) | generate and evaluate the invitation link — the producer names the carrier (text, NFC, QR) and writes `mq=` for text only —, choose the update path by installation source; link format open (§26.6.3, OPEN L-4) |
 | `PhysicalTransferHelper` (`lib/core/update/physical_transfer_helper.dart`) | export/import and verification for physical handover (§26.6.6) |
 | `ForeignBinaryAcquirer` (`lib/core/update/foreign_binary_acquirer.dart`), `Update.foreign` (`mycelium/lib/update.dart`) | foreign-platform fetch for a visitor (§26.6.3): collected from the holders like the update target, own partial state, checked against the manifest |
 | `CleonaService` (`lib/core/service/cleona_service.dart`) | orchestration: trigger the update, provide its own binary, build the availability record |
@@ -12901,15 +14220,19 @@ The distribution path consists of these building blocks:
 ### 26.7 The maintainer key
 
 The maintainer key carries signatures exclusively. There are two
-signatures, and they sit on two separate key pairs:
+signatures, and both are made with the same key:
 
 | Task | Key |
 |---|---|
 | Signature of the update manifest | maintainer key, hybrid-signed (§26.5.2) |
-| Signature of the donation targets | its own Ed25519 pair, kept permanently offline (colder than the update key, which is needed at every release), a second pubkey in the build (E-43, §26.5.1) |
+| Signature of the donation targets | maintainer key, Ed25519 half (§26.5.1) |
 
-The separation of roles limits any compromise to a single capability, and
-fits the threshold roadmap (below).
+One key for both is deliberate (D-132): whoever holds the update key can
+already ship a build with any donation target, so a second key would not
+raise the barrier against that attacker — it would only add a second
+secret to keep. The price is that a compromised key can also re-sign the
+donation targets; the mitigation is the same as for updates, the
+reproducible build (§26.2) and the threshold roadmap (below).
 
 What does not exist is a
 rotation **cascade**: the key alone determines what counts as an official
@@ -13024,10 +14347,14 @@ the files named in the text.
 | **cleona_pow** | `crypto/proof_of_work.dart` | SHA-256 iteration loop in C | **not used.** The proofs of work of 4.2 — a deposit in the post box (§8.2) and a contact request (§15.5.1) — run in Dart over libsodium's SHA-256 (`mycelium/lib/proof_of_work.dart`). The shim has **no protocol consumer**; it stays in the tree unused. |
 | **cleona_voice** | Kotlin/AudioToolbox backends per platform | native OS voice session (AEC/NS/AGC) | voice sessions for calls; no network relevance (§17) |
 | **cleona_video** | `native/cleona_video/` + platform backends | platform hardware video codecs | video codecs for calls; no network relevance (§17) |
+| **libsmb2** | `archive/smb2_ffi.dart` | SMB2/3 client (NTLMSSP, signing, SMB3 encryption AES-128-CCM) | the SMB protocol of the media archive (§21.6) on Android and iOS, which ship no `smbclient` (§27.7). Vendored under `native/cleona_smb/vendor/libsmb2`, pinned at `libsmb2-7.0.0`, built by `scripts/build-android-libs.sh` and `scripts/build-ios-libs.sh`. **LGPL-2.1-or-later** — the only bundled library under it — and therefore shipped as its own dynamic library the user can replace (Android `libsmb2.so`, iOS a dynamic `smb2.framework`), never merged into the static iOS archive. No OpenSSL: AES-GCM is not offered. On iOS the framework is not yet embedded in the app; until it is, SMB there reports that the library cannot be loaded. Not used on Windows (SMB client of Windows, `mpr.dll`) or Linux/macOS (`smbclient`) |
 
-`native/` has seven entries: `cleona_link`, `cleona_net`, `cleona_pow`,
-`cleona_store` (SQLite3 Multiple Ciphers, the message store of §21.4.1),
-`cleona_video`, `cleona_voice`, and `whisper_wrapper.c`. `cleona_link` is
+`native/` has nine entries: `cleona_channel` (a build snippet that
+writes the network-channel file `data/channel` of a desktop bundle),
+`cleona_link`, `cleona_net`, `cleona_pow`, `cleona_smb` (vendored libsmb2
+for the archive's SMB on Android and iOS, above), `cleona_store` (SQLite3
+Multiple Ciphers, the message store of §21.4.1), `cleona_video`,
+`cleona_voice`, and `whisper_wrapper.c`. `cleona_link` is
 built and in the tree: `native/cleona_link/cleona_link.c`, its own
 `CMakeLists.txt`, a `test/` directory, and Monocypher 4.0.3 vendored
 under `vendor/monocypher/`; `scripts/build-ios-libs.sh:340` carries a
@@ -13169,6 +14496,7 @@ Consolidated from §27.3 and §27.4.1 — the project's own entries under
 | `cleona_video` | platform hardware video codecs (§17) |
 | `whisper_wrapper.c` | C wrapper for the whisper.cpp binding (§27.3: `libwhisper` + GGML) |
 | `cleona_link` | Elligator2 encoding of the link handshake (§4) — **built** (E-42, §27.4.1): C shim over vendored Monocypher 4.0.3, Dart side `lib/core/link/elligator_ffi.dart` |
+| `cleona_smb` | vendored libsmb2 (LGPL-2.1) for SMB of the media archive on Android and iOS — its own dynamic library, mobile only (§27.3) |
 
 ---
 
@@ -13232,8 +14560,10 @@ Optional, each for one function: `nmcli`, `tracepath`, `wl-clipboard`/`xclip`
 build time, the rest listed with its code location); AppImage and tar.gz cannot,
 there the app names a missing program when the function is used. The lab
 installs the same list (`scripts/vm/vm-deploy.sh`). **Windows:** the bundled
-`cleona-play.exe` and `cleona-notify.exe` (§22.6). No network relevance.
-**Android/iOS:** no external program; SFTP of the archive runs in Dart (§27.6).
+`cleona-play.exe` and `cleona-notify.exe` (§22.6); SMB of the archive uses
+the SMB client of Windows itself (`mpr.dll`). No network relevance.
+**Android/iOS:** no external program; SFTP of the archive runs in Dart
+(§27.6), SMB through the bundled libsmb2 (§27.3).
 
 ---
 
@@ -13518,7 +14848,7 @@ evidence.
 | Z-13 | **Delivery latency across the ladder** (§7, §8): steps 1–3 resolve while the recipient is online, typically within seconds; step 4 (the post box) delivers only once the recipient returns — there is no fixed upper bound, by design | §7, §8, §9 | L | S | **F** | Honestly measurable only in the field. The lab can see a step fail to resolve, not confirm real-world timing. |
 | Z-14 | **Callability matrix** (foreground 1–3 s, Android/desktop background seconds, device off: no ring and a missed-call message, iOS closed: no calls) | §17.2, §8 | L | | **F** | Lab: signaling state machine `reaching`/RING_ACK, 30-s punch window; a call signal never causes a `0x30` and is not sent again at an edge; "not reachable" after 10 s without `RING_ACK`; the missed-call message reaches a callee who was off; an `INVITE` opened more than 10 s after its arrival does not ring. Field: the times, the 10 s through a fixed neighbour, and the iOS claim |
 | Z-15 | **Ring-signature vote + verifiable class state** | §16.4/§16.7, E-25/E-29 | **L** | S | | Lab: signature correctness, key-image uniqueness, cross-poll unlinkability, inclusion proofs. Remains a **review item** (E-47: external review optional, §23.3) — a test run does not replace a proof |
-| Z-16 | **Prekey pool / forward secrecy**, shared pool under multi-device | §4, §14, E-40(2) | **L** | S | | Lab: consumption, refill threshold, consumption notice as a twin-sync type, discard and refill on lock-out. Simulation: exhaustion under load (B = 16, refill threshold B/2 — E-51, simulator-tunable) |
+| Z-16 | **One-time prekeys / forward secrecy**, shared stock under multi-device | §4, §14, E-40(2) | **L** | S | | Lab: consumption, refill below 8 unused keys, capsule until acknowledged, use within 7 days and retention for 15, a second copy of an opened envelope acknowledged again, discard and round change on lock-out and restore, a 4.2.8 or 4.2.9 peer that receives only the identity form and no batch. Multi-device: an own batch reaches the other devices before it leaves, a peer's batch divided by rank with no key used twice, consumption notices at edges, stage 3 until a changed set is settled, a device of an earlier 4.2 version keeps the identity on stage 3. Simulation: exhaustion under load (B = 16, refill threshold B/2 — E-51) |
 | Z-17 | **Anonymity sets** (how large is the set a sender disappears into) | §23, §4 | | S | **F** | Simulation delivers an upper bound under model assumptions; only the field measurement is load-bearing. Until then, this commitment is carried as **modeled** |
 | Z-18 | **First-contact/invite life cycle:** `exp`, revocation, multi-use with attribution, evicting request buffer | §15, E-28 | **L** | | F | The lab covers the whole cycle; the parameters are fully fixed by E-50/E-51/E-52 (`B₀` = 4 final, request factor) |
 | Z-19 | **Moderation procedure end-to-end** (report → case → jury → verdict → consequence), ≥ 5 jurors, multiple nodes | §16 | **L** | S | | The evidentiary obligation is open — see §28.8 |
@@ -13543,7 +14873,7 @@ The following suites are to be built with AP-5:
 | `smoke_readiness.dart` | L | Z-2, all transitions, independence and family criterion |
 | `smoke_dauerobjekt.dart` | L | type system, proof check, protection rule §16.0 ("an object that describes a third party is unconstructible by the type system" — a **negative test against constructibility**), sub-budgets 6/2/2 MB |
 | `smoke_fountain.dart` | L | rateless codec, k·(1+ε) reconstruction from arbitrary blocks (§26.6.1) |
-| `smoke_link_handshake.dart` | L | Elligator2 + ML-KEM, network-channel separation (Z-11), uniform wire profile (§4) |
+| `mycelium/test/smoke_shell_channel.dart` | L | the shell's link key separates the network channels (Z-11): a shell opened under beta does not open under live; Elligator2 + ML-KEM and the uniform 1200 B profile are covered by `mycelium/test/smoke_shell.dart` |
 | `smoke_ladder.dart` | L | the four-rung ladder (§7, §8) tried in parallel; the first acknowledgement wins and cancels the rest; `SendOutcome {placing, placed, failed}` on `sendToUser` |
 | `gui-66-readiness.spec.ts` | L | readiness in the connection icon, tray, Android notification, network-stats badge (E-41); separate inbound/outbound partner counts |
 | `gui-67-delivery-status.spec.ts` | L | the four states of §9.1 as icons in the bubble; an offline recipient shown as `in transit`, not as an error; retry by click |
@@ -13605,17 +14935,22 @@ run does not replace a proof.
 
 **Z-19 — the moderation procedure end-to-end** (report → case → jury →
 verdict → consequence) with ≥ 5 independent jurors across multiple
-nodes, against a test preset with simulated registry aging (T-5). The
-evidentiary obligation is open. The lab evidence against the T-5 preset
-comes first; the simulation of the jury draw under network size
-follows it and does not replace it. The evidence must
+nodes, in the beta network with its shortened registration ages and
+periods (§16.4 "Beta network") — the lab runs no preset of its own
+(T-5). The evidentiary obligation is open. The lab evidence comes first;
+the simulation of the jury draw under network size follows it and does
+not replace it. The evidence must
 include, per consequence, at least **one** GUI verification per the
 guideline from §28.1: badge visible, channel gone from the youth-safe
 search, jury request clickable in the "Requests" tab.
 
 **Logging requirement (normative):** for Z-19 to be evaluable, the event
 chain (report created → case formed → request drawn → vote cast →
-verdict closed) must be **logged in structured form**. Because delivery
+verdict closed) must be **logged in structured form**: one line per
+event, `MODERATION-EVENT <event> key=value …`, with the prefix defined in
+one place — `report-created`, `case-formed`, `request-drawn`,
+`vote-cast`, `verdict-closed`, and in the same form the events of the
+special procedure of §16.6. Because delivery
 does not confirm receipt to a UI in real time, there is no one you could
 ask whether the request arrived — without a structured trail, the
 procedure leaves nothing checkable behind.
@@ -13624,6 +14959,18 @@ procedure leaves nothing checkable behind.
 in a tightened form: the runner reports the number of participating jurors
 as a number in the report; a run without the minimum juror count is a
 **failure**, not a skip.
+
+**Attestation pairs before the build (normative).** A holder that already
+keeps two attestations of an object meets those of other holders only
+when it fetches the object once more or receives a deposit of it
+(§16.0 "The attestation"); two holders may therefore keep different
+pairs, and so a different age of the object and, for a case, a
+different candidate root. Before the moderation channel is built, the
+simulator (§28.9) measures, per network size and seed, the share of
+holders that keep the same pair of an object and the share of cases
+that become verifiable (§16.4 "Verifiability of the selection"). The
+build waits for that measurement; the lab evidence of Z-19 does not
+replace it.
 
 ---
 
@@ -13743,7 +15090,7 @@ paragraph.
 |---|---|---|
 | **T-2** | **Tolerance bands of the simulation metrics** | Without a band, a metrics run cannot be decided red/green. Proposal: measure first, then set the band — but before its first use as a gate |
 | **T-3** | **Test surface for the identity registry** | The decision has been made (§13.7, E-39 point 4, §13.0, §13.3: HD derivation, one own bundle per identity with index, name and `active`, found by the ascending run — not a network object). **The test surface for the §13 mechanism (derivation, per-identity bundles, the ascending run) still needs to be built** — a pure work item, not an open decision |
-| **T-5** | **Test preset for Z-19** | `ModerationConfig.lab()` sets `identityMinAge=0` for fresh VMs and thereby disables the age rule that the gated-reputation eligibility (§10) makes **central**. Z-19 runs against a preset with **simulated registry aging**, built before the Z-19 lab run. A pure work item |
+| **T-5** | **Registry aging for Z-19** | Decided: no test preset. The beta network shortens the registration ages and the periods of the procedure for every beta device alike (§16.4 "Beta network"), so a lab run reaches a jury and a tombstone within minutes while lab and field stay the same; `ModerationConfig.lab()` and `ModerationConfig.test()`, both with `identityMinAge = 0`, are removed, and so is the switch that selects them at run time. A pure work item |
 | **T-6** | **Golden tests under skin/state extension** | The reference PNGs cover components × skin/mode combinations, and the message bubble × the four delivery states of §9.1 in every skin. A new state icon adds its references to that row |
 | **T-7** | **Field measurement plan** | §22.7 requires measuring and reporting the time to `ready`, §22.6 calls the iOS figure unsubstantiated, Z-17 is a pure field matter. There is **no** measurement plan for the beta network (What is collected? How does it reach the developer without violating §23?). That is the largest unwritten area of this chapter |
 
@@ -13958,10 +15305,10 @@ review knows where to start:
 | Item | Origin | What is to be checked |
 |---|---|---|
 | **Ring-signature vote** (E-25) | §16, maturity box | The jurors' vote runs as a Linkable Ring Signature over the registry pseudonyms. Justified, but not proven |
-| **Verifiable class state** (E-29) | §16, maturity box | per-class state root over the candidate set, inclusion proofs in the case, first-acceptance acknowledgments |
+| **Verifiable class state** (E-29) | §16, maturity box | Merkle root over the candidate registrations of a language, inclusion proofs in the case, attestations (§16.0) |
 | **Convergence of the per-class state roots** (E-35) | §16, maturity box | the per-class state root serves as an anchor against backdating and as a completeness check. "**Convergence of the roots is not proven** — explicit condition" |
 | **Deniability instead of non-repudiation** (E-15) | Decision log | ML-DSA is dropped from message cells; authenticity is carried symmetrically |
-| **FS granularity** (E-16) | Decision log | ML-KEM once per day and contact instead of per message; PQ forward secrecy under CRQC plus device access falls to day granularity. Also the prekey pool (§4) and its multi-device coupling (E-40) |
+| **FS granularity** (E-16) | Decision log | ML-KEM once per prekey batch instead of per message; PQ forward secrecy under CRQC plus device access falls to batch granularity, and to the rotation interval on stage 3. Also the one-time prekeys (§4.6) and the shared stock under multi-device, whose granularity toward an own second device is the interval between two edges (§14.3, E-40) |
 
 As long as no review is in hand, "registry age counts as a strong hurdle,
 not as proof" applies (§16, maturity box).
@@ -14016,7 +15363,7 @@ cheaper.
 
 | Content | Prerequisite | Verification |
 |---|---|---|
-| Keys, HD derivation, seed phrase, identity determinism (Z-10); per-message KEM (X25519 + ML-KEM-768 hybrid); Ed25519 + ML-DSA-65 hybrid sig; **link handshake** (Elligator2 `cleona_link`, §27.4.1, E-42); pairwise secrets (§4, §6); FS re-derivation; prekey pool + multi-device coupling; beta/live network-channel separation (Z-11) | WP-2 (seam) | Smoke: `smoke_per_message_kem`, `smoke_mldsa_derand`, `smoke_key_rotation`, `smoke_seed_phrase_validation`, `smoke_link_handshake` green; Z-10 byte-identical |
+| Keys, HD derivation, seed phrase, identity determinism (Z-10); per-message KEM (X25519 + ML-KEM-768 hybrid); Ed25519 + ML-DSA-65 hybrid sig; **shell handshake** (Elligator2 `cleona_link`, §27.4.1, E-42); pairwise secrets (§4, §6); FS re-derivation; prekey pool + multi-device coupling; beta/live network-channel separation (Z-11) | WP-2 (seam) | Smoke: `smoke_per_message_kem`, `smoke_mldsa_derand`, `smoke_key_rotation`, `smoke_seed_phrase_validation`, `mycelium:smoke_shell`, `mycelium:smoke_shell_channel` green; Z-10 byte-identical |
 
 #### WP-5 — Cover system, reachability, delivery ways, delivery states
 
@@ -14401,17 +15748,17 @@ paragraph.
 | # | Point | Options / status |
 |---|---|---|
 | K31-2 | **The iOS daily cover figure (§5.6) is unsubstantiated for a closed app** and already marked as such in the document (§22.6) | measure once an iOS retention-bounded node runs in the lab; until then, treat it as an upper bound, not an expectation |
-| K31-3 | ~~**Group-call topology** is open across platforms (C-9/C-10/C-11); an overlay multicast tree assumes addressable participants, which the design does not have~~ **CLOSED by §17.7.** The objection held, but not as stated: *inside* a call participants are addressable (address candidates and punch windows, §17.3). What does not scale is the *number* of pairs — 300 at 25 participants, 1225 at 50 — and that is exactly what the threshold in §17.1.1 turns on. Topology is now per plane: control mesh to 25 then star, voice a flat crystal, video a deeper one | §17.7 |
 | K31-5 | **Windows process management.** An always-on node without an inbound port poses its own requirements on scheduled task, PID, and lock files | inventory before WP-5; no known blocker, but unverified |
 
 ---
 
-## 32. Time currency (not built)
+## 32. Time account (not built)
 
 ### 32.0 Status
 
 This chapter records an idea decided in its outline by the owner
-(21.11.2026).
+(21.11.2026) and revised by the owner on 05.12.2026 (unit and price,
+community account, no inheritance).
 **Nothing of it is built, and it takes effect only after 4.2.9.** It
 assigns no packet type, no content byte, no file and no setting, and it
 changes nothing that a 4.2.x node does. It has the lowest priority of
@@ -14421,10 +15768,20 @@ before any build.
 ### 32.1 Purpose and unit
 
 Cleona users can pay each other without a bank and without a currency.
-The unit is **time: one hour is one hour**, whoever works it and
-whatever the work is. Goods are priced freely in hours between the two
-people who trade (six eggs for half an hour). The app converts nothing
-into money, keeps no exchange rate and lets nothing expire.
+The unit is **time: one hour is one hour of a person's life**, whoever
+works it. The unit is not a price. How many hours a good or a service is
+worth — with training, material, tools or land in it — is agreed between
+the two people who trade (six eggs for half an hour), and the app books
+what they agreed. It offers no price table, no average and no rate,
+converts nothing into money, keeps no exchange rate and lets nothing
+expire.
+
+**Booking, not valuation.** The time account records payments; it values
+nothing. How a good is valued in hours, how land, a house or inherited
+property enters such a valuation, and which share of it is someone
+else's time, is a matter for the people who trade and their community.
+An independent calculation aid can help them (Z-7); none of it is built
+into the app.
 
 **Rejected:** promissory notes in euro (the owner does not regard a
 currency as safe); goods as the unit without a common measure
@@ -14437,20 +15794,22 @@ Every identity has one **account**. The account is a **pseudonym**: an
 own key derived from the master seed under its own label and the
 identity's index (§4.5.1), as the report pseudonym of §16.7 is. It
 carries no UserID; the link between account and identity is published
-nowhere.
+nowhere. Besides these personal accounts there are community accounts,
+held by several people together (§32.4a).
 
 An account is a **chain of entries**. Each entry names the account, its
 number `n`, the hash of entry `n − 1`, its kind (pay, receive, lock,
 release) with counterparty and amount, and the new balance. Each entry
 is signed by the account's key with **ML-DSA-65** (§4.4) — the time
-currency is post-quantum from the start, because a forged entry is
-forged money. An entry is about 3.6 KB (3,309 B signature plus
+account is post-quantum from the start, because a forged entry is
+forged time. An entry is about 3.6 KB (3,309 B signature plus
 content).
 
 A payment is two entries: the payer writes "pay", the payee answers
 with "receive", which names the payer's entry. Only the account owner
-can extend their chain. The sum of all balances is zero: every hour in
-credit is an hour someone else is below zero.
+can extend their chain. The sum of all balances, community accounts
+included, is zero: every hour in credit is an hour someone else is below
+zero.
 
 ### 32.3 Credit: running a tab
 
@@ -14497,6 +15856,65 @@ spends the same earned hours once.
 own future minus). With balances that are claims on everyone, ten fakes
 each covering 10 h let a real person buy 100 h of real goods, and the
 debt remains on accounts no one stands behind.
+
+### 32.4a Community account
+
+Several people can hold hours together: a time bank's administration, a
+fund for those who cannot work, a pot for replanting. The app fixes no
+purpose. A **community account** is an account like any other with one
+difference: it has no single owner. It names **n stewards** and a
+**quorum k with k > n/2**, and an entry of the community account is
+valid only with the ML-DSA-65 signatures of at least k stewards, each
+made with the steward's own account key (§32.2).
+
+- **Founding:** the first entry names the stewards' accounts, k and a
+  name, and every founding steward signs it. The community account is
+  identified by the hash of this entry. Like every account it starts at
+  0.
+- **Never below 0:** no one stands behind a community account, so it
+  pays only from free hours. Hours it receives from an account below 0
+  are locked for it as for anyone (§32.3).
+- **Paying in** is an ordinary payment to the community account. Time a
+  valuation names as going to the community is a second payment beside
+  the one to the seller.
+- **Paying out:** a steward proposes an entry and the others sign it; it
+  is an entry once it carries k signatures. A proposal below k is not an
+  entry and books nothing.
+- **Double spending:** because k > n/2, any two sets of k stewards share
+  at least one steward. Two entries `n` with k signatures each therefore
+  need a steward who signed both, and their two signatures convict them
+  as in §32.5. The case of two own devices booking at once (Z-2) does
+  not arise: a proposal waits for its signatures and becomes no entry
+  without them.
+- **Stewards and quorum** change only by an entry of their own kind,
+  signed by k of the current stewards.
+- **Guarantees:** with the quorum, a community account may lock free
+  hours for another account (§32.4), so a community can vouch for a
+  newcomer.
+- **Size:** an entry carries k signatures of 3,309 B each, plus
+  content.
+- **Visibility:** the stewards see every entry of the community account
+  by the stewards' pseudonyms; a payer and a payee see their own
+  payment, as for any account (§32.8).
+
+**A separate object, not a group role and not a channel.** A community
+account is a kind of its own on the basis of §16.0, like the entries of
+§32.6. A group or a private channel may show it and be the place where
+its members discuss a payout; it decides nothing. As part of a group,
+the quorum would follow the chat roles: the owner appoints admins alone
+and the owner role passes on by itself (§16.2.2), so whoever holds the
+group would hold the hours. As a public channel, its entries would be
+readable by anyone (B-11), and every payer would be published, against
+§32.8.
+
+**Why fakes gain nothing here either.** A community account of fakes
+starts at 0, cannot go below 0, and guarantees only free hours that real
+credit put into it.
+
+**Rejected:** a single threshold signature in place of k signatures
+(for ML-DSA only research constructions exist; k ordinary signatures
+need no new cryptography); a community account that may go below 0
+(its debt would rest on no one).
 
 ### 32.5 Double spending
 
@@ -14555,11 +15973,27 @@ The device the owner is using books alone; the others learn of it over
 the own line (§14.2, §14.7). The chain, its newest entry and the
 current locks belong in the recovery bundle (§13.3) — after a
 total loss without them, the owner could sign an entry `n` a second
-time without knowing it.
+time without knowing it. The same holds for every community account
+in which the owner is a steward: its founding entry and newest known
+entry belong in the bundle too (Z-10).
+
+**No inheritance.** Every account starts at 0 (§32.3), and the app
+passes no account on: there is no heir, no transfer at death and no
+will. Whoever wants someone else to have hours pays them while alive,
+as an ordinary payment. When an owner dies, the account stays where it
+stands. Hours in credit can no longer be spent; hours received from it
+while it was below 0 stay locked with those who accepted them (§32.3),
+and a guarantor settles as in §32.4. A community account outlives a
+steward as long as k stewards remain, who then replace the steward
+(§32.4a, Z-9).
+
+**The 24 words.** The account key derives from the master seed (§32.2).
+Whoever holds the 24 words can go on booking on the account; the app
+cannot tell an heir from the owner (Z-8).
 
 ### 32.8 Privacy
 
-The time currency is **pseudonymous, not anonymous**. Visible to
+The time account is **pseudonymous, not anonymous**. Visible to
 the network is how often an account books, not to whom and not how
 much. The payee sees the payer's pseudonym and balance; guarantors see
 only what they cover and a default. Amounts are not hidden: that would
@@ -14594,17 +16028,24 @@ an identity tag (Deo, Libert, Nguyen, Sanders, Asiacrypt 2020).
 | A payee loses at most what they chose to risk | 24-hour lock; tab; trust exception at own risk |
 | Post-quantum | ML-DSA-65 on every entry |
 | No standing traffic | identifiers ride in cover packets; nothing in idle |
+| No one empties a community account alone | k > n/2 stewards sign every entry; stewards change only by the quorum |
+| A community account creates no hours | it starts at 0 and never goes below 0 |
+| The app passes on no account | every account starts at 0; no heir, no transfer at death |
+| The app values nothing | it books what two people agreed; no price table, no rate |
 
 ### 32.11 Open points of this chapter
 
 | # | Point | Status |
 |---|---|---|
-| Z-1 | **Legal position:** transferable digital time credits (crypto-asset or e-money rules in the EU), tax on barter, and wages, which in Germany are to be paid in euro (§ 107 GewO) | to be clarified by a specialist before any build |
-| Z-2 | **Two own devices booking at the same moment** produce two entries `n` — indistinguishable from double spending; the price (both payments on a tab) falls on the owner | rule open |
+| Z-2 | **Two own devices booking at the same moment** produce two entries `n` — indistinguishable from double spending; the price (both payments on a tab) falls on the owner; does not arise for a community account (§32.4a) | rule open |
 | Z-3 | **Smallest unit: one minute**, for now; amounts are whole minutes, so a small purchase need not cost a quarter of an hour | decided |
 | Z-4 | **Scale** beyond a beta network: share rule (§16.7, Appendix C) | open |
 | Z-5 | **Compatibility within 4.2.x:** a new kind must be discarded by older versions without an answer, as §16.0 states for system-channel kinds | at build time |
-| Z-6 | **Application:** account, payment, tab and guarantee in the UI; i18n in 34 languages (§24) | at build time |
+| Z-6 | **Application:** account, payment, tab and guarantee in the UI, and for a community account founding, proposal, signing and change of stewards; i18n in 34 languages (§24) | at build time |
+| Z-7 | **Reference to an independent calculation aid** at §32.1, which helps two people value a good in hours; added once its site is public | open |
+| Z-8 | **Account after death and the 24 words:** whoever holds them can go on booking on the account (§32.7); whether and where the application says so (for example where the 24 words are shown) | open |
+| Z-9 | **Community account:** what happens to its hours when fewer than k stewards remain; whether anyone besides the stewards (for example the members of a group that shows it) sees its entries | open |
+| Z-10 | **Chapters outside 32 not yet aligned** (owner 05.12.2026: this revision changes Chapter 32 only): §13.3 does not list the account chain, its newest entry, the locks and the community accounts of §32.7 among the contents of the recovery bundle; §16.0 does not name entries and community accounts among its kinds; the entry of Appendix C still names only the outline of 21.11.2026 | before build |
 
 ---
 
@@ -14649,12 +16090,13 @@ of the whole design:
 | B-6 | **Closed-network membership fingerprint.** A state running a node can confirm that a captured public key belongs to the network. It reveals membership, not relationships | membership | §11 |
 | B-9 | **Deletion is local.** A deleted message disappears on the devices, not from a neighbour that already forwarded or holds a copy in its post box | forensics | §21 |
 | B-10 | **Calls disclose a conversation.** Real time requires a consented direct channel: an observer sees that two parties are talking, without learning which two | metadata | §17 |
-| B-11 | **Public channels are enumerable.** The tag secret is published, so decoys act as a dilution factor, not as an anonymity set | anonymity | §23 |
+| B-11 | **Public channels are readable by anyone.** The directory publishes each channel's reading material; a reader is hidden from the keepers behind its own fixed neighbour, not from that neighbour | anonymity | §16.3, §23.7 RL-3/RL-4 |
 | B-12 | **Moderation acts on objects, not persons.** No account-level sanction exists to reach for | product | §16 |
 | B-18 | **A published address record is a signed membership artefact.** B-6 priced the fingerprint as "a captured public key can be confirmed to be in the network". A published record is more: addresses, node key and a Schnorr signature under the node's stable record key, readable on public relays by anyone (RL-13), and the age of its oldest record says how long the node has stood (§11.9). Publishing follows reachability, not need (§11.9); a user who switches the external records off withdraws the record and publishes nothing | membership | §11.9, §23.9.2 |
 | B-29 | **A media transfer is a visible, linkable event on lanes 2 and 3.** Stream lane: the volunteer sees uploader IP, downloader IP, duration and approximate size of one transfer. Bulk lane: start, end, rate and approximate size are visible at both egresses, and a holder sees uploader and downloader of the same transfer. In a group transfer the holders additionally see which members collect — a correlation that pairwise legs (§16.2) do not have. Content stays post-quantum sealed on both lanes, because `K_T` is drawn per transfer and travels in the announcement (§9.4). The cover system runs on unaffected | anonymity | §9.4, §17.6 |
 | B-30 | **Offline media needs reachable holders; streamed media needs a volunteer.** Holders are desktops and phones whose address the check of §8.1 found open; a phone behind a closed family holds nothing, and iOS holds only while the application is open. A segment without such holders delivers media only while both parties are reachable, the payload is within the relay size cap `C`, and a volunteer accepts. A sender needs eleven holders — contacts' devices first, desktops before phones among equals — for the bulk lane's failure boundary to hold | availability | §9.4, §17.6, §21.3, §22.6 |
-| B-31 | **A compromised device reads everything.** Software running on the user's device with root or kernel rights reads what the application decrypts, displays and takes as input. It also reads the master seed: at rest the seed is sealed under a key of the device's key store (§4.5.2), but the running application must unseal it, because it computes every key from it and no device key store offers ML-KEM or ML-DSA — and with the seed goes every identity derived from it (§4.5.1). No measure in the application prevents this. §23.10 lists what the application does against software without such rights, and what it deliberately does not do. An Emergency Key Rotation afterwards keeps `K_AB` and the codes on the founding keys (§4.3) | confidentiality | §2, §4.5.2, §23.10 |
+| B-31 | **A compromised device reads everything.** Software running on the user's device with root or kernel rights reads what the application decrypts, displays and takes as input. It also reads the master seed: at rest the seed is sealed under a key of the device's key store (§4.5.2), but the running application must unseal it, because it computes every key from it and no device key store offers ML-KEM or ML-DSA — and with the seed goes every identity derived from it (§4.5.1). No measure in the application prevents this. §23.10 lists what the application does against software without such rights, and what it deliberately does not do. An Emergency Key Rotation afterwards renews the pair secret with every contact that reads the renewal (§4.3 "Renewal of the pair secret"); a holder of the 24 words still reads the next recovery bundle and with it the new parts (§14.10) | confidentiality | §2, §4.5.2, §23.10 |
+| B-32 | **A flood can push distress calls out of the recovery channel.** A holder cannot tell a real call from random bytes of the same form, and a proof of work is no anchor against Sybil identities (§16.5), so a determined attacker can fill the recovery channel; when it is full the oldest call gives way. A contact that was on when a call was named keeps it within hours; a contact away longer comes back by re-contact (§13.5.5). Under ordinary load the channel does not fill | availability | §13.4.6, §16.0, §21.3.1 |
 
 ## Optional points
 
@@ -14690,12 +16132,13 @@ is measurement and build work:
   that take the stream lane at that cap — none of these change the
   design; each calibrates a figure already named at its own chapter,
   not here.
-- The moderation evidence Z-19 in the lab (§28.8): first the T-5 preset
-  with simulated registry aging is built (§28.11); then the procedure
-  runs end to end — report → case → jury → verdict → consequence — with
-  ≥ 5 independent jurors across multiple nodes, the structured event
-  trail of §28.8 and at least one GUI verification per consequence. A
-  run below the minimum juror count is a failure, not a skip.
+- The moderation evidence Z-19 in the lab (§28.8): the procedure runs
+  end to end in the beta network with its shortened registration ages
+  and periods (§16.4 "Beta network") — report → case → jury → verdict →
+  consequence — with ≥ 5 independent jurors across multiple nodes, the
+  structured event trail of §28.8 and at least one GUI verification per
+  consequence. A run below the minimum juror count is a failure, not a
+  skip.
 - The participant count up to which video is offered in a group call
   (§17.7).
 - Message translation (§21.7a) is decided (D-64) and **not built**:
@@ -14704,15 +16147,9 @@ is measurement and build work:
   version are to be shown; the build follows the release.
 - The star control plane above 25 participants (§17.1.1) — **not
   built**; until it is, voice in a group call is offered up to 25 (§17.7).
-- The own-device line of the delivery layer (§14.7) is decided;
-  enrolling a second device (§14.6) on the post box of §8.2, the
-  synchronisation of the routine KEM rotation across own devices, and
-  Type 16 with its key packets (§14.7) are still open work. Until
-  enrolment is built, a contact stands only on the device on which it
-  came about. §14.1 (the device-scoped tag), §14.4 (harvesting the
-  announcement, relays holding replicated ciphertext), §14.5
-  (authenticity by tag), §14.9.1 ("last harvested Twin-Sync") and §14.10
-  (the tag under `K_own`) are restated with it.
+- Adding a further device without the user's act (§14.6.1) is to be
+  built; the release that carries it follows only a full lab run with two
+  devices per platform (D-123).
 - The post box has no total bound per platform: §8.2 bounds a holder by
   7 days and 100 packets per day value, not by the number of day values
   it holds, and keeper holdings count within it on desktops (§21.2,
@@ -14726,19 +16163,8 @@ is measurement and build work:
   it. 4.2 has no placement by position and no relay set. Chapter 10 is to
   be restated against §5.2, §8 and §11.8; the cost model M6 does not
   carry over.
-- Stages 2 and 3 of recovery (§13.4 distress call, §13.5 restore
-  broadcast) in terms of the post box of §8.2 — not yet restated, and
-  **not built**: the V3 restore path is removed and its type numbers 30/31
-  are reserved (S398, R-1). The restatement starts from §13.5.2 (manifest
-  and pull) and the scope rule of §13.5.4; the recovery bundle (§13.3) is
-  the only way back after a total loss until then.
-- **Not restated and not built**: the channel directory
-  and public channels (§16.3), moderation (§16.4–§16.6) with the cover
-  feed-in and the backdating anchor of §16.0, and the share rule for system
-  channels beyond about 1,000 new reports a day (§16.7). Until moderation
-  is restated a channel report in the moderation sense is counted locally
-  and leaves the device as nothing (`ChannelReportOutcome.notSent`); the
-  production launch waits on it (§30.5, Z-19).
+- **Not restated**: the share rule for system channels beyond about 1,000
+  new reports a day (§16.7).
 - Large groups and channels (§16.2.5) — measurement: the computed figures
   of §5.6 and §16.2.1 on the wire, the keepers' storage per active group
   or channel, and the cost of the question at an edge on a phone.
@@ -14751,9 +16177,9 @@ is measurement and build work:
   further pass over §8; the test area at T-3 (§28.11); the
   review items from §30.3 A (optional, E-47); UI/i18n determinations
   (§22-O-6, K23-2, I-3, §25-O-2…O-4/O-6,
-  CAL-3/CAL-4, L-4); the threat-model document must be
+  L-4); the threat-model document must be
   kept in step with this chapter.
-- The time currency (Chapter 32) — an idea, decided in its outline
+- The time account (Chapter 32) — an idea, decided in its outline
   (21.11.2026) and **not built**; lowest priority, after 4.2.9.
   Its open points (§32.11) are settled before any build; nothing in
   4.2.x waits on it.

@@ -5,6 +5,7 @@ import 'package:cleona/main.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/service/service_types.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// Interactive poll card rendered inside group/channel chat bubbles (§24.6).
 ///
@@ -194,7 +195,7 @@ class _PollCardState extends State<PollCard> {
     String fmt(int? ms) {
       if (ms == null) return '';
       final dt = DateTime.fromMillisecondsSinceEpoch(ms);
-      return '${dt.day}.${dt.month}. ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+      return '${df.formatDayMonthNumeric(dt, locale)} ${df.formatHourMinute(dt)}';
     }
 
     return Padding(
@@ -318,7 +319,7 @@ class _PollCardState extends State<PollCard> {
     if (poll.settings.deadline > 0 && !poll.closed) {
       final dt = DateTime.fromMillisecondsSinceEpoch(poll.settings.deadline);
       lines.add(locale.tr('poll_ends_at',
-          {'date': '${dt.day}.${dt.month}.${dt.year}'}));
+          {'date': df.formatDateNumeric(dt, locale)}));
     }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),

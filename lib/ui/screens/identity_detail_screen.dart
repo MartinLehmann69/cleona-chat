@@ -18,6 +18,7 @@ import 'package:cleona/ui/components/profile_avatar.dart';
 import 'package:cleona/ui/theme/skins.dart';
 import 'package:cleona/ui/screens/settings_screen.dart';
 import 'package:cleona/ui/components/app_screenshot_button.dart';
+import 'package:cleona/ui/components/moderation_notices.dart';
 
 /// Fullscreen Identity Detail Screen.
 /// Opened by tapping the active identity tab.
@@ -457,6 +458,15 @@ class _IdentityDetailScreenState extends State<IdentityDetailScreen> {
               widget.service.setReviewEnabled(value);
               setState(() => _identity.reviewEnabled = value);
             },
+          ),
+        // §16.3 "Publisher registration": the role registration belongs to
+        // the over-18 toggle — registered since …, effective from day 7
+        // (B13; read only, see `moderation_registration_info.dart`).
+        // Hidden until the registration is attached (S444 E-9, F-16 b).
+        if (kModerationRegistrationAttached && _identity.isAdult)
+          ModerationRegistrationTile(
+            load: widget.service.moderationRegistrationInfo,
+            refreshToken: _identity.reviewEnabled,
           ),
       ],
     );

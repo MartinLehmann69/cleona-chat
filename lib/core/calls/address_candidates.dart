@@ -19,59 +19,38 @@
 //
 // ══ TWO SOURCES, AND WHY BOTH ══════════════════════════════════════
 //
-//  1. **Local addresses** — `tagline/local_addresses.dart`. That is the
+//  1. **Local addresses** — `util/local_addresses.dart`. That is the
 //     set under which a partner in the SAME network arrives; in the LAN
 //     the call carries without any NAT.
-//  2. **Observed addresses** — the node's `ObservedAddressBook`, the
-//     §17.3 mirror from flight 2 of the handshake. That is the outer
-//     address behind the NAT, and it is the only one that reaches beyond the
-//     own network.
+//  2. **Observed (mirrored) addresses** — the §17.3 mirror: the public
+//     address a neighbour outside the own segment reported
+//     (`mycelium/lib/node_outside.dart`), handed in as `mirrored`. That is
+//     the outer address behind the NAT, and it is the only one that reaches
+//     beyond the own network. (Until S438 a second mirror came from flight 2
+//     of the V4.1 link handshake; it fell with that layer.)
 //
-// MEASURED on 01.09.2026 in this tree (development machine, two
-// `LinkHost` over loopback, one real handshake):
+// **Whoever only answers learns nothing about themselves.** A node that has
+// no neighbour outside its segment has no mirror and names only local ones —
+// that is not an error, but the reason why §17.3 hangs the mirror on the
+// synchronisation that runs anyway; a router mapping (`mapped`) fills the
+// gap for the callee.
 //
-//     dialableLocalAddresses(): [192.168.10.92, 192.0.2.250, 192.168.122.1]
-//     A.observed: ObservedAddressBook(1 Partner, v4=[127.0.0.1:56403], v6=[])
-//     B.observed: ObservedAddressBook(0 Partner, ...)   (B only answered)
+// ══ WHY A TYPE OF ITS OWN ══════════════════════════════════════════
 //
-// Three local plus one observed address — four candidates. And the
-// second part of the measurement is the more important one: **whoever only answers learns
-// nothing about themselves.** The mirror lies in flight 2, which the answering side
-// WRITES; only whoever OPENED the handshake gets an observation about
-// themselves. A node without its own outgoing handshakes
-// therefore has no observed address and names only local ones — that is
-// not an error, but the reason why §17.3 hangs the mirror on the
-// synchronisation that runs anyway.
-//
-// ══ WHY A TYPE OF ITS OWN AND NOT `ObservedAddress` ══════════════════
-//
-// `ObservedAddress` (`link/handshake.dart`) carries the same three items
-// and has a proven, strict read function. It is nevertheless
-// not taken over, for two reasons, both of which lie on the wire:
-//
-//   * **Its encoding is a FIXED 19 B** — the field in flight 2 has a fixed
-//     size, which is right there. On signaling it is
-//     waste: an IPv4 needs 7 B, and the INVITE lies close to
-//     a cell boundary (see [encodeCandidates]).
-//   * **It is a STATEMENT BY A PARTNER.** A local address is
-//     not an observation. Putting both into one type would mean losing the
-//     question of origin in the type — and exactly that decides whether
-//     port prediction is applicable.
-//
-// [CallCandidate.fromObserved] is the bridge; it is the only place
-// where the two forms touch.
+//   * **The encoding is compact** — an IPv4 needs 7 B, and the INVITE lies
+//     close to a cell boundary (see [encodeCandidates]).
+//   * **The origin is part of the type** ([CallCandidate.fromMirror]): a
+//     local address is not an observation, and exactly that decides
+//     whether port prediction is applicable.
 library;
 
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:cleona/core/link/handshake.dart' show ObservedAddress;
-import 'package:cleona/core/link_io/link_host.dart' show ObservedAddressBook;
-import 'package:cleona/core/sync/entry_record.dart' show EntryAddress;
+import 'package:cleona/core/calls/entry_address.dart';
 import 'package:cleona/core/util/local_addresses.dart';
 
-/// Family byte on the wire. 4 and 6, not 0 and 1 — the same choice as
-/// in `ObservedAddress.encode`, and for the same reason: **0 means "nothing
+/// Family byte on the wire. 4 and 6, not 0 and 1, because **0 means "nothing
 /// said"**, and a reader that accepts 0 as a family builds a candidate
 /// `0.0.0.0:0` from zero padding.
 const int kCandidateFamilyV4 = 4;  // version-name-ok: IP address family
@@ -128,11 +107,8 @@ final class CallCandidate {
 
   /// Builds a candidate from raw address bytes.
   ///
-  /// Returns `null` instead of throwing — unlike
-  /// `ObservedAddress.fromRaw`, and the difference is intended: there
-  /// the caller is the receive path with bytes from the operating system, here
-  /// the caller may be foreign signaling. A throw on foreign
-  /// bytes would be a crash surface.
+  /// Returns `null` instead of throwing: the caller may be foreign
+  /// signaling, and a throw on foreign bytes would be a crash surface.
   static CallCandidate? of(Uint8List rawAddress, int port,
       {bool fromMirror = false}) {
     if (port < 1 || port > 65535) return null;
@@ -141,8 +117,7 @@ final class CallCandidate {
           false, Uint8List.fromList(rawAddress), port, fromMirror);
     }
     if (rawAddress.length != 16) return null;
-    // IPv4-mapped is unwrapped — the same rule as in
-    // `ObservedAddress.fromRaw`: passing on `::ffff:a.b.c.d` as an IPv6 candidate
+    // IPv4-mapped is unwrapped: passing on `::ffff:a.b.c.d` as an IPv6 candidate
     // produces an address at which nobody listens
     // (`local_addresses.dart`, `isTunnelIpv6`, WIN-2).
     if (_isV4Mapped(rawAddress)) {
@@ -153,11 +128,6 @@ final class CallCandidate {
     return CallCandidate._(
         true, Uint8List.fromList(rawAddress), port, fromMirror);
   }
-
-  /// The bridge to the §17.3 mirror — the only place where the two
-  /// address forms touch.
-  static CallCandidate? fromObserved(ObservedAddress o) =>
-      CallCandidate.of(o.rawAddress, o.port, fromMirror: true);
 
   static bool _isV4Mapped(Uint8List a) {  // version-name-ok: IP address family
     for (var i = 0; i < 10; i++) {
@@ -222,7 +192,7 @@ final class CallCandidate {
 /// ── THE THIRD SOURCE: [mapped] (§25.9, S376/A-1) ────────────────────
 ///
 /// The CONFIRMED port mapping of the node
-/// (`V41Node.advertiseMapped`). It comes **after the local ones and BEFORE the
+/// (`HostNetwork.ownMapped`, set in `plane_d_host.dart`). It comes **after the local ones and BEFORE the
 /// observed ones**, and both halves of the order are a statement:
 ///
 ///   * **After the local ones**, for the same reason as the mirror: a
@@ -233,9 +203,7 @@ final class CallCandidate {
 ///     forward incoming packets to exactly this port, while
 ///     the mirror is the after-the-fact finding that an OUTgoing
 ///     datagram once carried a certain outer address.
-///     `V41Node.ownEntry` already applies exactly this ranking (the
-///     mapped address is in second place there, directly after the
-///     local one), and the cap cuts off at the back — standing before the observed ones
+///     The cap cuts off at the back — standing before the observed ones
 ///     is therefore at the same time the survival spot.
 ///
 /// **It is NOT [CallCandidate.fromMirror].** The attribute controls whether
@@ -268,18 +236,16 @@ final class CallCandidate {
 ///
 /// ── THE MIRROR UNDER 4.2: [mirrored] (S398-W2) ──────────────────────────
 ///
-/// [observed] is the mirror of the link-layer handshake (flight 2). Under
-/// 4.2 the data port belongs to the delivery layer, and its mirror is the
-/// public address a neighbour outside the own segment reported
+/// Under 4.2 the data port belongs to the delivery layer, and its mirror is
+/// the public address a neighbour outside the own segment reported
 /// ("how do I look from there", `mycelium/lib/node_outside.dart`) — the
-/// same finding §17.3 names ("learns its external address from the sync
-/// that is already running anyway"), from the other carrier. It comes in
-/// as [mirrored], already as [CallCandidate]s with [CallCandidate.fromMirror]
-/// set, and takes the place of [observed] in the order: after the local
-/// and the mapped ones. Both may be given; duplicates count once.
+/// finding §17.3 names ("learns its external address from the sync that is
+/// already running anyway"). It comes in as [mirrored], already as
+/// [CallCandidate]s with [CallCandidate.fromMirror] set, and stands after
+/// the local and the mapped ones. Duplicates count once. (The V4.1 mirror
+/// from the link-layer handshake, `observed`, fell with that layer, S438.)
 Future<List<CallCandidate>> ownCallCandidates({
   required int ownPort,
-  ObservedAddressBook? observed,
   EntryAddress? mapped,
   List<CallCandidate> mirrored = const [],
   Future<List<String>> Function()? localAddresses,
@@ -312,9 +278,6 @@ Future<List<CallCandidate>> ownCallCandidates({
           Uint8List.fromList(addr.rawAddress), wasMapped.port));
     }
   }
-  for (final o in observed?.allCandidates ?? const <ObservedAddress>[]) {
-    add(CallCandidate.fromObserved(o));
-  }
   mirrored.forEach(add);
 
   if (out.length > kMaxCallCandidates) {
@@ -339,7 +302,7 @@ Future<List<CallCandidate>> ownCallCandidates({
 ///
 /// Price of the packed form, computed: 8 IPv4 candidates = 56 B, plus 2 B
 /// protobuf framing for the one field = **58 B**. As `repeated bytes` with
-/// the 19 B encoding of `ObservedAddress` it would be 8 x 21 = **168 B**.
+/// a fixed 19 B encoding it would be 8 x 21 = **168 B**.
 Uint8List encodeCandidates(List<CallCandidate> candidates) {
   var n = 0;
   for (final c in candidates) {
@@ -430,12 +393,12 @@ const int kPortPredictionSpan = 10;
 ///
 ///   * A **cone NAT** assigns the same outer port mapping for all destinations.
 ///     All sync partners of the other side see the same port,
-///     its address book agrees (`ObservedAddressBook.agreed`), and it
+///     its observations agree, and it
 ///     names ONE port. This port carries for us too — there is nothing
 ///     to predict.
 ///   * A **symmetric NAT** assigns its own mapping per destination.
 ///     Different sync partners see different ports, the address book
-///     contradicts itself (`ObservedAddressBook.disagrees` — exactly the
+///     contradicts itself (exactly the
 ///     finding that §17.3 lists as "the textbook finding of a symmetric NAT"),
 ///     and the other side names SEVERAL. None of them carries for
 ///     us, because our datagram is a new destination. Only here does the

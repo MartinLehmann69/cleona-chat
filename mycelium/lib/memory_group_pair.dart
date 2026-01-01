@@ -33,7 +33,12 @@
 ///                    |         + that group's s_AB 32 B
 /// seeds: count (u16) | per seed: group length (1) + bytes
 ///                    | identifier 32 B | s_AB 32 B
+/// [renewals: count (u16) | per pair: identifier 32 B | renewal]  — still 1
 /// ```
+///
+/// The trailing renewal section (D-161, §4.3; `pair_renewal.dart`) stands only
+/// while a pair holds a renewal: a store without one is written byte for byte
+/// as before, and a 4.2.8/4.2.9 store reads as "no renewal".
 ///
 /// Encrypted and written atomically like the memory ([FileEncryption]).
 library;
@@ -49,6 +54,7 @@ import 'package:mycelium/memory_contact.dart'
 import 'package:mycelium/memory_invitation.dart' show MemoryError, Reader;
 import 'package:mycelium/neighbour_list.dart';
 import 'package:mycelium/pair.dart' show kPairRandomLength;
+import 'package:mycelium/pair_renewal.dart';
 
 /// The file name — [FileEncryption] appends `.enc`.
 const String kFileGroupPairs = 'group-pairs';
@@ -97,6 +103,10 @@ class GroupPair {
   /// shows that the co-member carries that group. Not stored — the store
   /// keeps its format ([kVersionGroupPairs]).
   final Set<String> heard = {};
+
+  /// The renewal of the pair secret (D-161, §4.3: "the parts belong to the
+  /// pair, whichever group's `s_AB` it sends under") — `null`: none.
+  PairRenewal? renewal;
 
   GroupPair({
     required this.address,
@@ -194,6 +204,17 @@ class GroupPairStore {
         ..add(_unhex(e.key.substring(cut + 1)))
         ..add(e.value);
     }
+    final renewed = [
+      for (final e in pairs.entries)
+        if (e.value.renewal case final r? when !r.isEmpty) (e.key, r),
+    ];
+    if (renewed.isNotEmpty) {
+      b.add(_u16(renewed.length));
+      for (final (id, r) in renewed) {
+        b.add(_unhex(id));
+        pairRenewalWrite(b, r);
+      }
+    }
     return b.toBytes();
   }
 
@@ -231,6 +252,11 @@ class GroupPairStore {
         final group = _hex(l.bytes(l.byte()));
         final identifier = _hex(l.bytes(32));
         seeds[seedKey(group, identifier)] = l.bytes(kPairRandomLength);
+      }
+      for (var n = l.atEnd ? 0 : l.u16(); n > 0; n--) {
+        final id = _hex(l.bytes(32));
+        final r = pairRenewalRead(l);
+        pairs[id]?.renewal = r; // a pair that ended meanwhile drops its renewal
       }
       l.done();
     } on MemoryError {

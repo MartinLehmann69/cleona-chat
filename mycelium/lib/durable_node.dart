@@ -5,25 +5,20 @@
 /// naming in the cover stream (`0x05`), fetching what a neighbour named
 /// (`durable_fetch.dart`), answering as a holder (`durable_serve.dart`),
 /// depositing (`durable_deposit.dart`) and the questions at the edges
-/// (`durable_questions.dart`). Next to the node in an [Expando], like
-/// `host_stream.dart`: `node.dart` is at its line budget.
+/// (`durable_questions.dart`); attestations, appendix and "named by"
+/// (`durable_attestation.dart`, `durable_appendix.dart`, `durable_named.dart`).
+/// Next to the node in an [Expando]: `node.dart` is at its line budget.
 ///
-/// **Without a stock nothing happens.** A node to which no [DurableStock]
-/// was attached ([DurableNode.attach]) names nothing, fetches nothing,
-/// answers nothing — the kinds `0x90`–`0x9F` are dropped in the dispatch
-/// as a 4.2.3 node drops them. A stock whose [DurableStock.heldChannels]
-/// is empty (a 4.2 phone before S426 V1) names nothing and holds nothing,
-/// but deposits, asks about fingerprints and fetches what it lacks when the
-/// user opens a channel; since D-126 every device holds (§16.7).
+/// **Without a stock nothing happens** ([DurableNode.attach]): `0x90`–`0x9F`
+/// are dropped in the dispatch as 4.2.3 drops them. Since D-126 every device holds.
 ///
 /// **No clock.** Fetching happens when an identifier is named, the stock
 /// is asked at the edges of §16.0, and a deposit when the application calls.
 /// The only waits are the answer waits of single requests ([DurableAsk]) and
 /// the quiet gap that ends a fetch answer (§11.3, `update_run.dart`).
-///
 /// **Limits** (§16.0, §16.7): a namer whose identifiers cannot be fetched
 /// is written off for the day; at most [kNewObjectsPerNamerDay] new objects
-/// a day are fetched from one neighbour.
+/// a day from one neighbour.
 library;
 
 import 'dart:async';
@@ -32,17 +27,22 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart' show CardAddress;
+import 'package:mycelium/durable_appendix.dart';
+import 'package:mycelium/durable_attestation.dart';
+import 'package:mycelium/durable_channel_capability.dart';
 import 'package:mycelium/durable_deposit.dart';
 import 'package:mycelium/durable_fetch.dart';
 import 'package:mycelium/durable_id.dart';
+import 'package:mycelium/durable_named.dart' show durableNamedBy;
 import 'package:mycelium/durable_questions.dart';
 import 'package:mycelium/durable_serve.dart';
 import 'package:mycelium/durable_stock.dart';
-import 'package:mycelium/durable_trace.dart' show durableTraceDepositStart;
+import 'package:mycelium/durable_trace.dart'; // HR-2: heard/want/names (S453)
 import 'package:mycelium/host.dart';
-import 'package:mycelium/durable_candidates.dart' show durableCandidates;
+import 'package:mycelium/durable_candidates.dart' show durableCandidates, durableChannelHolders;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/node.dart';
+import 'package:mycelium/node_silence.dart' show NodeSilence;
 import 'package:mycelium/shell_counterpart.dart' show askedCard;
 
 /// §16.7 "Per neighbour that hands out new objects: at most 250 a day".
@@ -86,6 +86,10 @@ class DurableNode implements DurableTransport {
   /// "never asked twice, because it never shows the capability"). A capable
   /// node that stays silent is never entered here ([failed], S424 F-9).
   final Set<String> _failed = {};
+
+  /// The capability per channel for channels the system channels do not
+  /// vouch for (S442 B1, owner E-9).
+  final DurableChannelCapability caps = DurableChannelCapability();
   final Map<String, int> _writtenOff = {};
   final Map<String, (int, int)> _perNamer = {};
 
@@ -94,10 +98,10 @@ class DurableNode implements DurableTransport {
         holderOrder = (() => durableCandidates(node.neighbourhood,
             evidence: node.neighbourhood.reachabilitySaid)) {
     fetcher = DurableFetcher(
-        send: (p, to) => send(p, to),
-        report: report,
+        send: (p, to) => send(p, to), silence: node.silence, report: report,
         onObject: _fetched,
-        onFailed: (namer, _) => _writeOff(namer));
+        onFailed: (namer, _) => _writeOff(namer),
+        openPart: durableOpenPartOf(stock)); // recovery channel, S448 P2b
     serve = DurableServe(stock, (p, to) => send(p, to), report);
     questions = DurableQuestions(this);
   }
@@ -117,7 +121,7 @@ class DurableNode implements DurableTransport {
     // the collection edge of the node also fires when the application
     // collects for its own reasons, and those are no edges of §16.0.
     for (final k in stock.rememberedCapable()) {
-      final a = _parseKey(k);
+      final a = nodeKeyParse(k);
       if (a != null) d._capable[k] = a;
     }
     return d;
@@ -139,13 +143,13 @@ class DurableNode implements DurableTransport {
             .where((i) => i.ageHours < kCoverAgeHours),
     ]..sort((a, b) => a.ageHours.compareTo(b.ageHours));
     if (all.isEmpty) return null;
-    if (all.length <= kIdentifiersPerCover) return all;
+    if (all.length <= kIdentifiersPerCover) return durableTraceNames(this, report, all, 0, all);
     final start = _nameAt >= all.length ? 0 : _nameAt; // a new round: youngest
     final end = start + kIdentifiersPerCover > all.length
         ? all.length
         : start + kIdentifiersPerCover;
     _nameAt = end;
-    return all.sublist(start, end);
+    return durableTraceNames(this, report, all, start, all.sublist(start, end));
   }
 
   int _nameAt = 0; // where the next round of naming starts (S426 V4)
@@ -155,44 +159,56 @@ class DurableNode implements DurableTransport {
   /// Identifiers named by [from] in a cover packet: a holder fetches the
   /// ones it neither holds nor has rejected.
   void heard(List<DurableId> ids, CardAddress from) {
+    durableTraceHeard(this, report, ids, from);
     capable(from);
-    // §16.0 (S426 V1): a phone fetches a named identifier at once only on an
-    // unmetered link; on a metered one the next edge or opening fetches it.
-    if (phone && node.coverStream.metered) return;
+    for (final id in ids) {
+      caps.shown(id.channel, nodeKey(from)); // only a holder names one
+    }
+    // §16.0 (S426 V1): a phone on a metered link fetches at the next edge or
+    // opening, not at once; the naming is told to the stock either way.
+    if (phone && node.coverStream.metered) return durableNamedBy(stock, ids, from);
     final held = stock.heldChannels();
     for (final id in ids) {
       if (held.contains(id.channel)) want(id, from);
     }
   }
 
-  /// Fetch [id] from [namer] unless it is held, rejected, being fetched,
-  /// the namer is written off today, or its daily bound is reached.
+  /// [namer] named [id] (`0x05`/`0x96`; told to the stock first, S444 K1): fetch it unless
+  /// it is held, rejected, being fetched, of a kind the stock would not keep (S442 B1),
+  /// the namer is written off today, or its daily bound is reached. Held, known only from the
+  /// cover stream, < 2 witness keys: fetched once more from a namer not yet asked (§16.0).
   void want(DurableId id, CardAddress namer) {
-    if (stock.isHeldOrRejected(id) || fetcher.wanted(id)) return;
-    final k = nodeKey(namer);
+    durableNamedBy(stock, [id], namer);
+    final att = durableCarriesAttestations(id.channel) ? durableAttestingOf(stock) : null;
+    final again = stock.isHeldOrRejected(id), k = nodeKey(namer);
+    if (fetcher.wanted(id) || again && !(att?.lacksAttestations(id, namer: k) ?? false)) return durableTraceWant(this, report, id, namer, 'skip held-complete', fetcher.wanted);
+    if (stock case DurableKindFilter f when !again && !f.wouldKeep(id)) return durableTraceWant(this, report, id, namer, 'skip kind');
     final day = _today();
-    if (_writtenOff[k] == day) return;
+    if (_writtenOff[k] == day) return durableTraceWant(this, report, id, namer, 'skip written-off');
     final n = _perNamer[k];
     final count = n != null && n.$1 == day ? n.$2 : 0;
-    if (count >= kNewObjectsPerNamerDay) return;
+    if (count >= kNewObjectsPerNamerDay) return durableTraceWant(this, report, id, namer, 'skip day-bound');
     _perNamer[k] = (day, count + 1);
+    if (again) att?.refetching(id, namer: k);
     fetcher.want(id, namer);
+    durableTraceWant(this, report, id, namer, again ? 'fetch again' : 'fetch');
   }
 
   /// New objects taken from [namer] today (§16.7 bound).
-  int fetchesToday(CardAddress namer) {
-    final n = _perNamer[nodeKey(namer)];
-    return n != null && n.$1 == _today() ? n.$2 : 0;
-  }
+  int fetchesToday(CardAddress namer) =>
+      switch (_perNamer[nodeKey(namer)]) { (final d, final c) when d == _today() => c, _ => 0 };
 
   /// Whether [namer] is written off today (§16.0).
   bool writtenOff(CardAddress namer) => _writtenOff[nodeKey(namer)] == _today();
 
-  void _fetched(DurableId id, Uint8List object, CardAddress namer) {
-    capable(namer);
+  void _fetched(DurableId id, Uint8List object, CardAddress namer,
+      List<DurableAttestation> attestations, Uint8List? appendix) {
+    capableFor(id.channel, namer);
     final v = stock.offer(id.channel, object, fromNode: nodeKey(namer));
     if (v == DurableVerdict.rejected) {
       report('Durable: $id from ${nodeKey(namer)} rejected by the application');
+    } else {
+      durableMeet(stock, id, attestations, appendix); // §16.0, §16.5
     }
   }
 
@@ -251,39 +267,35 @@ class DurableNode implements DurableTransport {
           for (final a in n.addresses) nodeKey(a.asCardAddress),
       };
 
-  /// S425 N3-3 measurement for `deposit-start`: when [c] was last confirmed
-  /// and whether it answered in this run (an `earlier run` stamp is the case
-  /// that stays unexplained in 73.W2).
-  String _confirmNote(CardAddress c) {
-    final a = InternetAddress.fromRawAddress(c.address);
-    final n = node.neighbourhood.holding(a, c.port);
-    for (final x in n?.addresses ?? const []) {
-      if (x.port != c.port || x.address != a) continue;
-      return x.confirmedEver
-          ? 'confirmed ${x.last.toUtc().toIso8601String()}, ${x.answering ? "this run" : "earlier run"}'
-          : 'never confirmed';
-    }
-    return 'not in the list';
-  }
-
-  /// Candidates for a deposit or a fingerprint question (§16.7).
-  List<CardAddress> holders() => durableHolderOrder(holderOrder(),
-      isContact: stock.isContactNode, capable: isCapable, failed: isFailed);
+  /// Candidates for a deposit in [channel] or a fingerprint question
+  /// (§16.7); a channel of its own takes only nodes that showed it.
+  List<CardAddress> holders([int channel = kChannelBugLog]) =>
+      durableChannelHolders(
+          durableHolderOrder(holderOrder(),
+              isContact: stock.isContactNode, capable: isCapable, failed: isFailed),
+          channel,
+          caps.showed);
 
   // ── DurableTransport ───────────────────────────────────────────────────
 
   @override
   Stream<DepositEvent> deposit(int channel, Uint8List object) {
-    final candidates = holders();
+    final candidates = holders(channel);
     final d = DurableDeposit(channel, object, candidates,
         isContact: stock.isContactNode,
         send: (p, to) => send(p, to),
-        onHolder: (h, answered) => answered ? capable(h) : failed(h),
-        report: report);
+        silence: node.silence,
+        capable: (k) => isCapableFor(channel, k),
+        onHolder: (h, answered) =>
+            answered ? capableFor(channel, h) : failedFor(channel, h),
+        onNotHeld: (h) => caps.failed(channel, nodeKey(h)),
+        report: report,
+        attesting: durableAttestingOf(stock),
+        appendix: durableAppendixOf(stock));
     // S424 M-4: which holders this deposit asks, and which it leaves out.
     durableTraceDepositStart(report, d.hash, channel, candidates,
         [for (final c in holderOrder()) if (isFailed(nodeKey(c))) c],
-        noteOf: _confirmNote);
+        noteOf: (c) => durableConfirmNote(node.neighbourhood, c));
     _deposits
       ..removeWhere((x) => x.over)
       ..add(d);
@@ -320,14 +332,15 @@ class DurableNode implements DurableTransport {
       kinds.kDurableStockAnswer ||
       kinds.kDurableFingerprintAnswer ||
       kinds.kDurableDeposited ||
+      kinds.kDurableAttested ||
       kinds.kDurableNotHeld =>
         _asked(at),
       _ => at,
     };
     if (k == kinds.kDurableDeposit) {
       serve.deposit(p, from);
-    } else if (k == kinds.kDurableFetch) {
-      unawaited(serve.fetch(p, from));
+    } else if (k == kinds.kDurableFetch || k == kinds.kDurableOpenFetch) {
+      unawaited(serve.fetch(p, from)); // 0x9A: the open part only (S448 P2b)
     } else if (k == kinds.kDurableStockAsk) {
       serve.stockAsk(p, from);
     } else if (k == kinds.kDurableFingerprintAsk) {
@@ -335,11 +348,11 @@ class DurableNode implements DurableTransport {
     } else if (k == kinds.kDurableStockAnswer ||
         k == kinds.kDurableFingerprintAnswer) {
       questions.receive(p, from);
-    } else if (k == kinds.kDurableDeposited) {
+    } else if (k == kinds.kDurableDeposited || k == kinds.kDurableAttested) {
       for (final d in List.of(_deposits)) {
         d.receive(p, from);
       }
-    } else if (k == kinds.kDurablePiece || k == kinds.kDurableNotHeld) {
+    } else if (k == kinds.kDurablePiece || k == kinds.kDurableNotHeld || k == kinds.kDurableOpenPart) {
       fetcher.receive(p, at); // a fetch run is keyed by the namer it went to
       if (k == kinds.kDurableNotHeld) {
         for (final d in List.of(_deposits)) {
@@ -362,28 +375,15 @@ class DurableNode implements DurableTransport {
 CardAddress _card(InternetAddress a, int port) =>
     CardAddress(Uint8List.fromList(a.rawAddress), port);
 
-/// `address:port` (the seam's node form, [nodeKey]) back to an address, or
-/// `null` for a malformed entry.
-CardAddress? _parseKey(String k) {
-  final i = k.lastIndexOf(':');
-  final ip = i <= 0 ? null : InternetAddress.tryParse(k.substring(0, i));
-  final port = i <= 0 ? null : int.tryParse(k.substring(i + 1));
-  if (ip == null || port == null || port < 1 || port > 0xFFFF) return null;
-  return _card(ip, port);
-}
-
 /// The one line of the kind dispatch (`node_helpers.dart`): a node without
 /// an attached stock drops the packet silently, as 4.2.3 does (D-21).
 void durableDispatch(Node node, Uint8List p, InternetAddress from, int port) =>
     _durable[node]?.receive(p, _card(from, port));
 
 /// The one place where the application hands its [DurableStock] to the
-/// transport. The seam (`lib/core/service/`, SK-4) calls [durableAttach]
-/// once after the host started; every device holds and names both system
-/// channels (§16.7, S426 V1). A host that never attaches a stock behaves
-/// as 4.2.3 does. The holder order is §16.7's (`durable_candidates.dart`,
-/// S426 V2) with the classes stated in `0x53`, desktops first; the contact
-/// rule of §16.7 lies over it (`durable_deposit.dart`).
+/// transport (the seam, SK-4, once after the host started); without it a
+/// host behaves as 4.2.3 does. Holder order of §16.7 (S426 V2) with the
+/// classes stated in `0x53`; the contact rule lies over it.
 extension HostDurable on Host {
   /// Attaches [stock]; a second call returns the first attachment. [phone]:
   /// this device is a phone (S426 V1, fetching on a metered link).

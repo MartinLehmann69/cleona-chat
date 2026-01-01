@@ -1,4 +1,5 @@
-// AP-1c step 3 (docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6) — CLASS B.
+// AP-1c step 3 (deleted plan docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6, git
+// `e5ce37ece`) — CLASS B.
 //
 // Identity and device management in the service: the identity publisher,
 // the trust anchor resolution, the pinning of foreign signing keys, the
@@ -285,6 +286,8 @@ extension IdentityDeviceOps on CleonaService {
       if (!channel.members.containsKey(identity.userIdHex)) return;
       // §14.7 Type 22, §16.2.5: the key state of the other own device.
       _skTwinTake(id, json['sharedKey']);
+      // §16.3: the channel key of a public channel (S444 K6).
+      _moderation.directory.twinKeyTake(id, json['directoryKey']);
       final known = _channels[id];
       if (known != null && known.membershipEpoch > channel.membershipEpoch) {
         return;

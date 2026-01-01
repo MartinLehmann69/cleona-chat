@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:cleona/main.dart';
+import 'package:cleona/core/calendar/calendar_copy.dart'
+    show PeerFreeBusy, PeerFreeBusyBlock;
 import 'package:cleona/core/calendar/reminder_text.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/identity/identity_manager.dart';
@@ -9,6 +11,7 @@ import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/ui/components/app_bar_scaffold.dart';
 import 'package:cleona/ui/components/contact_name.dart';
 import 'package:cleona/ui/theme/skins.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// Event creation/editing screen.
 class EventEditorScreen extends StatefulWidget {
@@ -238,6 +241,18 @@ class _EventEditorScreenState extends State<EventEditorScreen> {
                 contentPadding: EdgeInsets.zero,
               ),
             const Divider(),
+            // §18.1.5: the scheduling view — the Free/Busy copy each
+            // invited contact keeps here, for the day of the event.
+            if (_selectedGroupId == null && _invitedContactIds(service).isNotEmpty) ...[
+              _InviteeAvailability(
+                service: service,
+                attendeeIds: _invitedContactIds(service),
+                day: _startDate,
+                eventStartMs: _eventRange().start.millisecondsSinceEpoch,
+                eventEndMs: _eventRange().end.millisecondsSinceEpoch,
+              ),
+              const Divider(),
+            ],
           ],
 
           // Free/Busy visibility
@@ -278,6 +293,26 @@ class _EventEditorScreenState extends State<EventEditorScreen> {
     );
   }
 
+  /// Start and end of the event as currently entered, in local time.
+  ({DateTime start, DateTime end}) _eventRange() {
+    final start = _allDay
+        ? _startDate
+        : DateTime(_startDate.year, _startDate.month, _startDate.day,
+            _startTime.hour, _startTime.minute);
+    final end = _allDay
+        ? _endDate.add(const Duration(days: 1))
+        : DateTime(_endDate.year, _endDate.month, _endDate.day,
+            _endTime.hour, _endTime.minute);
+    return (start: start, end: end);
+  }
+
+  /// The selected attendees that are contacts of this identity — the own
+  /// node id of a received invitation is not one.
+  List<String> _invitedContactIds(ICleonaService service) => [
+        for (final id in _selectedAttendeeIds)
+          if (service.getContact(id) != null) id,
+      ];
+
   Future<void> _saveEvent(BuildContext context) async {
     final appState = context.read<CleonaAppState>();
     final service = appState.service;
@@ -292,14 +327,7 @@ class _EventEditorScreenState extends State<EventEditorScreen> {
       return;
     }
 
-    final start = _allDay
-        ? _startDate
-        : DateTime(_startDate.year, _startDate.month, _startDate.day,
-            _startTime.hour, _startTime.minute);
-    final end = _allDay
-        ? _endDate.add(const Duration(days: 1))
-        : DateTime(_endDate.year, _endDate.month, _endDate.day,
-            _endTime.hour, _endTime.minute);
+    final (:start, :end) = _eventRange();
 
     if (end.isBefore(start)) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -610,6 +638,213 @@ class _EventEditorScreenState extends State<EventEditorScreen> {
       };
 }
 
+// ── Availability of the invitees (§18.1.5) ────────────────────────────────
+//
+// Reads the Free/Busy copy each invited contact keeps here — written by
+// that contact beforehand, so it is there even while the contact is
+// offline. Shows the busy blocks of the event's day (00:00 to 24:00 local
+// time), marks those that overlap the event, and the time of the copy's
+// last change. A contact without a copy has not released Free/Busy.
+
+class _InviteeAvailability extends StatefulWidget {
+  final ICleonaService service;
+  final List<String> attendeeIds;
+  final DateTime day;
+  final int eventStartMs;
+  final int eventEndMs;
+
+  const _InviteeAvailability({
+    required this.service,
+    required this.attendeeIds,
+    required this.day,
+    required this.eventStartMs,
+    required this.eventEndMs,
+  });
+
+  @override
+  State<_InviteeAvailability> createState() => _InviteeAvailabilityState();
+}
+
+class _InviteeAvailabilityState extends State<_InviteeAvailability> {
+  final Map<String, PeerFreeBusy?> _copies = {};
+  int _generation = 0;
+
+  DateTime get _dayStart =>
+      DateTime(widget.day.year, widget.day.month, widget.day.day);
+  DateTime get _dayEnd =>
+      DateTime(widget.day.year, widget.day.month, widget.day.day + 1);
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _InviteeAvailability old) {
+    super.didUpdateWidget(old);
+    final dayChanged = old.day.year != widget.day.year ||
+        old.day.month != widget.day.month ||
+        old.day.day != widget.day.day;
+    final attendeesChanged = old.attendeeIds.length != widget.attendeeIds.length ||
+        !old.attendeeIds.every(widget.attendeeIds.contains);
+    if (dayChanged || attendeesChanged || old.service != widget.service) {
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final gen = ++_generation;
+    // Called from initState and didUpdateWidget, both followed by a build.
+    _copies.clear();
+    final from = _dayStart.millisecondsSinceEpoch;
+    final to = _dayEnd.millisecondsSinceEpoch;
+    final ids = List<String>.from(widget.attendeeIds);
+    final results = await Future.wait(ids.map((id) async {
+      try {
+        return await widget.service.peerFreeBusy(id, from, to);
+      } catch (_) {
+        return null;
+      }
+    }));
+    if (!mounted || gen != _generation) return;
+    setState(() {
+      for (var i = 0; i < ids.length; i++) {
+        _copies[ids[i]] = results[i];
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = AppLocale.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(locale.get('calendar_fb_availability_title'),
+              style: TextStyle(
+                  fontWeight: FontWeight.bold, color: colorScheme.onSurface)),
+        ),
+        for (final id in widget.attendeeIds)
+          _inviteeBlock(context, id, locale, colorScheme),
+      ],
+    );
+  }
+
+  Widget _inviteeBlock(BuildContext context, String id, AppLocale locale,
+      ColorScheme colorScheme) {
+    final contact = widget.service.getContact(id);
+    final name = contact != null
+        ? shownContactName(contact.effectiveName, locale)
+        : (id.length > 8 ? id.substring(0, 8) : id);
+    final muted = TextStyle(
+        fontSize: 12, color: colorScheme.onSurface.withValues(alpha: 0.6));
+    final loaded = _copies.containsKey(id);
+    final copy = _copies[id];
+    final dayStartMs = _dayStart.millisecondsSinceEpoch;
+    final dayEndMs = _dayEnd.millisecondsSinceEpoch;
+
+    final children = <Widget>[
+      Row(
+        children: [
+          const Icon(Icons.person, size: 18),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(name,
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    ];
+
+    if (!loaded) {
+      children.add(const Padding(
+        padding: EdgeInsets.symmetric(vertical: 4),
+        child: LinearProgressIndicator(),
+      ));
+    } else if (copy == null) {
+      children.add(Text(locale.get('calendar_fb_not_released'), style: muted));
+    } else {
+      final asOf = DateTime.fromMillisecondsSinceEpoch(copy.asOfMs);
+      children.add(Text(
+          locale.tr('calendar_fb_as_of', {
+            'date': '${df.formatDateNumeric(asOf, locale)} '
+                '${df.formatHourMinute(asOf)}',
+          }),
+          style: muted));
+      final blocks = [
+        for (final b in copy.blocks)
+          if (b.end > dayStartMs && b.start < dayEndMs) b,
+      ];
+      if (blocks.isEmpty) {
+        children.add(Text(locale.get('calendar_fb_no_busy')));
+      } else {
+        for (final b in blocks) {
+          children.add(_busyBlock(b, dayStartMs, dayEndMs, locale, colorScheme));
+        }
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
+
+  Widget _busyBlock(PeerFreeBusyBlock b, int dayStartMs, int dayEndMs,
+      AppLocale locale, ColorScheme colorScheme) {
+    final overlaps = widget.eventEndMs > widget.eventStartMs &&
+        b.start < widget.eventEndMs &&
+        b.end > widget.eventStartMs;
+    final from = b.start <= dayStartMs
+        ? '00:00'
+        : df.formatHourMinute(DateTime.fromMillisecondsSinceEpoch(b.start));
+    final to = b.end >= dayEndMs
+        ? '24:00'
+        : df.formatHourMinute(DateTime.fromMillisecondsSinceEpoch(b.end));
+    final details = <String>[
+      '$from – $to',
+      if (b.level == FreeBusyLevel.full && b.title != null && b.title!.isNotEmpty)
+        b.title!,
+      if (b.level == FreeBusyLevel.full &&
+          b.location != null &&
+          b.location!.isNotEmpty)
+        b.location!,
+    ];
+    final fg = overlaps ? colorScheme.onErrorContainer : colorScheme.onSurface;
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: overlaps
+            ? colorScheme.errorContainer
+            : colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          Icon(overlaps ? Icons.warning_amber : Icons.event_busy,
+              size: 16, color: fg),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(details.join(' · '), style: TextStyle(color: fg)),
+          ),
+          if (overlaps)
+            Text(locale.get('calendar_fb_overlap'),
+                style: TextStyle(
+                    fontSize: 12, fontWeight: FontWeight.bold, color: fg)),
+        ],
+      ),
+    );
+  }
+}
+
 // ── Date/Time Picker ──────────────────────────────────────────────────────
 
 class _DateTimePicker extends StatelessWidget {
@@ -644,7 +879,7 @@ class _DateTimePicker extends StatelessWidget {
             );
             if (picked != null) onDateChanged(picked);
           },
-          child: Text('${date.day}.${date.month}.${date.year}'),
+          child: Text(df.formatDateNumeric(date, AppLocale.of(context))),
         ),
         if (time != null && onTimeChanged != null)
           TextButton(

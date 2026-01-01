@@ -4,6 +4,7 @@ import BackgroundTasks
 import UserNotifications
 import Network
 import AudioToolbox
+import CoreVideo
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -147,6 +148,14 @@ import AudioToolbox
       CallKitHandler.register(with: callKitRegistrar)
     }
 
+    // S442 V-3: the remote picture of a video call — one Flutter texture per
+    // video session (`chat.cleona/video_texture`, VideoTextureHandler below).
+    if let videoTextureRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "VideoTextureHandler") {
+      VideoTextureHandler.register(
+        messenger: videoTextureRegistrar.messenger(),
+        textures: videoTextureRegistrar.textures())
+    }
+
     // §23.10: the test run's switch lifts the capture cover
     // (SceneDelegate.swift, CaptureCover).
     if let captureRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "CaptureHandler") {
@@ -272,6 +281,21 @@ import AudioToolbox
           BackgroundFetchHandler.shared.cancelNotification(
             conversationId: args?["conversationId"] as? String ?? "")
           result(nil)
+        } else if call.method == "postReactionNotification" {
+          // §22.8 "A reaction" (S437 E-4 K-3): one notification per reaction.
+          BackgroundFetchHandler.shared.postReactionNotification(
+            title: args?["title"] as? String ?? "",
+            body: args?["body"] as? String ?? "",
+            conversationId: args?["conversationId"] as? String ?? "",
+            identity: args?["identity"] as? String ?? "",
+            key: args?["key"] as? String ?? "",
+            soundName: args?["soundName"] as? String)
+          result(nil)
+        } else if call.method == "cancelReactionNotification" {
+          BackgroundFetchHandler.shared.cancelReactionNotifications(
+            conversationId: args?["conversationId"] as? String ?? "",
+            key: args?["key"] as? String)
+          result(nil)
         } else if call.method == "vibrate" {
           // The system's vibration; the duration Android takes has no
           // counterpart here (https://developer.apple.com/documentation/audiotoolbox/1405248-audioservicesplaysystemsound).
@@ -352,6 +376,107 @@ import AudioToolbox
 
     default:
       result(FlutterMethodNotImplemented)
+    }
+  }
+}
+
+// MARK: - Remote picture of a video call (S442 V-3, owner E-13 V-3 a)
+
+/// One Flutter texture per video session. The Apple video backend
+/// (`native/cleona_video/apple/cleona_video_apple.m`) decodes into
+/// `CVPixelBuffer`s; this object keeps the latest one for Flutter's raster
+/// thread (`copyPixelBuffer`) and announces each new one.
+///
+/// The backend calls [frameCallback] with this object as context, on a
+/// VideoToolbox thread and under its session lock; the backend holds its own
+/// reference to the object from attach until stop. The same class stands in
+/// `macos/Runner/MainFlutterWindow.swift`; it lives in this file because a new
+/// source file would need the Xcode project file edited by hand.
+final class CleonaVideoTexture: NSObject, FlutterTexture {
+  private let lock = NSLock()
+  private var latest: CVPixelBuffer?
+  private weak var registry: FlutterTextureRegistry?
+  /// Set once, before the object is handed to the backend.
+  fileprivate(set) var textureId: Int64 = 0
+
+  init(registry: FlutterTextureRegistry) {
+    self.registry = registry
+  }
+
+  /// Flutter's raster thread: the latest picture at +1, or nil before the first.
+  func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let buffer = latest else { return nil }
+    return Unmanaged.passRetained(buffer)
+  }
+
+  /// VideoToolbox thread: keep the picture, announce it. The engine wants
+  /// `textureFrameAvailable` on the platform thread.
+  fileprivate func push(_ buffer: CVPixelBuffer) {
+    lock.lock()
+    latest = buffer
+    lock.unlock()
+    let id = textureId
+    DispatchQueue.main.async { [weak self] in
+      self?.registry?.textureFrameAvailable(id)
+    }
+  }
+
+  fileprivate func drop() {
+    lock.lock()
+    latest = nil
+    lock.unlock()
+  }
+
+  /// `cleona_video_apple_frame_fn`: (context, CVPixelBufferRef at +0).
+  static let frameCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void = { context, buffer in
+    guard let context = context, let buffer = buffer else { return }
+    let texture = Unmanaged<CleonaVideoTexture>.fromOpaque(context).takeUnretainedValue()
+    texture.push(Unmanaged<CVPixelBuffer>.fromOpaque(buffer).takeUnretainedValue())
+  }
+}
+
+/// `chat.cleona/video_texture`: `register` creates and registers one texture
+/// and answers its id plus the two addresses the Dart side hands to
+/// `cleona_video_apple_attach_texture`; `unregister` releases it after the
+/// session stopped. Runs on the platform thread, where the texture registry
+/// must be called. Never sees a session pointer (Dart owns every session call).
+final class VideoTextureHandler {
+  static let channelName = "chat.cleona/video_texture"
+  private static var channel: FlutterMethodChannel?
+  /// Keeps each texture alive between `register` and `unregister`.
+  private static var live: [Int64: CleonaVideoTexture] = [:]
+
+  static func register(messenger: FlutterBinaryMessenger, textures: FlutterTextureRegistry) {
+    let channel = FlutterMethodChannel(name: channelName, binaryMessenger: messenger)
+    self.channel = channel
+    channel.setMethodCallHandler { (call, result) in
+      switch call.method {
+      case "register":
+        let texture = CleonaVideoTexture(registry: textures)
+        let id = textures.register(texture)
+        texture.textureId = id
+        live[id] = texture
+        result([
+          "textureId": id,
+          "frameCallback": Int(bitPattern: unsafeBitCast(CleonaVideoTexture.frameCallback, to: UnsafeRawPointer.self)),
+          "context": Int(bitPattern: Unmanaged.passUnretained(texture).toOpaque()),
+        ])
+      case "unregister":
+        guard let args = call.arguments as? [String: Any],
+              let id = (args["textureId"] as? NSNumber)?.int64Value else {
+          result(FlutterError(code: "BAD_ARGS", message: "textureId missing", details: nil))
+          return
+        }
+        if let texture = live.removeValue(forKey: id) {
+          texture.drop()
+          textures.unregisterTexture(id)
+        }
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
     }
   }
 }

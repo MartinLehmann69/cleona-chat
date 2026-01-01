@@ -218,7 +218,31 @@ class Address {
       fresh.state > soFar.state &&
       (soFar.sameKeys(fresh) ||
           fresh.chain.passesThrough(soFar.signingKeys));
+
+  /// The adoption rule for a STORED address — a contact's or a group pair's
+  /// (V4.2 §4.5.4 "What a receiver accepts", D-161): never a [state] more
+  /// than [kStateAheadAtMost] ahead of the receiver's clock [now]; a stored
+  /// one that lies further ahead counts as none (it heals a contact that
+  /// holds an inflated `state` already); fresh signing keys a chain connects
+  /// to the stored ones win whatever their [state] — a thief who set
+  /// `now + 24 h` before a lock-out cannot hold back the real rotation.
+  /// Whether a signature covers [fresh] is the caller's question
+  /// (`mailbox_inbound.dart`); [adopt] stays the rule of first contact.
+  static bool adoptStored(Address soFar, Address fresh, {DateTime? now}) {
+    final bound = (now ?? DateTime.now()).millisecondsSinceEpoch +
+        kStateAheadAtMost.inMilliseconds;
+    if (!soFar.sameIdentity(fresh) || fresh.state > bound) return false;
+    if (!soFar.sameKeys(fresh)) {
+      return fresh.chain.passesThrough(soFar.signingKeys);
+    }
+    return fresh.state > (soFar.state > bound ? 0 : soFar.state);
+  }
 }
+
+/// How far a `state` may lie ahead of the receiver's clock (V4.2 §4.5.4,
+/// D-161): a real address lies ahead only by the clock difference of the two
+/// devices; 24 h cover a wrong time zone (up to 14 h) and a wrong day.
+const Duration kStateAheadAtMost = Duration(hours: 24);
 
 Uint8List _foundedBy(Uint8List ed, Uint8List dsa) =>
     SodiumFFI().sha256(Uint8List.fromList([

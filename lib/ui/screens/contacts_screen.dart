@@ -223,7 +223,19 @@ class _ContactsScreenState extends State<ContactsScreen> {
                       IconButton(
                         icon: const Icon(Icons.check, color: Colors.green),
                         tooltip: 'Annehmen',
-                        onPressed: () => svc.acceptContactRequest(contact.nodeIdHex),
+                        onPressed: () async {
+                          final ok =
+                              await svc.acceptContactRequest(contact.nodeIdHex);
+                          // §15.3 (S449 G-4): held until the invitation list
+                          // is reconciled — accepted then without a second tap.
+                          if (!ok &&
+                              svc.contactAcceptHeld(contact.nodeIdHex) &&
+                              context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                content:
+                                    Text(locale.get('contact_accept_held'))));
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -463,6 +475,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
                   _showNeverFixedNeighbourDialog(context, svc, contact);
                 case 'calls_allowed':
                   _showCallsAllowedDialog(context, svc, contact);
+                case 'free_busy':
+                  _showFreeBusyReleaseDialog(context, svc, contact);
                 case 'delete':
                   _confirmDelete(context, svc, contact.nodeIdHex, contact.effectiveName);
               }
@@ -502,6 +516,16 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 ),
                 const SizedBox(width: 8),
                 Flexible(child: Text(locale.get('contact_calls_allowed'))),
+              ])),
+              PopupMenuItem(value: 'free_busy', child: Row(children: [
+                Icon(
+                  svc.isFreeBusyReleased(contact.nodeIdHex)
+                      ? Icons.check_box
+                      : Icons.check_box_outline_blank,
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                Flexible(child: Text(locale.get('calendar_fb_release_switch'))),
               ])),
               PopupMenuItem(value: 'delete', child: Text(locale.get('delete_contact'))),
             ],
@@ -613,6 +637,46 @@ class _ContactsScreenState extends State<ContactsScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// §18.1.5: release Free/Busy for this contact — the own busy times are
+  /// then placed with it beforehand, so it sees them while planning even
+  /// when this device is off. Applies at once, like the other contact
+  /// properties in this menu.
+  void _showFreeBusyReleaseDialog(
+      BuildContext context, ICleonaService svc, ContactInfo contact) {
+    final locale = AppLocale.read(context);
+    bool? chosen;
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          // Follows the service state: the IPC client learns the release
+          // with a request and redraws when the answer is in.
+          ctx.watch<CleonaAppState>();
+          final released = chosen ?? svc.isFreeBusyReleased(contact.nodeIdHex);
+          return AlertDialog(
+            title: Text(shownContactName(contact.effectiveName, locale)),
+            content: SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: released,
+              title: Text(locale.get('calendar_fb_release_switch')),
+              subtitle: Text(locale.get('calendar_fb_release_hint')),
+              onChanged: (v) {
+                setDialogState(() => chosen = v);
+                svc.setFreeBusyRelease(contact.nodeIdHex, v);
+              },
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(locale.get('close')),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

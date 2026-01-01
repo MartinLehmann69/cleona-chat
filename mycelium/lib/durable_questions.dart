@@ -5,8 +5,10 @@
 /// **The stock at an edge.** At start, on a network change, when a new
 /// neighbour is found ([DurableNode.edge], called by the application at
 /// exactly these three edges) and when the user opens a channel
-/// ([DurableNode.channelOpened]), a node asks ONE neighbour that has shown
-/// the capability: "identifiers of channel K since T" with its own state
+/// ([DurableNode.channelOpened]), a node asks each OPEN neighbour (at most
+/// four, §11.8.8) that has shown the capability — never a remembered
+/// capable node outside the open set (S429 G-3): "identifiers of channel K
+/// since T" with its own state
 /// root. Agreeing roots give one packet, "same"; otherwise the list, and
 /// the node fetches what it lacks from the node that answered. At an edge
 /// the node asks for every channel it holds and fetches; for every channel
@@ -21,13 +23,15 @@
 /// or "unknown". A holder that does not answer gives way to the next, at
 /// most [kDepositHolders] are asked.
 ///
-/// Each question is sent once and waits for its answer ([DurableAsk]); the
-/// repeats on silence belong to the transport (§11.3a). A question the node
+/// Each question is a request of the transport ([DurableAsk] →
+/// `Silence.ask`): it is repeated on silence and its address fails there
+/// (§11.3a, S427 RF-3), nothing here repeats or times. A question the node
 /// took and left unanswered marks it as failed only if it never showed the
 /// capability (§16.0 "Older 4.2 versions", `DurableNode.failed`, S424 F-9);
 /// a capable node that stayed silent, and one the question never reached
 /// (handshake unanswered), is skipped only until the next edge or opening
-/// (S420, BL-2). Either way the question goes to the next capable node.
+/// (S420, BL-2). Either way the question goes to the next capable open
+/// neighbour.
 library;
 
 import 'dart:async';
@@ -36,6 +40,8 @@ import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/durable_ask.dart';
+import 'package:mycelium/durable_channel_capability.dart'
+    show DurableNodeChannels;
 import 'package:mycelium/durable_deposit.dart'
     show kDepositHolders, kStockAskOpenAtMost;
 import 'package:mycelium/durable_fetch.dart' show nodeKey;
@@ -45,6 +51,10 @@ import 'package:mycelium/durable_serve.dart' show stateRootOf;
 import 'package:mycelium/durable_stock.dart';
 import 'package:mycelium/durable_trace.dart';
 import 'package:mycelium/kinds.dart' as kinds;
+import 'package:mycelium/node_silence.dart' show NodeSilence;
+
+/// The stock question as the transport's line names it (`Silence: …`).
+const String _stockWhat = 'durable stock question 0x95';
 
 class _Fingerprint {
   final int channel;
@@ -154,7 +164,7 @@ class DurableQuestions {
     final primary = _stock[channel]?.$1;
     final open = d.openNodeKeys();
     var asked = primary == null ? 0 : 1;
-    for (final to in d.capableNodes) {
+    for (final to in d.caps.askable(channel, d.capableNodes)) {
       if (asked >= kStockAskOpenAtMost) break;
       final k = nodeKey(to);
       if (primary != null && nodeKey(primary) == k) continue;
@@ -164,11 +174,15 @@ class DurableQuestions {
       final held = d.stock.held(channel);
       final since = held.isNotEmpty ? held.first.ageHours : kSinceBeginning;
       final p = stockAskPacket(channel, since, stateRootOf(d.stock, channel));
-      final a = DurableAsk(() => d.send(p, to), (why, reached) {
+      final a = DurableAsk(d.node.silence, to, () => d.send(p, to),
+          (why, reached) {
         _spread.remove(key);
         _unreached.add(k);
+        // S442 B1: reached and silent about a channel it never showed — an
+        // older 4.2 version, not asked about the channel again (§16.0).
+        if (reached) d.caps.failed(channel, k);
         d.report('Durable: stock question to $k failed — $why');
-      });
+      }, evidence: d.isCapableFor(channel, k), what: _stockWhat);
       _spread[key] = (to, a);
       asked++;
       stockAsked++;
@@ -178,7 +192,12 @@ class DurableQuestions {
   }
 
   /// "Identifiers of channel [channel] since T" to the most recent capable
-  /// node — unless such a question for [channel] is already running.
+  /// OPEN neighbour — unless such a question for [channel] is already
+  /// running. §16.0 "asks each of its open neighbours (§11.8.8, at most
+  /// four) that has named an identifier or answered such a question
+  /// before" (D-126 V3): never a remembered capable node outside the open
+  /// set, so never an address the neighbourhood removed, and the fallback
+  /// after a failure stays inside the open set too (S429 G-3).
   void ask(int channel, {required bool fetch}) {
     final running = _stock[channel];
     if (running != null) {
@@ -186,13 +205,18 @@ class DurableQuestions {
       if (fetch && !running.$3) _stock[channel] = (running.$1, running.$2, true);
       return;
     }
-    final capable = d.capableNodes;
-    final to = capable
-        .where((c) => !_unreached.contains(nodeKey(c)))
-        .firstOrNull;
-    // Capable nodes exist, but none was reached since the last edge: the
-    // next edge or opening asks again (§16.0, no clock).
-    if (to == null && capable.isNotEmpty) return;
+    // S442 B1: for a channel with its own capability the nodes that showed
+    // it first, then the untried ones, never one locked out for it.
+    final capable = d.caps.askable(channel, d.capableNodes);
+    final open = d.openNodeKeys();
+    final to = capable.where((c) {
+      final k = nodeKey(c);
+      return open.contains(k) && !_unreached.contains(k);
+    }).firstOrNull;
+    // Capable nodes exist, but none is an open neighbour reached since the
+    // last edge (or, for a channel of its own, none is left that has not
+    // refused it): the next edge or opening asks again (§16.0, no clock).
+    if (to == null && d.capableNodes.isNotEmpty) return;
     if (to == null) {
       durableTraceStockAsk(d.report, channel, null);
       if (fetch && !d.stock.heldChannels().contains(channel)) {
@@ -212,16 +236,18 @@ class DurableQuestions {
             ? kSinceBeginning
             : DateTime.now().difference(learned).inHours + 1;
     final p = stockAskPacket(channel, since, stateRootOf(d.stock, channel));
-    final a = DurableAsk(() => d.send(p, to), (why, reached) {
+    final a = DurableAsk(d.node.silence, to, () => d.send(p, to),
+        (why, reached) {
       final f = _stock.remove(channel)?.$3 ?? fetch;
       d.report('Durable: stock question to ${nodeKey(to)} failed — $why');
       // Locked out only a node that never showed the capability; a capable
-      // one, reached or not, is skipped until the next edge (S424 F-9).
-      if (!(reached && d.failed(to))) {
+      // one, reached or not, is skipped until the next edge (S424 F-9). For
+      // a channel of its own the lockout covers that channel (S442 B1).
+      if (!(reached && d.failedFor(channel, to))) {
         _unreached.add(nodeKey(to));
       }
-      ask(channel, fetch: f); // the next capable node, if any
-    });
+      ask(channel, fetch: f); // the next capable open neighbour, if any
+    }, evidence: d.isCapableFor(channel, nodeKey(to)), what: _stockWhat);
     _stock[channel] = (to, a, fetch);
     stockAsked++;
     a.start();
@@ -244,13 +270,17 @@ class DurableQuestions {
         List.generate(kAskRandomBytes, (_) => _random.nextInt(256)));
     final key = _hex(r);
     f.at = to;
-    f.ask = DurableAsk(
+    f.ask = DurableAsk(d.node.silence, to,
         () => d.send(fingerprintAskPacket(f.channel, r, f.fingerprint), to),
         (_, reached) {
       _prints.remove(key);
       if (reached) d.failed(to);
       _printNext(f);
-    });
+    },
+        // A holder that has not shown the capability may be an older 4.2
+        // version (§16.0): its silence fails no address.
+        evidence: d.isCapable(nodeKey(to)),
+        what: 'durable fingerprint question 0x97');
     _prints[key] = f;
     f.ask!.start();
   }
@@ -273,7 +303,7 @@ class DurableQuestions {
         s.$2.answered();
         fetch = true;
       }
-      d.capable(from);
+      d.capableFor(a.channel, from);
       durableTraceStockAnswer(d.report, a.channel, from,
           same: a.same, ids: a.ids.length);
       if (a.same) {

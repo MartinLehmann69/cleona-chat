@@ -2,10 +2,14 @@
 //
 // ── WHAT STANDS HERE AND WHY ONLY THAT ──────────────────────────────────
 //
-// §13 has three stages: the recovery bundle (§13.3), the emergency call (§13.4)
-// and the recovery broadcast (§13.5). All three hang on
-// tags that can be derived EXCLUSIVELY from the 24-word phrase
-// — that is the load-bearing property of the whole chapter:
+// §13 has three stages: the recovery bundle (§13.3), the distress call (§13.4)
+// and the restore request (§13.5). They hang on key material that can be
+// derived EXCLUSIVELY from the 24-word phrase — that is the load-bearing
+// property of the whole chapter. The distress call is not derived here: it
+// is an object of the recovery channel (§13.4.2, §16.0), its tag and body
+// key come from the founding key (`mycelium/lib/distress_call.dart`); the
+// V4.1 derivations `H`, `restore_key`, `σ_RR`, `tag_RR` of the withdrawn
+// construction are gone (S448 P0):
 //
 //   §13.1.3: "The recovering user possesses exclusively
 //   **self-referential** key material."
@@ -93,9 +97,8 @@
 //
 // What however stands without any open question is the schedule itself.
 // It is normed verbatim in §13, and every line below carries its
-// quote. It is moreover the piece that every later stage needs:
-// without `tag_R` there is nothing to store, without `H` no emergency call, without
-// `tag_RR` no way back.
+// quote. It is moreover the piece the bundle needs: without `tag_R` there
+// is nothing to store.
 //
 // ── WHAT THIS FILE DOES NOT CLAIM ───────────────────────────────────
 //
@@ -105,7 +108,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -192,24 +194,10 @@ const int kRecoveryHarvestEpochs = 3;
 const Duration kRecoveryRenewalInterval =
     Duration(seconds: kRecoveryEpochSeconds);
 
-/// §13.4.6: emergency-call lifetime „**31 d**, no renewal".
-const Duration kRestoreBeaconTtl = Duration(days: 31);
-
-/// The running number of the 14-day epoch at a point in time.
-///
-/// ── WITHOUT OFFSET, AND THAT IS A DECISION ──────────────────────
-///
-/// `responsibility.dart` staggers the delivery epochs per tag
-/// (`epochOffsetFor`), so that not all nodes roll at the same time.
-/// Here that is NOT possible without paying a price: the
-/// emergency call identifier `H` (§13.4.2) is also computed by the CONTACT, namely
-/// from `founding_pk_A` alone. Both sides must hit the same epoch.
-/// An offset from `founding_pk_A` would be known to both sides
-/// and would work — it is deliberately NOT built here, because §13.4.2 already
-/// handles the edge blur differently: "1 identifier per contact
-/// and epoch, so **3 with ±1 tolerance**". Whoever wants the offset later
-/// changes a wire-relevant quantity; that is a proposal,
-/// not a refactoring.
+/// The running number of the 14-day epoch at a point in time, without
+/// offset (the epochs of [recoveryHarvestEpochs]). The distress call
+/// (§13.4) has no epoch: it carries its issue minute
+/// (`mycelium/lib/distress_call.dart`).
 int recoveryEpochFor(DateTime utc) =>
     (utc.toUtc().millisecondsSinceEpoch ~/ 1000) ~/ kRecoveryEpochSeconds;
 
@@ -349,80 +337,6 @@ Uint8List identityMarkerTag(Uint8List seed, int identityIndex, int epoch) {
   _checkIndex(identityIndex);
   return _hkdf(seed, _chain(['identity-marker', identityIndex, epoch]));
 }
-
-// ─────────────────────────────────────────────────────────────────────────
-// STEP 2 — THE DISTRESS CALL (§13.4.2) AND ITS RETURN PATH (§13.4.3)
-// ─────────────────────────────────────────────────────────────────────────
-
-/// `H = SHA-256(kIdentityDomain ‖ "restore" ‖ founding_pk_A ‖ epoch_e)`
-/// (§13.4.2, normative).
-///
-/// ── THE ONLY TAG OF THIS CHAPTER THAT A STRANGER COMPUTES ───────
-///
-/// §13.4.2: "A contact checks by harvesting under the self-computed `H`
-/// of their contacts — they know each contact's `founding_pk` and can
-/// form `H`."
-///
-/// And what it does NOT reveal: "The tag `H` is an opaque hash: whoever
-/// does **not** have `founding_pk_A` sees ,someone is recovering,` not
-/// ,A is recovering.`"
-///
-/// [foundingEd25519Pk] is the FOUNDING key (§15.2), not the
-/// current one. It is the only one that survives every rotation — and the
-/// only one a contact certainly has from its contact record.
-Uint8List restoreBeaconId(Uint8List foundingEd25519Pk, int epoch) {
-  if (foundingEd25519Pk.length != 32) {
-    throw ArgumentError(
-        'Founding key must be 32 B, is ${foundingEd25519Pk.length}');
-  }
-  return SodiumFFI().sha256(Uint8List.fromList(<int>[
-    ...kIdentityDomainBytes,
-    ..._chain(['restore', foundingEd25519Pk, epoch]),
-  ]));
-}
-
-/// The three identifiers under which a contact looks after an emergency call.
-///
-/// §13.4.2: "1 identifier per contact and epoch, so **3 with ±1
-/// tolerance**". The tolerance is not a convenience, but the substitute for
-/// the missing epoch offset (see [recoveryEpochFor]).
-List<Uint8List> restoreBeaconIdsAround(
-    Uint8List foundingEd25519Pk, DateTime utc) {
-  final e = recoveryEpochFor(utc);
-  return [
-    for (final d in const [-1, 0, 1]) restoreBeaconId(foundingEd25519Pk, e + d)
-  ];
-}
-
-/// `restore_key = HKDF(seed, "restore")` (§13.4.3) — „derivable only by A".
-Uint8List restoreKey(Uint8List seed) {
-  _checkSeed(seed);
-  return _hkdf(seed, _chain(['restore']));
-}
-
-/// `σ_RR(e) = HKDF(restore_key, "restore-resp-line" ‖ e)` (§13.4.3).
-///
-/// The collection line on which A collects the responses of its contacts.
-/// "A harvests `σ_RR` during recovery: **1 temporary harvest line**."
-Uint8List restoreResponseLine(Uint8List restoreKeyA, int epoch) =>
-    _hkdf(_checkKey(restoreKeyA),
-        _chain(['restore-resp-line', epoch]));
-
-/// `tag_RR(e) = HKDF(restore_key, "restore-resp" ‖ e)` (§13.4.3).
-///
-/// ── THE SINGLE-USE-TAG INVARIANT EXPLICITLY DOES NOT APPLY HERE ───────
-///
-/// §13.4.3 verbatim: „`tag_RR` is a family following the **R-26
-/// pattern** (many deliveries under one tag) — the same concession the
-/// invite family (§15.3.2) makes. The single-use-tag invariant
-/// deliberately does not apply here; it is a collection inbox for a
-/// limited time."
-///
-/// The declared price stands next to it: „Whoever sees the distress call
-/// knows `tag_RR` and can place deliveries under the family (junk) and
-/// **see** the responses — but not **read** them."
-Uint8List restoreResponseTag(Uint8List restoreKeyA, int epoch) =>
-    _hkdf(_checkKey(restoreKeyA), _chain(['restore-resp', epoch]));
 
 // ─────────────────────────────────────────────────────────────────────────
 // DIE VERSIEGELUNG DES BUENDELS (§13.3.3)

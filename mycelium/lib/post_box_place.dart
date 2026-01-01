@@ -113,7 +113,12 @@ class PostBoxPlacing {
     // an `unawaited`.
     unawaited(() async {
       try {
+        final pow = Stopwatch()..start();
         final proofOfWork = await depositProofOfWork(id, underValue, content);
+        // S451 RCA round 2 measurement (R2-4/R2-5), log only. Deliberately
+        // not starting with "deposit": smokes count those lines as sent.
+        report?.call('proof of work for deposit ${idHex.substring(0, 8)} in '
+            '${pow.elapsedMilliseconds} ms');
         if (!identical(_deposits[idHex], h)) return; // replaced meanwhile
         if (ended?.call() ?? false) {
           report?.call('deposit dropped — acknowledged before its proof of work (§7.1)');

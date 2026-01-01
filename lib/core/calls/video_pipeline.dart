@@ -18,9 +18,11 @@
 ///
 /// ## No `dart:ui` (deliberate, and load-bearing)
 ///
-/// This library imports `dart:ffi`, `dart:io`, `dart:typed_data` and
-/// `package:ffi` — nothing else. In particular **no `dart:ui` and no
-/// `package:flutter`**.
+/// This library imports `dart:async`, `dart:ffi`, `dart:io`, `dart:typed_data`
+/// and `package:ffi` — nothing else. In particular **no `dart:ui` and no
+/// `package:flutter`**. The one Flutter call the Apple texture needs (a
+/// MethodChannel) is injected from the app as a
+/// [PlatformVideoTextureRegistrar].
 ///
 /// That is not tidiness. The superseded `VideoEngine` imported `dart:ui`, which
 /// forced it behind a factory only the Flutter process wires up. On Linux and
@@ -68,6 +70,7 @@
 /// handle, and a caller bug stays an exception.
 library;
 
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -213,6 +216,12 @@ typedef _SubmitDart = int Function(Pointer<Void>, Pointer<Uint8>, int, int);
 
 typedef _TextureNative = Int32 Function(Pointer<Void>, Pointer<Int64>);
 typedef _TextureDart = int Function(Pointer<Void>, Pointer<Int64>);
+// Apple only (cleona_video_apple.m, S442 V-3): session, texture id, the app's
+// frame callback, the app's texture object.
+typedef _AttachTextureNative = Int32 Function(
+    Pointer<Void>, Int64, Pointer<Void>, Pointer<Void>);
+typedef _AttachTextureDart = int Function(
+    Pointer<Void>, int, Pointer<Void>, Pointer<Void>);
 
 typedef _SetEnabledNative = Void Function(Pointer<Void>, Int32);
 typedef _SetEnabledDart = void Function(Pointer<Void>, int);
@@ -785,6 +794,38 @@ class VideoNativeLibrary {
   }
 }
 
+// ── The Apple texture (S442 V-3) ─────────────────────────────────────
+
+/// A Flutter texture the app registered for one session: its id plus the
+/// two addresses `cleona_video_apple_attach_texture` takes — the app's C frame
+/// callback and its texture object. Opaque to Dart; no pixel crosses (I10).
+class PlatformVideoTexture {
+  const PlatformVideoTexture({
+    required this.textureId,
+    required this.frameCallback,
+    required this.context,
+  });
+
+  final int textureId;
+  final int frameCallback;
+  final int context;
+}
+
+/// Registers and releases the Flutter texture of a session whose backend
+/// cannot reach Flutter's texture registry itself — Apple, where the registry
+/// lives in the Runner (Android installs it into its backend at app start,
+/// `MainActivity.kt`). Implemented by the app over a MethodChannel
+/// (`lib/core/platform/apple_video_texture.dart`) and installed in
+/// [VideoPipeline.textureRegistrar]; null in the daemon and in tests, which
+/// have no Flutter engine and therefore no texture.
+abstract interface class PlatformVideoTextureRegistrar {
+  /// A new texture, or null when the platform registered none.
+  Future<PlatformVideoTexture?> register();
+
+  /// Releases a texture from [register]. Never throws.
+  Future<void> unregister(int textureId);
+}
+
 // ── The pipeline ─────────────────────────────────────────────────────
 
 /// One video session: capture + encode outbound, decode + render inbound.
@@ -828,6 +869,21 @@ class VideoPipeline {
 
   bool _closed = false;
   bool _running = false;
+
+  /// Where the backend was loaded from (`'<process>'` on iOS). For log lines.
+  String get libraryPath => _lib.path;
+
+  /// The app's texture registrar on Apple (S442 V-3), installed by the app
+  /// at start (`main.dart`). Null in the daemon and in tests.
+  static PlatformVideoTextureRegistrar? textureRegistrar;
+
+  /// The Flutter texture attached to the current run (Apple), released at
+  /// [stop] / [close].
+  int? _platformTextureId;
+
+  /// Counts [start]s, so a registration that completes after a stop and a
+  /// new start is not attached to the wrong run.
+  int _runGeneration = 0;
 
   late Pointer<Uint8> _readBuf;
   late int _readBufCap;
@@ -1055,6 +1111,7 @@ class VideoPipeline {
       throw VideoPipelineException('start failed', code: rc);
     }
     _running = true;
+    _runGeneration++;
   }
 
   /// Stops capture, encoder and decoder. Idempotent. The session can be
@@ -1064,6 +1121,65 @@ class VideoPipeline {
     _lib._lib.lookupFunction<_SessionVoidNative, _SessionVoidDart>(
         'cleona_video_stop')(_session);
     _running = false;
+    _releasePlatformTexture();
+  }
+
+  /// Apple (S442 V-3): has the app register a Flutter texture for this run
+  /// and hands it to the backend, so [textureId] returns its id until [stop].
+  /// Elsewhere a no-op: Android's backend creates its texture itself, and
+  /// Linux/Windows/the daemon have none.
+  ///
+  /// Returns null when there is nothing to report — attached, already
+  /// attached, or no registrar/backend support on this platform — and the
+  /// reason when registering or attaching failed. Never throws.
+  ///
+  /// Every session call stays in this isolate: the app only registers the
+  /// texture and never sees the session pointer, so attaching cannot race
+  /// with [close].
+  Future<String?> attachPlatformTexture() async {
+    final registrar = textureRegistrar;
+    if (registrar == null || _closed || !_running) return null;
+    if (_platformTextureId != null) return null;
+    if (!_lib._lib.providesSymbol('cleona_video_apple_attach_texture')) {
+      return null;
+    }
+    final generation = _runGeneration;
+
+    final PlatformVideoTexture? texture;
+    try {
+      texture = await registrar.register();
+    } catch (e) {
+      return 'texture register failed: $e';
+    }
+    if (texture == null) return 'texture register returned nothing';
+
+    if (_closed || !_running || generation != _runGeneration ||
+        _platformTextureId != null) {
+      unawaited(registrar.unregister(texture.textureId));
+      return null;
+    }
+
+    final attach = _lib._lib.lookupFunction<_AttachTextureNative,
+        _AttachTextureDart>('cleona_video_apple_attach_texture');
+    final rc = attach(_session, texture.textureId,
+        Pointer<Void>.fromAddress(texture.frameCallback),
+        Pointer<Void>.fromAddress(texture.context));
+    if (rc != _kOk) {
+      unawaited(registrar.unregister(texture.textureId));
+      return 'texture attach failed (rc=$rc)';
+    }
+    _platformTextureId = texture.textureId;
+    return null;
+  }
+
+  /// After the native stop: the backend no longer calls the texture object,
+  /// so the app may drop it.
+  void _releasePlatformTexture() {
+    final id = _platformTextureId;
+    if (id == null) return;
+    _platformTextureId = null;
+    final registrar = textureRegistrar;
+    if (registrar != null) unawaited(registrar.unregister(id));
   }
 
   /// Whether [start] has been called and [stop] has not.
@@ -1254,6 +1370,7 @@ class VideoPipeline {
     _lib._lib.lookupFunction<_SessionVoidNative, _SessionVoidDart>(
         'cleona_video_close')(_session);
     _session = nullptr;
+    _releasePlatformTexture();
 
     calloc.free(_readBuf);
     calloc.free(_outSize);

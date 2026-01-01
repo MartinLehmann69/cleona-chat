@@ -9,10 +9,9 @@ import 'package:cleona/core/storage/atomic_replace.dart';
 ///
 /// Key source (Architecture §3.7 / v4_1 §4.5.3, §21.4):
 /// - **The key is PASSED IN**, seed-derived
-///   (`HdWallet.deriveFileEncKey` / `deriveSharedFileEncKey`).
-/// - Legacy holdings may still lie under the random `db.key`; that is
-///   READ via [legacyOrNull] in order to replace it — never to keep
-///   writing it.
+///   (`HdWallet.deriveFileEncKey` / `deriveSharedFileEncKey`). It is a
+///   required argument (S438): v4_2 §4.5.2, no code path creates or reads
+///   a `db.key`.
 ///
 /// ── THIS CLASS NO LONGER GENERATES A KEY (S368) ──────────────
 ///
@@ -32,68 +31,33 @@ import 'package:cleona/core/storage/atomic_replace.dart';
 /// soon as it lies there (`maintenance/3.2:key_migration.dart:251-252`). A
 /// post-quantum-secure messenger does not store a key in plaintext.
 ///
-/// The constructor WITHOUT [key] therefore **throws** if no legacy key
-/// is present. Whoever wants to read legacy holdings takes [legacyOrNull]
-/// and handles `null`.
+/// Since S368 the constructor without a key no longer minted one but read
+/// an existing `db.key` or threw; since S438 (inventory W3 C7) the key is
+/// required and there is no reader of a `db.key` at all — no profile a 4.2
+/// build can load carries one (last writer S368, store schema 2 refused
+/// since S393, unmarked profiles wiped at first start).
 ///
 /// Format: [24-byte nonce][ciphertext with 16-byte MAC]
 class FileEncryption {
   final String baseDir;
-  late final Uint8List _key;
+  final Uint8List _key;
   final SodiumFFI _sodium = SodiumFFI();
 
-  /// Create a FileEncryption instance.
+  /// Create a FileEncryption instance under [key] (seed-derived, §3.7).
   ///
-  /// [key] is the normal case (seed-derived, §3.7). Without [key] an
-  /// EXISTING legacy key is read; if there is none, it throws —
-  /// none is generated any more.
-  FileEncryption({required this.baseDir, Uint8List? key}) {
-    _key = key ?? _loadLegacyKeyOrThrow(baseDir);
-  }
+  /// THROWS when [key] is `null` — as it did since S368 on every profile
+  /// of this line (the legacy-key fallback found no `db.key` there and
+  /// threw); since S438 without looking for one. Callers that hold an
+  /// optional key keep the same contract: no key, no storage.
+  FileEncryption({required this.baseDir, required Uint8List? key})
+      : _key = key ?? _noKey(baseDir);
 
-  /// The storage of legacy holdings, or `null` if there is no legacy
-  /// key. **Never creates one.**
-  ///
-  /// This is the only permissible path to a `db.key`-sealed holding: it
-  /// has a `null` that the caller must handle, instead of silently
-  /// inventing a fresh random key and then failing on a ciphertext that
-  /// it has itself made unreadable.
-  static FileEncryption? legacyOrNull(String baseDir) {
-    final bytes = legacyKeyBytes(baseDir);
-    if (bytes == null) return null;
-    return FileEncryption(baseDir: baseDir, key: bytes);
-  }
+  static Never _noKey(String baseDir) => throw StateError(
+      'FileEncryption without a key in $baseDir — there is no fallback '
+      '(v4_2 §4.5.2: no code path creates or reads a db.key). Pass the '
+      'seed-derived key.');
 
-  /// Whether this profile carries a legacy key at all any more.
-  static bool hasLegacyKey(String baseDir) => legacyKeyBytes(baseDir) != null;
-
-  /// Reads the legacy key without ever generating one: `db.key`, otherwise
-  /// `.db.key.migrated` (the takeover that existed until S368 left that
-  /// behind). `null` if neither is present in usable form.
-  static Uint8List? legacyKeyBytes(String baseDir) {
-    for (final name in ['db.key', '.db.key.migrated']) {  // V3-TOUCH-OK: legacy key fallback, normative in v4_1 §4.5.3 (db.key is one of the six files that never move into the database)
-      final f = File('$baseDir/$name');
-      if (!f.existsSync()) continue;
-      final bytes = f.readAsBytesSync();
-      if (bytes.length == 32) return Uint8List.fromList(bytes);
-      RedactedConsole.err('[FileEncryption] WARNING: $name has ${bytes.length} B '
-          '(expected 32) — ignored, NOT replaced');
-    }
-    return null;
-  }
-
-  static Uint8List _loadLegacyKeyOrThrow(String baseDir) {
-    final bytes = legacyKeyBytes(baseDir);
-    if (bytes != null) return bytes;
-    throw StateError(
-        'FileEncryption without a key and no legacy key file in $baseDir — '  // V3-TOUCH-OK: legacy key fallback, normative in v4_1 §4.5.3 (db.key is one of the six files that never move into the database)
-        'refusing to mint a random db.key (S368: that file was the plaintext '
-        'root of the chain db.key -> master_seed.json.enc -> message store). '
-        'Pass a seed-derived key, or use FileEncryption.legacyOrNull().');
-  }
-
-  /// The key under which this storage works — seed-derived
-  /// or (legacy profile, linked device without seed) the legacy `db.key`.
+  /// The key under which this storage works — seed-derived.
   ///
   /// **What for.** `MediaStore` (S362) seals the attachments and must use
   /// THE SAME base key as the messages they hang on — otherwise a profile

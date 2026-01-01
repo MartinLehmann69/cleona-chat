@@ -210,6 +210,13 @@ class Link {
   /// `true` the first time only — then [unopenedSaid] is set.
   bool unopenedFirst() => !unopenedSaid && (unopenedSaid = true);
 
+  /// V4.2 §11.8.7 "The replaced key still opens" (D-163): the receive key of
+  /// the link the handshake of this one replaced, with the time that link
+  /// was last heard — at most one (`shell_replaced.dart`). Memory only
+  /// (§11.6); `null` from the first packet under [receiveKey] on, and it
+  /// leaves with this link.
+  (Uint8List, DateTime)? replaced;
+
   Link(this.sendKey, this.receiveKey, this.heard)
       : last = heard,
         lastReal = heard;

@@ -120,7 +120,11 @@ class _InvitationCardViewState extends State<InvitationCardView> {
   void _onServiceState() {
     _previousOnStateChanged?.call();
     if (!mounted) return;
-    if (_card?.faceToFace == true || _noWayIn?.faceToFace == true) {
+    // §15.3 "partially revoked": an answer of another own device ends
+    // "revoked, synchronization in progress" — the list is read again.
+    if (_card?.faceToFace == true ||
+        _noWayIn?.faceToFace == true ||
+        (_standing?.revokedSyncing.isNotEmpty ?? false)) {
       unawaited(_loadStanding());
     }
   }
@@ -613,6 +617,19 @@ class _InvitationCardViewState extends State<InvitationCardView> {
           onPressed: () => _revoke(i.id),
           child: Text(locale.get('invite_revoke')),
         ),
+      ));
+    }
+    // §15.3: revoked here, not yet confirmed by every other own device
+    // (§14.7 Type 14) — shown as exactly that, never silently gone.
+    for (final i in standing.revokedSyncing) {
+      final kind = locale.get(
+          i.kind == InvitationKind.single ? 'card_kind_single' : 'card_kind_open');
+      out.add(ListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: Text(i.label.isEmpty ? kind : '$kind — ${i.label}', style: small),
+        subtitle: Text(locale.get('invite_revoked_syncing'),
+            style: small?.copyWith(color: scheme.onSurfaceVariant)),
       ));
     }
     if (_revokeMessageKey != null) {

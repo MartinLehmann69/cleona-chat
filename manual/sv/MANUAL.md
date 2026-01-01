@@ -110,6 +110,20 @@ avisering med en siffra på appikonen. Samtal når inte en iPhone vars app inte 
    okända källor (Android frågar dig automatiskt).
 3. Tryck på "Installera" och vänta tills installationen är klar.
 
+**Samsung-telefoner: "Automatisk blockering" (Auto Blocker).** Om din
+Samsung rapporterar att en okänd app blockerades, även om du tillät
+installationen, är Automatisk blockering påslagen. Den blockerar alla appar
+som inte kommer från Play Store eller Galaxy Store -- uppdateringar av
+Cleona också. Så här gör du:
+1. Öppna Inställningar, sedan "Säkerhet och integritet (Security and
+   privacy)", sedan "Automatisk blockering (Auto Blocker)" (på vissa
+   versioner under "Fler säkerhetsinställningar (More security
+   settings)").
+2. Stäng av Automatisk blockering.
+3. Installera Cleona eller uppdateringen.
+4. Efteråt kan du slå på Automatisk blockering igen. Inför varje senare
+   uppdatering måste du stänga av den kort en gång till.
+
 **iOS:**
 1. Öppna TestFlight-inbjudningslänken på din iPhone.
 2. Tryck på "Installera". TestFlight är Apples officiella väg för att
@@ -179,6 +193,136 @@ en gång till. På Android bekräftar du det med ditt skärmlås.
 
 För att chatta med någon måste du först lägga till personen som kontakt.
 Det finns flera sätt till det -- alla förklaras i nästa avsnitt.
+
+**Ställ in portöppning**
+
+Efter första starten är det värt att titta på din router. På en
+dator och på en telefon i Wi-Fi hemma hos dig bör du inte hoppa över
+det här steget.
+
+*Varför?* Dina meddelanden kommer fram även utan portöppning: Cleona
+bygger varje anslutning från din enhet, och meddelanden till dig går
+via dina fasta grannar. Utan öppning kan dock ingen nå dig direkt
+utifrån. Det får följder:
+
+- **Inkommande samtal** når bara en enhet som är nåbar utifrån.
+- **Dina kontakter förlorar en betrodd granne.** Som fasta grannar
+  väljer Cleona i första hand enheter från dina kontakter -- men bara
+  sådana som är nåbara utifrån (se kapitel 14). Är din inte det, går
+  dina kontakters meddelanden via andra enheter i nätet.
+- **Stora grupper:** I grupper med mer än 16 medlemmar sparar
+  datorerna hos ägaren, administratörerna och medlemmarna meddelandena
+  åt alla -- men bara datorer som är nåbara utifrån.
+- **Stora filer:** Delar av andras stora filer sparar bara en enhet
+  som är nåbar utifrån (se "Cache för andras media" i kapitel 13).
+- **Batteri och datamängd:** Utan öppning måste din enhet hålla vägen
+  till sina grannar öppen med små paket -- i början var 30:e sekund
+  (IPv4) och var 60:e sekund (IPv6), tills Cleona har mätt hur länge
+  din router håller vägen öppen av sig själv. Är din port öppen
+  utifrån, försvinner dessa paket.
+
+*Vem drabbas särskilt:*
+
+- **Datorer** räknas i Cleona som enheter som kör dygnet runt. Nätet
+  stödjer sig mest på dem: som grannar till dina kontakter, i stora
+  grupper och för stora filer. En dator utan öppning kan inte ta över
+  något av det.
+- **Telefoner i Wi-Fi hemma hos dig** sitter bakom samma router som
+  din dator. Utan öppning kan de inte nås för inkommande samtal och
+  skickar paketen som håller vägen öppen.
+- **Telefoner på mobildata:** Här kan du inte öppna något. På
+  mobildata delar oftast många kunder en enda IPv4-adress (CGNAT);
+  över den kan ingen nå dig utifrån. Har ditt mobilabonnemang IPv6
+  kontrollerar Cleona själv om din telefon är nåbar utifrån över det.
+  På mobildata erbjuder Cleona inte routerassistenten av sig själv.
+
+*Vad Cleona gör själv.* Reglaget "Portmappning i routern
+(UPnP/NAT-PMP)" i inställningarna under "Nätverk" är påslaget från
+början. Med det ber Cleona vid varje start och vid varje
+nätverksbyte din router om en öppning: för IPv4 en vidarebefordran,
+för IPv6 ett undantag i routerns brandvägg. Innan dess kontrollerar
+Cleona via en granne om din port redan är öppen utifrån -- då frågar
+den inte routern alls. Nektar routern frågar Cleona inte igen förrän
+vid nästa start eller nätverksbyte.
+
+Får din enhet ingen öppning på det sättet och ingen annan heller har
+nått dig utifrån, öppnar Cleona efter starten en gång fönstret "Bli
+nåbar utifrån" -- som mest en gång per start, aldrig på mobildata,
+och inte så länge du har valt "Påminn mig senare" (7 dagar) eller
+"Visa inte igen". Det visar dig "Porten" och "Lokal IP" på din
+enhet, på datorn dessutom en QR-kod. Med "Visa instruktioner" väljer
+du din routermodell (till exempel FRITZ!Box, Speedport, TP-Link,
+Netgear, ASUS, Linksys, Deutsche Glasfaser eller "Annan modell") och
+trycker på "Fortsätt". Sedan får du stegen för just den routern,
+värdena att fylla i och en egen del, "Med IPv6 (t.ex. DS-Lite)".
+
+Assistenten öppnar du själv när som helst via "Ställ in router":
+
+- i **Nätverksstatistiken** (stapel-ikonen med talet högst upp på
+  raden), under raden om huruvida någon har nått dig utifrån, eller
+- i **inställningarna** under "Nätverk", direkt under reglaget
+  "Portmappning i routern".
+
+Öppnar du den själv gäller inte ett tidigare "Påminn mig senare"
+eller "Visa inte igen" längre.
+
+**Under Windows** kommer Windows brandvägg dessutom. Installationen
+frågar därför en gång om administratörsrättigheter. Saknas regeln,
+eller spärrar en regel Cleona, visar appen notisen "Windows-brandväggen
+blockerar inkommande anslutningar till Cleona." med knappen "Tillåt i
+brandväggen"; Windows frågar sedan en gång om ditt samtycke.
+
+*Nekar routern,* har du två vägar:
+
+1. **Låta routern själv dela ut öppningar (UPnP).** Många routrar
+   tillåter det bara för enheter som du öppnar åt. På en FRITZ!Box:
+   "Internet" -> "Permit Access" -> "Port Sharing", klicka på Redigera
+   vid din enhet (står den inte i listan: "Add Device for Port
+   Sharing") och bocka i "Allow separate port sharing for this
+   device". Därefter trycker du i assistenten på "Kontrollera nu" --
+   eller slår av och på "Portmappning i routern". Båda delarna frågar
+   routern på nytt direkt.
+2. **Skapa en fast öppning för hand.** Det skriver du in i routern:
+   - **Protokoll:** UDP.
+   - **Port:** talet i inställningarna under "Nätverk" -> "Port"
+     (assistenten visar samma). Yttre och inre port är lika. Ändrar
+     du porten senare, anpassa öppningen.
+   - **Enhet:** din dator eller telefon. Assistenten visar dess lokala
+     IP under "Lokal IP"; alla adresser hittar du i inställningarna
+     under "Info" -> "IP-adresser".
+   - **Fast IP-adress:** Ge enheten i routern alltid samma
+     IPv4-adress (på en FRITZ!Box: "Home Network" -> "Network",
+     redigera enheten, "Always assign this network device the same
+     IPv4 address"). Det är särskilt viktigt för telefoner -- annars
+     pekar öppningen möjligen på en annan enhet efter en omstart av
+     routern eller telefonen.
+   - **IPv6:** Har din anslutning ingen egen publik IPv4-adress (till
+     exempel DS-Lite), hjälper ingen vidarebefordran. Tillåt då
+     inkommande UDP på denna port till denna enhet i
+     IPv6-brandväggen i din router. På en FRITZ!Box är det samma
+     portöppning med bocken vid "IPv6", om det erbjuds.
+     IPv6-adressen på din enhet visar assistenten under "IPv6-adress
+     för denna enhet".
+   - **Egen brandvägg på datorn:** Kör du en egen brandvägg på din
+     dator, tillåt där också inkommande UDP på denna port.
+
+*Kontrollera om det lyckades:*
+
+- I assistenten trycker du på **"Kontrollera nu"**. Cleona frågar
+  routern på nytt och väntar i upp till 30 sekunder. Där står sedan
+  "Nåbar utifrån" eller "Ännu inte nåbar utifrån — kontrollera
+  regeln".
+- Har du skapat öppningen för hand kan din router ofta inte ge Cleona
+  någon uppgift om den. Därför frågar "Kontrollera nu" dessutom en
+  granne om din port är öppen utifrån. Står det efteråt fortfarande
+  "Ännu inte nåbar utifrån — kontrollera regeln", stämmer öppningen i
+  routern ännu inte. Inom en minut efter den senaste kontrollen frågar
+  Cleona inte grannen igen -- vänta då en stund och tryck igen.
+- I **Nätverksstatistiken** räknar "Adresser utifrån, inkommande" hur
+  många enheter som självmant har nått dig utifrån. Därunder står
+  "Nåbar för andra" så snart det finns minst en, annars "Hittills har
+  ingen nått dig utifrån". Detta tal växer bara när någon verkligen
+  hör av sig till dig -- efter inställningen kan det dröja ett tag.
 
 ---
 
@@ -777,22 +921,40 @@ enhet. Detta förfarande går inte att ångra.
 
 ## 11. Flera enheter
 
-### En identitet, en enhet -- tills vidare
+### Ställa in en ytterligare enhet
 
-En identitet körs idag på en enhet. En andra enhet för samma identitet
-kommer i en senare version; i inställningarna under "Enheter" ->
-"Hantera enheter" står "Koppla ytterligare enhet" därför fortfarande som
-"Inte tillgängligt än".
+Installera Cleona på den nya enheten och skriv in dina 24 ord där. Det
+är allt: så snart en av dina hittillsvarande enheter är nåbar tar den
+upp den nya -- du behöver inte godkänna något där. I samma WLAN går det
+direkt, annars nästa gång din andra enhet hämtar. Den nya enheten får
+alla dina identiteter, kontakter, grupper och kanaler och från din
+andra enhet de 10 senaste meddelandena i varje chatt; den äldre
+historiken hämtar du i chatten med "Hämta hela historiken".
 
-När det kommer gäller: Alla enheter är likvärdiga, det finns ingen
-huvudenhet. En ytterligare enhet ställer du in med dina 24 ord, och en
-av dina hittillsvarande enheter samtycker. Högst 5 enheter.
+På var och en av dina enheter visas sedan "Ny enhet ‹Namn› har
+anslutit" med "Stäng ute". Var det inte du, stäng ut den direkt.
 
-Matar du in dina 24 ord på en ny enhet idag, flyttar du: Identiteten
-återställs på den nya enheten, och din hittillsvarande enhet tar
-efteråt bort den hos sig (se kapitel 12).
+Alla enheter är likvärdiga, det finns ingen huvudenhet. Högst 5
+enheter. Din hittillsvarande enhet fortsätter alltid att köra -- de 24
+orden på en ny enhet avslutar aldrig en annan.
 
-På flera enheter kan du idag använda olika identiteter (kapitel 10).
+Kör din andra enhet fortfarande en äldre version talar den nya enheten
+om det för dig: uppdatera först den andra enheten. Ställ alltid in en
+ny enhet med den aktuella versionen.
+
+### Stänga ute en enhet
+
+Under "Hantera enheter" kan du stänga ute vilken enhet som helst. Har
+du två enheter räcker en till det -- också den nya: så stänger du ute
+en förlorad mobil från den nya, eller omvänt en ny enhet som du bara
+ställt in för att prova, från den gamla. Från tre enheter måste flera
+samtycka. Den utestängda enheten tar bort dina identiteter hos sig så
+snart den får veta det.
+
+Viktigt: Den som har dina 24 ord kan själv ställa in en enhet med dem
+-- och läser då med. Du ser det på "Ny enhet har anslutit". Att stänga
+ute hjälper mot det bara en kort tid, eftersom orden också öppnar ditt
+nästa återställningspaket; då hjälper bara en ny identitet.
 
 ### Rotera identitetsnycklar
 
@@ -812,10 +974,16 @@ därefter bara tillsammans med detta paket.
 Om du tappar din enhet eller ställer in en ny:
 
 1. Installera Cleona på den nya enheten.
-2. Välj "Återställ" vid starten.
+2. Välj "Jag har redan 24 ord" vid starten.
 3. Skriv in dina 24 ord.
 4. Cleona återskapar därifrån alla dina identiteter -- med samma
    nycklar som förut. För dina kontakter är du samma person.
+
+Lever en av dina hittillsvarande enheter blir den nya en ytterligare
+enhet (kapitel 11). Är din gamla enhet förlorad visar den nya "Väntar
+på din andra enhet" och erbjuder "Stäng ute andra enheter". Med det tar
+den över din identitet från återställningspaketet och stänger ute de
+gamla enheterna.
 
 ### Vad som kommer tillbaka -- och vad som inte
 
@@ -826,7 +994,14 @@ kan hitta och öppna det. Där står vad din nya enhet behöver för att nå
 dina kontakter igen, och vad som under tiden låg för dig i nätverket.
 För det behöver ingen kontakt vara online.
 
-Den tidigare chathistoriken för en återställning inte tillbaka.
+Du får tillbaka din tidigare chathistorik från dina kontakter: så
+snart en kontakt är nåbar igen skickar den de 10 senaste meddelandena
+i varje gemensam konversation, och dina egna meddelanden visas igen som
+dina. Den äldre historiken hämtar du i respektive chatt med "Hämta hela
+historiken" -- Cleona visar dig i förväg hur mycket det är. Det en
+kontakt inte längre har själv kan den inte ge tillbaka till dig. Lever
+fortfarande en av dina enheter får du historiken från den i stället för
+från dina kontakter.
 
 Återställningspaketet lever i 7 dagar och förnyas av din enhet så länge
 den är igång; i inställningarna ser du hur länge det gäller. Har ingen av
@@ -835,14 +1010,17 @@ dina enheter varit igång på mer än 7 dagar, har det löpt ut. Då
 bjuda in på nytt; det som under tiden låg för dig i nätverket är
 förlorat.
 
-### Återställning är att flytta
+### Ingen enhet stängs av i smyg
 
-Upptäcker din hittillsvarande enhet senare att identiteten har
-återställts någon annanstans, tar den bort den hos sig -- med dess
-historik. Därför: Den som har dina 24 ord kan på detta sätt hämta din
-identitet från din enhet. Tills alla kontakter är tillbaka påminner
-appen dig; med "Slutför och förnya nycklar" avslutar du
-återställningen själv.
+De 24 orden avslutar aldrig en annan enhet. En gammal enhet slutar
+först när du stänger ut den -- från en av dina enheter eller, när ingen
+annan längre kör, från den nya ("Stäng ute andra enheter"). Då får din
+nya enhet nya nycklar, dina kontakter får veta det, och den gamla
+enheten tar bort dina identiteter hos sig så snart den är online igen.
+
+En kontakt som inte var online under de 7 dagarna därefter ser ingen
+leveransmarkering på sina meddelanden från den tiden och kan skicka dem
+igen.
 
 ### Vad ingen kan återställa
 
@@ -957,7 +1135,8 @@ tre nätverksreglage:
 - **Portöppning i routern** (standard: på). Cleona ber din egna
   router att öppna en dörr för Cleona. Fungerar det, är din enhet
   bättre nåbar för andra och hjälper nätverket. Cleona talar då bara med
-  din router, inte med internet.
+  din router, inte med internet. Nektar din router, står det i kapitel 2
+  under "Ställ in portöppning" vad du kan göra.
 - **Offentliga adressposter** (standard: på). Har din enhet för
   få grannar, slår den upp ytterligare ingångspunkter i en offentlig
   katalog (Nostr), och är den själv väl nåbar, registerar den sig
@@ -1204,6 +1383,7 @@ eller spärras:
 3. Trycker du på "Installera", startar installationen utan ytterligare
    frågor. På Android visar dessutom systemet sin
    installationsdialog.
+   På Samsung-telefoner blockerar "Automatisk blockering (Auto Blocker)" installationen så länge den är påslagen -- se "Installera appen" i kapitel 2.
 
 Äldre versioner erbjuds inte -- en uppdatering går alltid bara
 framåt. Är en version så gammal att den inte längre kan samarbeta

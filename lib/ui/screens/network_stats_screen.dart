@@ -174,6 +174,51 @@ class _NetworkStatsScreenState extends State<NetworkStatsScreen> {
                   ),
             ),
           ),
+        // §25.9 "UPnP/PCP status" (S447 B-2): IPv4 EVIDENCED behind
+        // CGNAT/DS-Lite (`RouterReport.carrierNat`) — a forward at the own
+        // router cannot help over IPv4; IPv6 carries. No colour of its own,
+        // like the line above: it is the normal case on mobile data.
+        if (_stats.router?.carrierNat ?? false)
+          Padding(
+            key: const ValueKey('stats-cgnat-note'),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              locale.get('nat_wizard_cgnat_info'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+            ),
+          ),
+        // §25.9 "UPnP/PCP status" (S447 B-2): what the own router answered
+        // to the request for a forward, per address family — so a user sees
+        // THAT it refused, not only that nobody reached them.
+        if (_stats.router case final r?)
+          KeyedSubtree(
+            key: const ValueKey('stats-router-answer'),
+            child: _StatTile(
+              icon: Icons.router,
+              label: locale.get('port_mapping_title'),
+              value: 'IPv4: ${locale.get(_routerAnswerKey(r.ipv4))} · '
+                  'IPv6: ${locale.get(_routerAnswerKey(r.ipv6))}',
+            ),
+          ),
+        // §25.9 (S440 F13, owner E-3 "6c"): the callability assistant from
+        // the line of the question "does anyone reach me from outside?".
+        // Opening it by hand lifts an earlier "later"/"never"
+        // (`requestNatWizard`). Always offered — also when reachable, the
+        // user may want to check the rule.
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 16, 8),
+            child: TextButton.icon(
+              key: const ValueKey('stats-open-nat-wizard'),
+              icon: const Icon(Icons.router),
+              label: Text(locale.get('nat_wizard_open')),
+              onPressed: widget.service.requestNatWizard,
+            ),
+          ),
+        ),
         // §25.4 lists the DATA-SAVING MODE as a metric of this section
         // ("Data-saving mode | §22.6, §5.4 | active/inactive"), and
         // §24.4.2 turns it into the requirement: "a visible state, not a
@@ -552,6 +597,17 @@ class _HealthBadge extends StatelessWidget {
   }
 }
 
+/// The text key of one router answer state (`RouterReport`, S447 B-2).
+String _routerAnswerKey(String state) => switch (state) {
+      kRouterGranted => 'router_answer_granted',
+      kRouterRefused => 'router_answer_refused',
+      kRouterNoAnswer => 'router_answer_no_answer',
+      kRouterOff => 'router_answer_off',
+      kRouterFirewallOff => 'router_answer_firewall_off',
+      kRouterNoIpv6 => 'router_answer_no_ipv6',
+      _ => 'router_answer_not_asked',
+    };
+
 class _StatTile extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -584,21 +640,65 @@ class _StatTile extends StatelessWidget {
     );
     // Problem 1 (S119): stat values are selectable (public IP etc.).
     final valueWidget = SelectableText(value, style: valueStyle);
-    return ListTile(
-      dense: true,
-      leading: Icon(icon, size: 20, color: color),
-      title: Text(label),
-      subtitle: note == null
-          ? null
-          : Text(note!,
-              style: TextStyle(
-                fontSize: 11,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              )),
-      trailing: valueWidget,
-    );
+    final noteWidget = note == null
+        ? null
+        : Text(note!,
+            style: TextStyle(
+              fontSize: 11,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ));
+    // S451 A-1: a value as the `trailing` of a ListTile is laid out on ONE
+    // line with at most the tile width; a value as wide as the tile trips
+    // the ListTile assertion "Trailing widget consumes the entire tile
+    // width" (debug build = beta APK → "crash detected"), and a merely long
+    // one squeezes the label to a letter per line. So a value that takes
+    // more than [_kTrailingShare] of the row on one line goes UNDER the
+    // label, where it has the full text width and wraps.
+    return LayoutBuilder(builder: (context, constraints) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: value,
+          style: DefaultTextStyle.of(context).style.merge(valueStyle),
+        ),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      final fitsTrailing = !constraints.hasBoundedWidth ||
+          painter.width <= constraints.maxWidth * _kTrailingShare;
+      painter.dispose();
+      if (fitsTrailing) {
+        return ListTile(
+          dense: true,
+          leading: Icon(icon, size: 20, color: color),
+          title: Text(label),
+          subtitle: noteWidget,
+          trailing: valueWidget,
+        );
+      }
+      return ListTile(
+        dense: true,
+        leading: Icon(icon, size: 20, color: color),
+        title: Text(label),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: valueWidget,
+            ),
+            ?noteWidget,
+          ],
+        ),
+      );
+    });
   }
 }
+
+/// The share of the row width a [_StatTile] value may take on one line
+/// as `trailing`; a wider value goes under the label (S451 A-1).
+const double _kTrailingShare = 0.45;
 
 /// The LOAD-BEARING metric of a section — set large, with a
 /// subordinate line below that says why exactly it carries.

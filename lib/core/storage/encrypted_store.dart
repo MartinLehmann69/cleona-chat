@@ -47,6 +47,40 @@ abstract class EncryptedStore {
 
   EncryptedStore(this.db, this.log);
 
+  // ── Slow statements (S451, a MEASUREMENT) ─────────────────────────
+  //
+  // A start of the Windows daemon stood for minutes inside synchronous
+  // reads of the device database and of encrypted files, mostly waiting
+  // rather than computing (`mycelium/berichte/S451-RCA-WIN-START.md`, W-1);
+  // which statement waited was not in the log. A statement slower than
+  // [kSlowStatementMs] now writes ONE warning: the store, the kind of
+  // statement and the area — never an entry key, never a value. Nothing
+  // else changes: no wait, no retry, the statement runs as before and what
+  // it throws is thrown on.
+
+  /// Above this a statement writes a warning ([timed]).
+  static const int kSlowStatementMs = 500;
+
+  /// Runs [statement] of [kind] on [area] and warns if it was slow.
+  @protected
+  T timed<T>(String kind, String area, T Function() statement) =>
+      timedOn(log, '$runtimeType', kind, area, statement);
+
+  /// [timed] for a moment without a store instance (opening the file).
+  @protected
+  static T timedOn<T>(CLogger log, String store, String kind, String area,
+      T Function() statement) {
+    final watch = Stopwatch()..start();
+    try {
+      return statement();
+    } finally {
+      final ms = watch.elapsedMilliseconds;
+      if (ms > kSlowStatementMs) {
+        log.warn('slow store statement: $store $kind (area $area) took $ms ms');
+      }
+    }
+  }
+
   /// Opens (or creates) the database file under [path] and returns the
   /// handle — keyed, in WAL mode, with `synchronous = FULL`. The schema is
   /// the caller's.
@@ -228,11 +262,11 @@ abstract class EncryptedStore {
   /// A call inside [body] joins the running transaction.
   T transaction<T>(T Function() body) {
     if (_transactionDepth > 0) return body();
-    db.execute('BEGIN IMMEDIATE;');
+    timed('begin', '-', () => db.execute('BEGIN IMMEDIATE;'));
     _transactionDepth++;
     try {
       final result = body();
-      db.execute('COMMIT;');
+      timed('commit', '-', () => db.execute('COMMIT;'));
       return result;
     } catch (e) {
       // SQLite has already ended the transaction itself after some errors
@@ -254,40 +288,73 @@ abstract class EncryptedStore {
   /// collection.
   void putEntry(String area, String key, Map<String, dynamic> data) {
     final (blob, flag) = packJson(data);
-    db.execute('''
+    timed('put', area, () => db.execute('''
       INSERT INTO state(area, entry_key, data, data_zstd)
       VALUES(?,?,?,?)
       ON CONFLICT(area, entry_key) DO UPDATE SET
         data=excluded.data, data_zstd=excluded.data_zstd;
-    ''', [area, key, blob ?? Uint8List(0), flag]);
+    ''', [area, key, blob ?? Uint8List(0), flag]));
   }
 
   void removeEntry(String area, String key) {
-    db.execute('DELETE FROM state WHERE area = ? AND entry_key = ?;',
-        [area, key]);
+    timed('remove', area, () => db.execute(
+        'DELETE FROM state WHERE area = ? AND entry_key = ?;', [area, key]));
   }
 
   /// The keys of an area, without reading (and unpacking) its values.
-  List<String> areaKeys(String area) => [
-        for (final r in db
-            .select('SELECT entry_key FROM state WHERE area = ?;', [area]))
-          r['entry_key'] as String,
-      ];
+  ///
+  /// S451 (a MEASUREMENT, `mycelium/berichte/S451-RCA-WS1.md` WS1-B, M-1):
+  /// read through a cursor, so that a walk slower than [kSlowStatementMs]
+  /// says in its ONE warning how many rows it walked and after how many ms
+  /// the first row came — a wait before the first row (a lock, the first
+  /// page) reads differently from a cost spread over the rows. Same
+  /// statement, same rows in the same order as before; nothing else changes.
+  List<String> areaKeys(String area) {
+    final watch = Stopwatch()..start();
+    final out = <String>[];
+    int? firstMs;
+    final statement = db.prepare('SELECT entry_key FROM state WHERE area = ?;');
+    try {
+      final cursor = statement.selectCursor([area]);
+      while (cursor.moveNext()) {
+        firstMs ??= watch.elapsedMilliseconds;
+        out.add(cursor.current['entry_key'] as String);
+      }
+      return out;
+    } finally {
+      statement.close();
+      final ms = watch.elapsedMilliseconds;
+      if (ms > kSlowStatementMs) {
+        log.warn('slow store statement: $runtimeType keys (area $area) took '
+            '$ms ms, first row after ${firstMs ?? ms} ms, '
+            '${out.length} row(s)');
+      }
+    }
+  }
+
+  /// Whether an entry [key] is there in [area] — ONE lookup on the primary
+  /// key `(area, entry_key)`; the value is not read (a row of several MB
+  /// costs the same as one of a few bytes), and the other entries of the
+  /// area are not walked (S451 WS1-A: the area `node` holds one row per held
+  /// packet, and walking its keys for a yes/no grew with them).
+  bool hasEntry(String area, String key) => timed('has', area, () => db.select(
+      'SELECT 1 FROM state WHERE area = ? AND entry_key = ? LIMIT 1;',
+      [area, key])).isNotEmpty;
 
   /// ONE entry, or `null` if it is not there.
   Map<String, dynamic>? entry(String area, String key) {
-    final rows = db.select(
+    final rows = timed('read', area, () => db.select(
         'SELECT data, data_zstd FROM state WHERE area = ? AND entry_key = ?;',
-        [area, key]);
+        [area, key]));
     if (rows.isEmpty) return null;
     return unpackJson(rows.first['data'], rows.first['data_zstd'] as int);
   }
 
   /// All entries of an area.
   Map<String, Map<String, dynamic>> loadArea(String area) {
-    final rows = db.select(
+    final rows = timed('load area', area, () => db.select(
         'SELECT entry_key, data, data_zstd FROM state WHERE area = ?;',
-        [area]);
+        [area]));
     final out = <String, Map<String, dynamic>>{};
     for (final r in rows) {
       final d = unpackJson(r['data'], r['data_zstd'] as int);
@@ -302,10 +369,10 @@ abstract class EncryptedStore {
   /// compound name (`<owner>:<item>`): the items of one owner without
   /// reading every other owner's.
   Map<String, Map<String, dynamic>> loadAreaPrefix(String area, String prefix) {
-    final rows = db.select(
+    final rows = timed('load prefix', area, () => db.select(
         'SELECT entry_key, data, data_zstd FROM state '
         'WHERE area = ? AND entry_key >= ? AND entry_key < ?;',
-        [area, prefix, _afterPrefix(prefix)]);
+        [area, prefix, _afterPrefix(prefix)]));
     final out = <String, Map<String, dynamic>>{};
     for (final r in rows) {
       final d = unpackJson(r['data'], r['data_zstd'] as int);
@@ -321,14 +388,14 @@ abstract class EncryptedStore {
   /// next write on this connection.
   Iterable<(String, Map<String, dynamic>?)> eachAreaPrefix(
       String area, String prefix) sync* {
-    final statement = db.prepare(
+    final statement = timed('prepare prefix', area, () => db.prepare(
         'SELECT entry_key, data, data_zstd FROM state '
         'WHERE area = ? AND entry_key >= ? AND entry_key < ? '
-        'ORDER BY entry_key;');
+        'ORDER BY entry_key;'));
     try {
-      final cursor =
-          statement.selectCursor([area, prefix, _afterPrefix(prefix)]);
-      while (cursor.moveNext()) {
+      final cursor = timed('open cursor', area,
+          () => statement.selectCursor([area, prefix, _afterPrefix(prefix)]));
+      while (timed('cursor step', area, cursor.moveNext)) {
         final r = cursor.current;
         Map<String, dynamic>? d;
         try {
@@ -346,10 +413,10 @@ abstract class EncryptedStore {
   /// Removes every entry of an area whose key begins with [prefix], in ONE
   /// statement. Returns how many went.
   int removeAreaPrefix(String area, String prefix) {
-    db.execute(
+    timed('remove prefix', area, () => db.execute(
         'DELETE FROM state '
         'WHERE area = ? AND entry_key >= ? AND entry_key < ?;',
-        [area, prefix, _afterPrefix(prefix)]);
+        [area, prefix, _afterPrefix(prefix)]));
     return db.updatedRows;
   }
 
@@ -378,16 +445,17 @@ abstract class EncryptedStore {
   /// — that is where [putEntry] belongs.
   void replaceArea(String area, Map<String, Map<String, dynamic>> all) {
     transaction(() {
-      db.execute('DELETE FROM state WHERE area = ?;', [area]);
+      timed('clear area', area,
+          () => db.execute('DELETE FROM state WHERE area = ?;', [area]));
       for (final e in all.entries) {
         putEntry(area, e.key, e.value);
       }
     });
   }
 
-  int countArea(String area) => db.select(
+  int countArea(String area) => timed('count', area, () => db.select(
       'SELECT count(*) c FROM state WHERE area = ?;',
-      [area]).first['c'] as int;
+      [area])).first['c'] as int;
 
   /// Only for the guards: the raw handle, for statements about the
   /// SCHEMA itself (`PRAGMA user_version`, the shape of a table, a

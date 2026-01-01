@@ -10,10 +10,18 @@
 ///
 /// ```
 /// dh_AB = X25519(ed2x(founding_sk_A), ed2x(founding_pk_B))
-/// K_AB  = HKDF-SHA-256(dh_AB ‖ s_AB, salt = SHA-256("cleona-pair/v1"),
+/// K_AB  = HKDF-SHA-256(dh_AB ‖ s_AB [‖ r_1 ‖ r_2], salt = SHA-256("cleona-pair/v1"),
 ///                      info = sorted(founding_pk_A, founding_pk_B))
+/// r_X→Y = HKDF-SHA-256(R_X, "cleona-pair-renewal/v1" ‖ founding_pk_X ‖ founding_pk_Y)
 /// code(A→B, d) = first 16 B of HKDF(K_AB, "code" ‖ pk_A ‖ pk_B ‖ d)
 /// ```
+///
+/// **Renewal (D-161, §4.3 "Renewal of the pair secret"):** `r_1`, `r_2` are
+/// the renewal parts of the two sides, `r_1` that of the side whose founding
+/// key sorts first, 32 zero bytes for a side that has not renewed; while
+/// neither has, both are left out and the formula is byte for byte that of
+/// every earlier 4.2 version ([pairSecretWith], [renewalPart]). What a pair
+/// holds of them and when they take effect: `mailbox_pair_renewal.dart`.
 ///
 /// `s_AB` (32 random bytes) is produced by the accepting side at first contact
 /// and returned sealed in the bundle; both keep it with the contact.
@@ -25,10 +33,11 @@
 /// [Address.foundingEd25519Pk] — the current key before any rotation, the
 /// first key of the chain after one — and [PostBox.secretParts]'
 /// `foundingEd25519Sk` on the own side. `K_AB`, and with it every code,
-/// survives every rotation (E-A1: `s_AB` is kept). **The price, named
-/// (§4.3):** whoever holds a founding secret key AND `s_AB` — a thief of the
-/// device state, not of the seed alone — keeps computing the pair's codes
-/// after a rotation; it learns when the pair is addressed, never what.
+/// survives the routine KEM rotation; an Emergency Key Rotation and a
+/// lock-out renew it (D-161, replacing D-33 E-A1). **The price, named
+/// (§4.3):** toward a peer of an earlier 4.2 version the pair secret is not
+/// renewed, and whoever holds a founding secret key AND that pair's `s_AB`
+/// keeps its codes and its tag.
 ///
 /// **Day keys** (§8.2): per identity and UTC day an Ed25519 pair,
 /// derived from the CURRENT signing key — never from the founding key, so
@@ -79,17 +88,26 @@ Uint8List foundingPk(Address a) =>
         'unknown, no pair secret'));
 
 /// `K_AB` from the view of [me] towards [counterpart] — both sides
-/// compute the same value, from the FOUNDING keys (§4.3).
+/// compute the same value, from the FOUNDING keys (§4.3). Without renewal
+/// parts; a pair that holds some forms it with them (`mailbox_pair_renewal.dart`).
 Uint8List pairSecret(PostBox me, Address counterpart, Uint8List sAB) =>
     pairSecretWith(me, foundingPk(counterpart), sAB);
 
 /// [pairSecret] from the counterpart's FOUNDING Ed25519 key [otherPk] alone:
 /// a contact restored from the bundle has no address before its first
 /// envelope, only the founding key and `s_AB` the bundle names (§13.2.1,
-/// §13.3.2) — and that is all `K_AB` hangs on (§4.3).
-Uint8List pairSecretWith(PostBox me, Uint8List otherPk, Uint8List sAB) {
+/// §13.3.2) — and that is all `K_AB` hangs on (§4.3). [ownPart], [peerPart]:
+/// the renewal parts of this side and of the counterpart in effect (D-161);
+/// with neither the input is `dh_AB ‖ s_AB` as in every earlier 4.2 version.
+Uint8List pairSecretWith(PostBox me, Uint8List otherPk, Uint8List sAB,
+    {Uint8List? ownPart, Uint8List? peerPart}) {
   if (sAB.length != kPairRandomLength) {
     throw ArgumentError('s_AB must have $kPairRandomLength B, has ${sAB.length}');
+  }
+  for (final r in [ownPart, peerPart]) {
+    if (r != null && r.length != kRenewalPartBytes) {
+      throw ArgumentError('a renewal part has $kRenewalPartBytes B, has ${r.length}');
+    }
   }
   final ownPk = foundingPk(me.address);
   final dh = _na.x25519ScalarMult(
@@ -100,12 +118,37 @@ Uint8List pairSecretWith(PostBox me, Uint8List otherPk, Uint8List sAB) {
         ..add(first ? ownPk : otherPk)
         ..add(first ? otherPk : ownPk))
       .toBytes();
-  return _na.hkdfSha256(
-      (BytesBuilder()..add(dh)..add(sAB)).toBytes(),
-      salt: _salt,
-      info: info,
-      length: 32);
+  final input = BytesBuilder()..add(dh)..add(sAB);
+  if (ownPart != null || peerPart != null) {
+    final zero = Uint8List(kRenewalPartBytes);
+    input
+      ..add((first ? ownPart : peerPart) ?? zero) // r_1: the side sorting first
+      ..add((first ? peerPart : ownPart) ?? zero);
+  }
+  return _na.hkdfSha256(input.toBytes(), salt: _salt, info: info, length: 32);
 }
+
+/// Length of a renewal part and of a renewal root (§4.3).
+const int kRenewalPartBytes = 32;
+
+/// The renewal part of the side with founding key [fromPk] toward the side
+/// with [toPk], from its renewal root [root] (§4.3, D-161):
+/// `HKDF-SHA-256(R_X, "cleona-pair-renewal/v1" ‖ founding_pk_X ‖ founding_pk_Y)`.
+Uint8List renewalPart(Uint8List root, Uint8List fromPk, Uint8List toPk) {
+  if (root.length != kRenewalPartBytes) {
+    throw ArgumentError('a renewal root has $kRenewalPartBytes B, has ${root.length}');
+  }
+  return _na.hkdfSha256(root,
+      info: (BytesBuilder()
+            ..add(utf8.encode('cleona-pair-renewal/v1'))
+            ..add(fromPk)
+            ..add(toPk))
+          .toBytes(),
+      length: kRenewalPartBytes);
+}
+
+/// A fresh renewal root: 32 random bytes, never derived from the seed or a key (§4.3).
+Uint8List newRenewalRoot() => _na.randomBytes(kRenewalPartBytes);
 
 /// The code of direction [fromPk] → [toPk] on UTC day [day] — both the
 /// FOUNDING Ed25519 keys ([foundingPk], §4.3 "Codes").

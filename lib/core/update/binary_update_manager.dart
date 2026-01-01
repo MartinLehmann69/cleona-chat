@@ -7,7 +7,7 @@ import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/crypto/file_sha256.dart';
 import 'package:cleona/core/log/clogger.dart';
-import 'package:cleona/core/util/hex.dart' show bytesToHex, hexToBytes;
+import 'package:cleona/core/util/hex.dart' show bytesToHex;
 import 'package:cleona/core/platform/app_paths.dart';
 import 'package:cleona/core/storage/atomic_replace.dart';
 import 'package:cleona/core/storage/device_state_legacy.dart';
@@ -196,15 +196,18 @@ class BinaryUpdateManager {
 
   /// Checks the binary at [path] for [version] on [platform]: SHA-256
   /// (streamed — the file is never held in memory, S406-UPD2 finding B-8)
-  /// against [expectedHash] (hex), and the maintainer's Ed25519 signature
-  /// over that hash. `true` leaves the state at `verifying`: the caller
-  /// stores the file and then calls [markReady]; `false` sets `failed`.
+  /// against [expectedHash] (hex), and the maintainer's signature over that
+  /// hash — Ed25519 always, ML-DSA-65 in addition where the manifest carries
+  /// [maintainerSignaturePq] (`binSigPq`, [BinarySignature.verify]). `true`
+  /// leaves the state at `verifying`: the caller stores the file and then
+  /// calls [markReady]; `false` sets `failed`.
   Future<bool> verifyFile(
     String path, {
     required String platform,
     required String version,
     required String expectedHash,
     required Uint8List maintainerSignature,
+    Uint8List? maintainerSignaturePq,
   }) async {
     _targetPlatform = platform;
     _targetVersion = version;
@@ -215,9 +218,9 @@ class BinaryUpdateManager {
       final hash = await sha256OfFile(path);
       final hashHex = bytesToHex(hash);
       final hashOk = hashHex.toLowerCase() == expectedHash.toLowerCase();
-      final key = hexToBytes(UpdateChecker.maintainerPublicKeyHex);
-      final signed =
-          hashOk && SodiumFFI().verifyEd25519(hash, maintainerSignature, key);
+      final signed = hashOk &&
+          BinarySignature(maintainerSignature, mlDsa: maintainerSignaturePq)
+              .verify(hash);
       updateTrace('verify',
           version: version,
           object: expectedHash,
@@ -335,8 +338,13 @@ class BinaryUpdateManager {
       {String? manifestVersion,
       Map<String, String>? manifestHashes,
       bool Function(String platform, String version)? hold,
-      String? phonePlatform}) async {
+      String? phonePlatform,
+      bool Function()? retired}) async {
+    // [retired]: the identity was wiped or its service stopped — the run
+    // touches the store no more, asked before each step (S449 G-1).
+    bool stopHere() => retired?.call() ?? false;
     try {
+      if (stopHere()) return;
       if (phonePlatform != null &&
           !(phonePlatform == _targetPlatform &&
               currentVersion == _targetVersion) &&
@@ -345,12 +353,15 @@ class BinaryUpdateManager {
         _log.info('gc: phone — copy of the running $phonePlatform/'
             '$currentVersion released (a phone holds none, §26.6.1)');
       }
+      if (stopHere()) return;
       await _store.garbageCollect(manifestVersion ?? currentVersion,
           keep: (platform, version) =>
               platform == _targetPlatform && version == _targetVersion);
+      if (stopHere()) return;
       await _store.dropFragmentFiles(
           expectedHash: (platform, version) =>
               version == manifestVersion ? (manifestHashes?[platform]) : null);
+      if (stopHere()) return;
       await _store.enforceBudget(budgetBytes,
           protectPlatform: _targetPlatform,
           protectVersion: _targetVersion,

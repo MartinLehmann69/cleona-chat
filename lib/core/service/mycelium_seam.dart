@@ -44,12 +44,13 @@ import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/service/mycelium_device_records.dart';
 import 'package:cleona/core/service/mycelium_history_store.dart';
+import 'package:cleona/core/storage/prekey_store_db.dart' show PrekeyStoreDb;
 import 'package:cleona/core/service/port_mapping_setting.dart';
 import 'package:cleona/core/service/cover_reduce_setting.dart';
 import 'package:cleona/core/service/bulk_cache_setting.dart';
 import 'package:cleona/core/update/binary_http_server.dart';
 import 'package:cleona/core/update/data_port_http.dart';
-import 'package:cleona/core/sync/cover_stream.dart' show CoverSaver;
+import 'package:cleona/core/service/cover_saver.dart' show CoverSaver;
 import 'package:cleona/core/util/network_metered.dart' show coverMeteredRead;
 import 'package:cleona/core/util/uplink_state.dart' show NetworkKind;
 import 'package:mycelium/bulk_piece.dart' show BulkClass;
@@ -57,16 +58,20 @@ import 'package:mycelium/device_records.dart' show DeviceRecords;
 import 'package:mycelium/update.dart' show updateAttach;
 import 'package:mycelium/readiness.dart' show ReadinessState;
 import 'package:mycelium/node_helpers.dart' show cardChannel;
+import 'package:mycelium/start_step.dart' show startStep;
 import 'package:mycelium/node_cover.dart' show NodeCover;
 import 'package:mycelium/node_collect_answered.dart' show NodeCollectAnswered;
+import 'package:mycelium/neighbour_evidence.dart' show NeighbourEvidence;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_start.dart';
 import 'package:mycelium/envelope.dart';
 import 'package:mycelium/history_store.dart' show historyStoreGive;
+import 'package:mycelium/prekey_store.dart' show prekeyStoreGive;
 import 'package:mycelium/update_cover_route.dart' show updateCoverRouteAttach;
 import 'package:mycelium/host.dart';
 import 'package:cleona/core/service/system_channel_seam.dart';
 import 'package:mycelium/host_stream.dart' show HostStreamOn;
+import 'package:mycelium/host_channel.dart' show HostChannel;
 import 'package:mycelium/trace.dart' show kErrorLinePrefix, kTraceLinePrefix;
 
 /// The contact does not carry all three keys — then there is no address,
@@ -229,8 +234,9 @@ Directory mailboxDirectoryIn(String profileDir) =>
 /// the app protects its other files per node
 /// (`HdWallet.deriveSharedFileEncKey`, S362) — mycelium derives no key of
 /// its own, so that there is no second secret someone would have to back
-/// up. `masterSeed == null` falls back, as there, to the legacy path of
-/// `FileEncryption`.
+/// up. `masterSeed == null` THROWS (`FileEncryption` without a key): until
+/// S438 it fell back to a found `db.key`, and no profile a 4.2 build can
+/// load carries one (inventory W3 C7, v4_2 §4.5.2).
 Uint8List hostKey(String baseDir, Uint8List? masterSeed) =>
     FileEncryption(
       baseDir: baseDir,
@@ -274,7 +280,12 @@ Uint8List hostKey(String baseDir, Uint8List? masterSeed) =>
 /// `service.store` opens the store if it is not open and THROWS without a
 /// seed (§21.4.1) — there is no registration that keeps its history
 /// somewhere else.
-MailboxDetails mailboxDetailsFor(CleonaService service) => historyStoreGive(
+///
+/// The one-time prekeys go the same way (§4.5.3 area `prekeys`, §4.6):
+/// handed with the registration (`prekey_store_db.dart`), into the same
+/// store — never into a file beside it.
+MailboxDetails mailboxDetailsFor(CleonaService service) => prekeyStoreGive(
+    historyStoreGive(
     MailboxDetails(
       mailboxDirectoryIn(service.profileDir),
       service.fileEnc.effectiveKey,
@@ -283,13 +294,17 @@ MailboxDetails mailboxDetailsFor(CleonaService service) => historyStoreGive(
       onMessage: service.takeMyceliumInbound,
       // Proposal E: a join restored after a restart whose answer came later.
       onJoinCompleted: service.takeMyceliumJoinCompleted,
+      // §15.5 (D-154): a doubling kept the other s_AB — Type 0 again.
+      onPairKept: service.takeMyceliumPairKept,
       // §4.5.4 (E-A9): a fork mycelium's acceptance found — shown.
       onFork: (held, _) => service.takeMyceliumFork(identifierFrom(held)),
       // §9.3, D-86: what an older version left in the history as a message.
       ephemeralOld: CleonaService.isEphemeralFrame,
     ),
     DeliveryHistoryStore(() => service.store,
-        log: CLogger.get('DeliveryHistory', profileDir: service.profileDir)));
+        log: CLogger.get('DeliveryHistory', profileDir: service.profileDir))),
+    PrekeyStoreDb(() => service.store,
+        log: CLogger.get('Prekeys', profileDir: service.profileDir)));
 
 /// The services per host — for the ONE readiness edge the host has
 /// (`Host.onReadiness`, one receiver). An `Expando`, because the host
@@ -443,19 +458,29 @@ Future<Host> hostStart({
   }
 
   final first = services.first;
+  // S451 (W-1): the arguments of `Host.start` that read something, in the
+  // order Dart evaluated them inline, each saying its duration ([startStep],
+  // a measurement). `Host.start` itself says its own steps.
+  final hostDirectory = hostDirectoryIn(baseDir);
+  final records = startStep(
+      'host records', report, () => hostRecordsIn(baseDir, key));
+  // The relays of the own card (V4.2 §11.9 "which relays"). The ONE
+  // existing relay configuration of the app is `RendezvousRelays`
+  // (environment, file in the device folder, built-in list); the card
+  // takes the first three of it (§15.2).
+  final relay = startStep('relay list', report,
+      () => RendezvousRelays.forNode(baseDir, onNote: report));
+  final firstDetails = startStep(
+      'first mailbox details', report, () => mailboxDetailsFor(first));
   final host = await Host.start(
-    hostDirectoryIn(baseDir),
+    hostDirectory,
     key,
-    records: hostRecordsIn(baseDir, key),
+    records: records,
     port: port,
     onFirstCollection: firstCollection,
-    // The relays of the own card (V4.2 §11.9 "which relays"). The ONE
-    // existing relay configuration of the app is `RendezvousRelays`
-    // (environment, file in the device folder, built-in list); the card
-    // takes the first three of it (§15.2).
-    relay: RendezvousRelays.forNode(baseDir, onNote: report),
+    relay: relay,
     report: hostReport,
-    first: mailboxDetailsFor(first),
+    first: firstDetails,
     onReadiness: readinessChanged,
     bulkCacheBytes: bulkCacheBytes,
     bulkClass: bulkClass,
@@ -481,12 +506,24 @@ Future<Host> hostStart({
       }
     }
   };
+  // §16.2.5 "Keepers", R-1 a (S447 E-10): a fixed neighbour showed the keeper
+  // capability in its `0x25` — the edge at which every attached owner tops up
+  // its keeper lists (the third stage). Set before the first round trip, as
+  // above.
+  host.node.onKeeperShown = () {
+    for (final d in List.of(attached)) {
+      d.fixedNeighbourKeeperShown();
+    }
+  };
   // Lane 2 (§17.6, D-31): every inbound-reachable always-on node is a
   // volunteer, with no switch. "Always-on" is the desktop class (the same
   // one the bulk cache follows, §21.3.3); "inbound-reachable" the volunteer
   // checks itself at every ask (`HostStream.reachable`: evidenced
   // reachability, §11.8a) and refuses without it. A phone never volunteers.
   host.stream.volunteer = bulkClass == BulkClass.desktop;
+  // Measurement S447 K-1 (no behaviour): the keeper's parts once at start;
+  // later lines only when they change (`host_channel.dart`).
+  HostChannel.of(host.node).keeps();
   // Lane 3 (§9.4), S401: a collection belongs to ONE identity, and which
   // collections are open stands in ONE place — the store area
   // `kBulkIncomingArea` of that identity. The delivery layer remembers none
@@ -664,9 +701,30 @@ Mailbox serviceRegister(Host host, CleonaService service) {
   return p;
 }
 
+/// The host layer's answer to "the last mailbox left" per host
+/// ([onLastMailboxLeft]).
+final Expando<void Function()> _lastMailboxLeftPerHost =
+    Expando('last-mailbox-left');
+
+/// The host layer (`service_daemon.dart`, `main.dart`) hears here when the
+/// LAST mailbox of [host] is deregistered — the device then hosts no
+/// identity any more (§14.7 Type 17: "the device ends with zero identities
+/// and returns to the first-start state"), and the host has nothing left
+/// to serve (§14.4, §21.5.2). [stop] is called synchronously from inside
+/// [serviceDeregister], which may run inside the receive path of the frame
+/// that wiped the identity; the host layer therefore stops the host only
+/// after that receive has returned (`Future(…)`), never in the middle of it.
+/// One answer per host; a later call replaces it.
+void onLastMailboxLeft(Host host, void Function() stop) {
+  _lastMailboxLeftPerHost[host] = stop;
+}
+
 /// Deregisters the mailbox of [service]. The LAST mailbox stays at the
-/// node (`Node.deregister` throws otherwise): then the caller has to stop
-/// the whole host anyway, and its [Host.stop] saves.
+/// node (`Node.deregister` throws otherwise): the whole host has to stop
+/// then, and its [Host.stop] saves. The event goes to the host layer
+/// ([onLastMailboxLeft]) at once — the host does not wait for a later
+/// step of the deletion with a mailbox that serves a wiped identity (S448
+/// O-1).
 void serviceDeregister(Host host, CleonaService service,
     {void Function(String)? report}) {
   _servicesPerHost[host]?.remove(service);
@@ -678,7 +736,13 @@ void serviceDeregister(Host host, CleonaService service,
   // is removed next (§21.4.1).
   host.bulk.release(p.ownIdentifier);
   if (host.mailboxes.length <= 1) {
-    report?.call('mycelium:last mailbox stays until the host is stopped');
+    final stop = _lastMailboxLeftPerHost[host];
+    if (stop == null) {
+      report?.call('mycelium:last mailbox stays until the host is stopped');
+      return;
+    }
+    report?.call('mycelium:last mailbox left — the host layer stops the host');
+    stop();
     return;
   }
   host.deregister(p);

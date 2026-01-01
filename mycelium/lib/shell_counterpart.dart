@@ -45,6 +45,7 @@ import 'dart:typed_data';
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/shell_key_history.dart' show KeyHistory;
 import 'package:mycelium/shell_link.dart';
+import 'package:mycelium/shell_replaced.dart' show DroppedForRenewal, keepReplaced;
 import 'package:mycelium/shell_start.dart' show Start, complete;
 
 /// The other addresses the neighbour list holds for the node at [a]:[port]
@@ -130,12 +131,23 @@ void linkPut(Map<String, Link> links, String w, Link n,
   links[w] = n;
 }
 
-/// [linkPut] under [w] and, when it is another key, under [also] (the
-/// address the handshake went to). Out of `shell.dart` for the line budget.
+/// The link [n] a handshake set up: [linkPut] under [w] and, when it is
+/// another key, under [also] (the address the handshake went to). Out of
+/// `shell.dart` for the line budget. §11.8.7 "The replaced key still opens"
+/// (D-163): [n] keeps the receive key of a link it replaced here, or of the
+/// link a renewal dropped before the handshake ([renewal]) — one of them
+/// (`shell_replaced.dart`). Only here: [roamReceive] joins addresses, it
+/// replaces no link by a handshake.
 void linkPutAlso(Map<String, Link> links, String w, String? also, Link n,
+    DroppedForRenewal renewal,
     [void Function(Link old, List<String> at)? replaced]) {
-  linkPut(links, w, n, replaced);
-  if (also != null && also != w) linkPut(links, also, n, replaced);
+  void gave(Link old, List<String> at) {
+    keepReplaced(n, old.receiveKey, old.heard);
+    replaced?.call(old, at);
+  }
+  linkPut(links, w, n, gave);
+  if (also != null && also != w) linkPut(links, also, n, gave);
+  renewal.handOver(n, w, also);
 }
 
 /// [l] leaves every address it stands under; [gone] is told each.

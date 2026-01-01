@@ -106,6 +106,18 @@ zatvorenom aplikacijom. To je Appleovo pravilo, a ne greška u Cleoni.
    iz nepoznatih izvora (Android te automatski pita).
 3. Dodirni "Instaliraj" i pričekaj dok instalacija ne završi.
 
+**Samsung mobiteli: "Automatski bloker" (Auto Blocker).** Ako tvoj Samsung
+prijavi da je blokirana nepoznata aplikacija iako si dopustio instalaciju,
+Automatski bloker je uključen. Blokira svaku aplikaciju koja ne dolazi iz
+Play Storea ili Galaxy Storea -- i Cleonina ažuriranja. Evo kako:
+1. Otvori Postavke, zatim "Sigurnost i privatnost" (Security and privacy),
+   zatim "Automatski bloker" (Auto Blocker); u nekim je verzijama pod "Više
+   postavki sigurnosti" (More security settings).
+2. Isključi Automatski bloker.
+3. Instaliraj Cleonu ili ažuriranje.
+4. Nakon toga možeš ponovo uključiti Automatski bloker. Za svako kasnije
+   ažuriranje moraš ga ponovno kratko isključiti.
+
 **iOS:**
 1. Otvori pozivnicu za TestFlight na svom iPhoneu.
 2. Dodirni "Instaliraj". TestFlight je Appleov službeni način distribucije
@@ -174,6 +186,138 @@ pritom potvrđuješ svojim zaključavanjem zaslona.
 
 Da bi s nekim vodio razgovor, moraš tu osobu najprije dodati kao kontakt.
 Za to postoji više načina -- svi su objašnjeni u sljedećem odlomku.
+
+**Postavljanje otvaranja porta**
+
+Nakon prvog pokretanja isplati se pogledati svoj usmjerivač. Na
+računalu i na mobitelu u WLAN-u kod kuće ovaj korak ne bi smio
+preskočiti.
+
+*Zašto?* Tvoje poruke dolaze i bez otvaranja porta: Cleona uspostavlja
+svaku vezu s tvog uređaja, a poruke za tebe idu preko tvojih čvrstih
+susjeda. Bez otvaranja te međutim nitko ne može izravno dohvatiti
+izvana. To ima posljedice:
+
+- **Dolazni pozivi** dosežu samo uređaj koji je dostupan izvana.
+- **Tvoji kontakti gube povjerljivog susjeda.** Kao čvrste susjede
+  Cleona bira ponajprije uređaje tvojih kontakata -- ali samo takve
+  koji su dostupni izvana (vidi poglavlje 14). Ako tvoj nije, poruke
+  tvojih kontakata idu preko drugih uređaja u mreži.
+- **Velike grupe:** U grupama s više od 16 članova poruke za sve
+  čuvaju računala vlasnika, administratora i članova -- ali samo
+  računala dostupna izvana.
+- **Velike datoteke:** Dijelove velikih datoteka drugih čuva samo
+  uređaj dostupan izvana (vidi "Predmemorija za tuđe medije" u
+  poglavlju 13).
+- **Baterija i podatkovni promet:** Bez otvaranja tvoj uređaj mora
+  malim paketima držati otvoren put do svojih susjeda -- na početku
+  svakih 30 sekundi (IPv4), odnosno svakih 60 sekundi (IPv6), dok
+  Cleona ne izmjeri koliko dugo tvoj usmjerivač sam drži put
+  otvoren. Ako je tvoj port otvoren izvana, ti paketi otpadaju.
+
+*Koga posebno pogađa:*
+
+- **Računala** u Cleoni vrijede kao uređaji koji rade neprekidno.
+  Mreža se najviše oslanja na njih: kao susjedi tvojih kontakata, u
+  velikim grupama i za velike datoteke. Računalo bez otvaranja ne
+  može ništa od toga preuzeti.
+- **Mobiteli u WLAN-u kod kuće** sjede iza istog usmjerivača kao tvoje
+  računalo. Bez otvaranja nisu dostupni za dolazne pozive i šalju
+  pakete za držanje puta otvorenim.
+- **Mobiteli u mobilnoj mreži:** Ovdje ne možeš ništa otvoriti. U
+  mobilnoj mreži mnogi se klijenti obično dijele na jednu IPv4-adresu
+  (CGNAT); preko nje te nitko ne može nazvati izvana. Ima li tvoj
+  mobilni priključak IPv6, Cleona sama provjerava je li tvoj mobitel
+  preko njega dostupan izvana. U mobilnoj mreži Cleona asistenta za
+  usmjerivač ne nudi sama od sebe.
+
+*Što Cleona radi sama.* Prekidač "Mapiranje porta na usmjerivaču
+(UPnP/NAT-PMP)" u postavkama pod "Mreža" uključen je od početka. S
+njim Cleona pri svakom pokretanju i pri svakoj promjeni mreže moli
+tvoj usmjerivač za otvaranje: za IPv4 prosljeđivanje, za IPv6
+iznimku u vatrozidu usmjerivača. Prije toga Cleona preko jednog
+susjeda provjerava je li tvoj port već otvoren izvana -- tada
+usmjerivač uopće ne pita. Ako usmjerivač odbije, Cleona ga ne pita
+ponovno do sljedećeg pokretanja ili promjene mreže.
+
+Ako tvoj uređaj tako ne dobije otvaranje i nitko te drugačije još
+nije dohvatio izvana, Cleona nakon pokretanja jednom otvara prozor
+"Postani dostupan izvana" -- najviše jednom po pokretanju, nikad u
+mobilnoj mreži, i ne dokle god si odabrao "Podsjeti me poslije"
+(7 dana) ili "Ne prikazuj više". Pokazuje ti "Port" i "Lokalni IP"
+tvog uređaja, na računalu još i QR-kod. S "Prikaži upute" biraš model
+svog usmjerivača (na primjer FRITZ!Box, Speedport, TP-Link, Netgear,
+ASUS, Linksys, Deutsche Glasfaser ili "Drugi model") i dodiruješ
+"Nastavi". Dobivaš zatim korake baš za taj usmjerivač, vrijednosti za
+unos i poseban dio "S IPv6 (npr. DS-Lite)".
+
+Asistenta otvaraš svakom prilikom sam putem "Postavi router":
+
+- u **Statistici mreže** (ikona stupaca s brojem gore u traci), ispod
+  retka koji kaže je li te tko dohvatio izvana, ili
+- u **postavkama** pod "Mreža", izravno ispod prekidača "Mapiranje
+  porta na usmjerivaču".
+
+Ako ga sam otvoriš, ranije "Podsjeti me poslije" ili "Ne prikazuj
+više" više ne vrijedi.
+
+**Pod Windowsom** pridodaje se vatrozid Windowsa. Zato se instalacija
+jednom pita za administratorska prava. Ako pravilo nedostaje ili
+neko pravilo blokira Cleonu, aplikacija pokazuje napomenu "Vatrozid
+sustava Windows blokira dolazne veze prema Cleoni." s gumbom
+"Dopusti u vatrozidu"; Windows te zatim jednom pita za pristanak.
+
+*Ako usmjerivač odbije,* imaš dva puta:
+
+1. **Pustiti usmjerivač da sam dodjeljuje otvaranja (UPnP).** Mnogi
+   usmjerivači to dopuštaju samo za uređaje koje oslobodiš. Na
+   FRITZ!Boxu: "Internet" -> "Permit Access" -> "Port Sharing",
+   kliknuti uređivanje kod svog uređaja (nije li na popisu: "Add
+   Device for Port Sharing") i označiti "Allow separate port sharing
+   for this device". Nakon toga dodiruješ u asistentu "Provjeri
+   sada" -- ili isključiš i ponovno uključiš "Mapiranje porta na
+   usmjerivaču". Oboje usmjerivač odmah pita iznova.
+2. **Napraviti fiksno otvaranje ručno.** To upisuješ u usmjerivač:
+   - **Protokol:** UDP.
+   - **Port:** broj u postavkama pod "Mreža" -> "Port" (isti pokazuje
+     asistent). Vanjski i unutarnji port jednaki su. Promijeniš li
+     port kasnije, prilagodi otvaranje.
+   - **Uređaj:** tvoje računalo ili mobitel. Njegovu lokalnu IP
+     asistent pokazuje pod "Lokalni IP"; sve adrese nalaziš u
+     postavkama pod "Info" -> "IP adrese".
+   - **Fiksna IP-adresa:** Daj uređaju u usmjerivaču uvijek istu
+     IPv4-adresu (na FRITZ!Boxu: "Home Network" -> "Network",
+     urediti uređaj, "Always assign this network device the same
+     IPv4 address"). To je osobito važno kod mobitela -- inače
+     otvaranje nakon ponovnog pokretanja usmjerivača ili mobitela
+     možda pokazuje na drugi uređaj.
+   - **IPv6:** Ako tvoj priključak nema vlastitu javnu IPv4-adresu
+     (na primjer DS-Lite), prosljeđivanje ne pomaže. Dopusti tada u
+     IPv6-vatrozidu svog usmjerivača dolazni UDP na ovom portu
+     prema ovom uređaju. Na FRITZ!Boxu je to isto otvaranje porta s
+     kvačicom kod "IPv6", ako se nudi. IPv6-adresu tvog uređaja
+     asistent pokazuje pod "IPv6 adresa ovog uređaja".
+   - **Vlastiti vatrozid na računalu:** Ako na tvom računalu radi
+     vlastiti vatrozid, dopusti tamo isto tako dolazni UDP na ovom
+     portu.
+
+*Provjeriti je li uspjelo:*
+
+- U asistentu dodiruješ **"Provjeri sada"**. Cleona pita usmjerivač
+  iznova i čeka do 30 sekundi. Tada ondje stoji "Dostupan izvana"
+  ili "Još nedostupan izvana — provjeri pravilo".
+- Napravio si otvaranje ručno, tvoj usmjerivač o tome često ne može
+  dati Cleoni obavijest. "Provjeri sada" zato dodatno pita jednog
+  susjeda je li tvoj port otvoren izvana. Ako ondje poslije još stoji
+  "Još nedostupan izvana — provjeri pravilo", otvaranje u usmjerivaču
+  još nije ispravno. U roku od jedne minute od posljednje provjere
+  Cleona ne pita susjeda ponovno -- pričekaj tada kratko i dodirni
+  ponovno.
+- U **Statistici mreže** broji "Adrese izvana, dolazne" koliko se
+  uređaja samostalno dohvatilo tebe izvana. Ispod stoji "Dostupan
+  drugima" čim ih je barem jedan, inače "Dosad te nitko nije dosegnuo
+  izvana". Taj broj raste tek kad te netko doista oslovi -- nakon
+  postavljanja to može potrajati.
 
 ---
 
@@ -737,21 +881,39 @@ povratan.
 
 ## 11. Više uređaja
 
-### Jedan identitet, jedan uređaj -- za sada
+### Postavljanje još jednog uređaja
 
-Jedan identitet danas radi na jednom uređaju. Drugi uređaj za isti identitet
-stiže u kasnijoj verziji; u postavkama pod "Uređaji" -> "Upravljaj uređajima"
-zato "Upari još jedan uređaj" još stoji kao "Još nije dostupno".
+Instaliraj Cleonu na novom uređaju i upiši tamo svojih 24 riječi. To je
+sve: čim je dostupan jedan od tvojih dosadašnjih uređaja, prima novi kod
+sebe -- tamo ne moraš ništa potvrditi. U istoj WLAN mreži to ide odmah,
+inače pri sljedećem preuzimanju tvog drugog uređaja. Novi uređaj dobiva
+sve tvoje identitete, kontakte, grupe i kanale i od tvog drugog uređaja
+10 najnovijih poruka svakog chata; stariju povijest preuzimaš u chatu s
+"Preuzmi cijelu povijest".
 
-Kad to dođe, vrijedi: Svi uređaji su ravnopravni, nema glavnog uređaja. Još
-jedan uređaj postavljaš sa svojih 24 riječi, i jedan od tvojih dosadašnjih
-uređaja pristaje. Najviše 5 uređaja.
+Na svakom od tvojih uređaja se tada pokazuje "Novi uređaj ‹Ime› se
+pridružio" s "Isključi". Nisi bio to ti, isključi ga odmah.
 
-Uneseš li danas svojih 24 riječi na novom uređaju, seliš se: Identitet se
-obnavlja na novom uređaju, a tvoj dosadašnji uređaj uklanja je nakon toga
-kod sebe (vidi poglavlje 12).
+Svi uređaji su ravnopravni, nema glavnog uređaja. Najviše 5 uređaja. Tvoj
+dosadašnji uređaj radi uvijek dalje -- 24 riječi na novom uređaju ne
+zaustavljaju nijedan drugi.
 
-Na više uređaja možeš danas koristiti različite identitete (poglavlje 10).
+Radi li tvoj drugi uređaj još sa starijom verzijom, kaže ti to novi uređaj:
+najprije aktualiziraj drugi uređaj. Novi uređaj uvijek postavljaj s
+trenutnom verzijom.
+
+### Isključiti uređaj
+
+Pod "Upravljaj uređajima" možeš isključiti svaki uređaj. Imaš li dva
+uređaja, jedan je dovoljan -- i novi: Tako isključuješ izgubljeni mobitel
+iz novog, ili obrnuto novi uređaj koji si postavio samo da isprobaš, iz
+starog. Od tri uređaja mora pristati više njih. Isključeni uređaj
+uklanja tvoje identitete kod sebe, čim za to dozna.
+
+Važno: Tko ima tvojih 24 riječi, može s njima sam postaviti uređaj -- i od
+tada čita s tobom. Vidiš to po "Novi uređaj se pridružio". Isključivanje
+protiv toga pomaže samo kratko, jer riječi otvaraju i tvoj sljedeći paket
+za oporavak; tada pomaže samo novi identitet.
 
 ### Rotiraj ključeve identiteta
 
@@ -770,10 +932,15 @@ paket za oporavak; obnoviti tada možeš još samo zajedno s tim paketom.
 Ako izgubiš svoj uređaj ili postavljaš novi:
 
 1. Instaliraj Cleonu na novom uređaju.
-2. Pri pokretanju odaberi "Obnovi".
+2. Pri pokretanju odaberi "Već imam 24 riječi".
 3. Upiši svojih 24 riječi.
-4. Cleona iz njih ponovno stvara sve svoje identitete -- s istim
+4. Cleona iz njih ponovno stvara sve tvoje identitete -- s istim
    ključevima kao prije. Za tvoje kontakte ti si ista osoba.
+
+Živi li još jedan od tvojih dosadašnjih uređaja, novi postaje još jedan
+uređaj (poglavlje 11). Ako ti je stari uređaj izgubljen, novi pokazuje
+"Čekaj na svoj drugi uređaj" i nudi "Isključi druge uređaje". Time
+preuzima tvoj identitet iz paketa za oporavak i isključuje stare uređaje.
 
 ### Što se vraća -- a što ne
 
@@ -784,7 +951,13 @@ U njemu stoji što tvoj novi uređaj treba da bi ponovno dosegnuo tvoje
 kontakte, i što je u međuvremenu za tebe ležalo u mreži. Za to ne mora biti
 online nijedan kontakt.
 
-Dosadašnju povijest razgovora obnova ne vraća.
+Svoju dosadašnju povijest razgovora dobivaš natrag od svojih kontakata:
+čim kontakt ponovno postane dostupan, šalje ti za svaki zajednički
+razgovor njegovih 10 najnovijih poruka, a tvoje se vlastite poruke pritom
+ponovno prikazuju kao tvoje. Stariju povijest preuzimaš u svakom razgovoru
+pomoću "Preuzmi cijelu povijest" -- Cleona ti unaprijed pokazuje koliko je
+to. Ono što kontakt sam više nema, ne može ti vratiti. Ako još živi jedan
+od tvojih uređaja, povijest dobivaš od njega umjesto od svojih kontakata.
 
 Paket za oporavak živi 7 dana i tvoj ga uređaj obnavlja dok god radi; u
 postavkama vidiš do kada vrijedi. Nije li dulje od 7 dana radio nijedan od
@@ -792,13 +965,16 @@ tvojih uređaja, on je istekao. Tada 24 riječi ipak obnavljaju tvoj identitet,
 ali tvoje kontakte moraš iznova pozvati; što je u međuvremenu za tebe ležalo
 u mreži, izgubljeno je.
 
-### Obnova znači seljenje
+### Nijedan uređaj se ne gasi sam od sebe
 
-Utvrdi li tvoj dosadašnji uređaj kasnije da je identitet negdje drugdje
-obnovljen, on ga uklanja kod sebe -- s njegovom poviješću. Zato: Tko ima
-tvojih 24 riječi, može na taj način uzeti tvoj identitet s tvog uređaja.
-Dok se svi kontakti ne vrate, aplikacija te podsjeća; s "Dovrši i obnovi
-ključeve" sam završavaš obnovu.
+24 riječi nikad ne zaustavljaju nijedan drugi uređaj. Stari uređaj prestaje
+tek kad ga isključiš -- iz jednog od tvojih uređaja ili, kad više ne radi
+nijedan drugi, iz novog ("Isključi druge uređaje"). Tada tvoj novi uređaj
+dobiva nove ključeve, tvoji kontakti to doznaju, a stari uređaj uklanja
+tvoje identitete kod sebe, čim opet bude online.
+
+Kontakt koji u 7 dana potom nije bio online ne vidi kod svojih poruka iz
+toga vremena nikakav znak isporuke i može ih poslati ponovno.
 
 ### Što nitko ne može obnoviti
 
@@ -903,7 +1079,8 @@ prekidača:
 - **Otvaranje porta na usmjerivaču** (zadano: uključeno). Cleona moli tvoj
   vlastiti usmjerivač da za Cleonu otvori vrata. Ako uspije, tvoj je uređaj
   za druge bolje dostupan i pomaže mreži. Pritom Cleona razgovara samo s
-  tvojim usmjerivačem, ne s internetom.
+  tvojim usmjerivačem, ne s internetom. Ako tvoj usmjerivač odbije, u
+  poglavlju 2 pod "Postavljanje otvaranja porta" piše što možeš učiniti.
 - **Javni zapisi adresa** (zadano: uključeno). Ako tvoj uređaj još ima
   premalo susjeda, potražuje u javnom imeniku (Nostr) daljnje ulazne točke,
   a i sam se, ako je dobro dostupan, tamo upisuje. Zapis sadrži adresu, ne
@@ -1128,6 +1305,7 @@ dobiti i kad pojedini putovi distribucije otkažu ili budu blokirani:
    ažuriranje.
 3. Kad dodirneš "Instaliraj", instalacija kreće bez daljnjeg ispitivanja. Na
    Androidu dodatno sustav prikazuje svoj dijalog instalacije.
+   Na Samsung mobitelima "Automatski bloker" (Auto Blocker) blokira instalaciju dok je uključen -- vidi "Instalacija aplikacije" u poglavlju 2.
 
 Starije verzije se ne nude -- ažuriranje ide uvijek samo naprijed. Ako je
 verzija tako stara da više ne može surađivati s mrežom, Cleona to jasno

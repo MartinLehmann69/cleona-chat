@@ -112,6 +112,19 @@ Cleonassa.
    lähteistä (Android kysyy sinulta tätä automaattisesti).
 3. Napauta "Asenna" ja odota, kunnes asennus on valmis.
 
+**Samsung-puhelimet: "Automaattinen esto" (Auto Blocker).** Jos Samsungisi
+ilmoittaa, että tuntematon sovellus on estetty, vaikka sallit asennuksen,
+on Automaattinen esto päällä. Se estää jokaisen sovelluksen, joka ei tule
+Play Storesta tai Galaxy Storesta -- myös Cleonan päivitykset. Näin teet
+sen:
+1. Avaa Asetukset, sitten "Tietoturva ja yksityisyys" (Security and privacy),
+   sitten "Automaattinen esto" (Auto Blocker); joissakin versioissa se on
+   kohdassa "Lisätietoturva-asetukset" (More security settings).
+2. Sammuta Automaattinen esto.
+3. Asenna Cleona tai päivitys.
+4. Sen jälkeen voit kytkeä Automaattisen eston taas päälle. Jokaista
+   myöhempää päivitystä varten sinun on sammutettava se hetkeksi uudelleen.
+
 **iOS:**
 1. Avaa TestFlight-kutsulinkki iPhonellasi.
 2. Napauta "Asenna". TestFlight on Applen virallinen tapa jakaa
@@ -181,6 +194,140 @@ vahvistat sen näyttölukituksellasi.
 
 Keskustellaksesi jonkun kanssa sinun on ensin lisättävä henkilö yhteystiedoksi.
 Siihen on useita tapoja -- kaikki selitetään seuraavassa osiossa.
+
+**Porttiohjauksen asettaminen**
+
+Ensimmäisen käynnistyksen jälkeen kannattaa vilkaista reititintäsi.
+Tietokoneella ja kotona Wi-Fi-verkossa olevalla puhelimella tätä vaihetta
+ei kannata ohittaa.
+
+*Miksi?* Viestisi saapuvat ilman porttiohjaustakin: Cleona rakentaa jokaisen
+yhteyden laitteestasi, ja sinulle saapuvat viestit kulkevat kiinteiden
+naapuriesi kautta. Ilman ohjausta kukaan ei kuitenkaan pääse sinuun
+suoraan ulkoa. Sillä on seurauksensa:
+
+- **Saapuvat puhelut** tavoittavat vain laitteen, joka on ulkoa
+  tavoitettavissa.
+- **Yhteystietosi menettävät luotetun naapurin.** Kiinteiksi naapureiksi
+  Cleona suosii yhteystietojesi laitteita -- mutta vain sellaisia, jotka
+  ovat ulkoa tavoitettavissa (katso luku 14). Jos omasi ei ole, yhteystietojesi
+  viestit kulkevat verkon muiden laitteiden kautta.
+- **Suuret ryhmät:** Ryhmissä, joissa on yli 16 jäsentä, viestit säilyttää
+  kaikkien puolesta ryhmän omistajan, ylläpitäjien ja jäsenten
+  tietokoneet -- mutta vain ulkoa tavoitettavat tietokoneet.
+- **Suuret tiedostot:** Muiden suurten tiedostojen osia säilyttää vain
+  ulkoa tavoitettava laite (katso luvun 13 kohta "Välimuisti muiden
+  medialle").
+- **Akku ja datamäärä:** Ilman ohjausta laitteesi joutuu pitämään
+  reitin naapureihinsa auki pienillä paketeilla -- aluksi 30 sekunnin
+  välein (IPv4) ja 60 sekunnin välein (IPv6), kunnes Cleona on
+  mitannut, kuinka kauan reitittimesi pitää reitin auki itsestään. Jos
+  porttisi on auki ulkoa, nämä paketit jäävät pois.
+
+*Kenet se koskee erityisesti:*
+
+- **Tietokoneet** ovat Cleonassa jatkuvasti toimivia laitteita. Verkko
+  nojaa niihin eniten: yhteystietojesi naapureina, suurissa ryhmissä ja
+  suurten tiedostojen kohdalla. Tietokone ilman ohjausta ei voi ottaa
+  vastaan mitään näistä.
+- **Kotona Wi-Fi-verkossa olevat puhelimet** istuvat saman reitittimen
+  takana kuin tietokoneesi. Ilman ohjausta niitä ei tavoiteta saapuvilla
+  puheluilla, ja ne lähettävät reitin auki pitäviä paketteja.
+- **Mobiiliverkon puhelimet:** Täällä et voi ohjata mitään.
+  Mobiiliverkossa monet asiakkaat jakavat yleensä yhden IPv4-osoitteen
+  (CGNAT); sen kautta kukaan ei voi soittaa sinulle ulkoa. Jos
+  mobiiliyhteydessäsi on IPv6, Cleona tarkistaa itse, onko puhelimesi
+  sen kautta ulkoa tavoitettavissa. Mobiiliverkossa Cleona ei tarjoa
+  reititinavustajaa omin päin.
+
+*Mitä Cleona tekee itse.* Kytkin "Porttiohjaus reitittimessä
+(UPnP/NAT-PMP)" asetuksissa kohdassa "Verkko" on alusta alkaen päällä.
+Sen avulla Cleona pyytää jokaisella käynnistyksellä ja jokaisessa
+verkkojen vaihdossa reititintäsi ohjausta: IPv4:lle välityksen, IPv6:lle
+poikkeuksen reitittimen palomuurissa. Sitä ennen Cleona tarkistaa
+naapurin kautta, onko porttisi jo auki ulkoa -- silloin se ei kysy
+reitittimeltä lainkaan. Jos reititin kieltäytyy, Cleona ei kysy siltä
+uudestaan ennen seuraavaa käynnistystä tai verkon vaihtoa.
+
+Jos laitteesi ei näin saa ohjausta eikä kukaan muukaan ole vielä
+tavoittanut sinua ulkoa, Cleona avaa käynnistyksen jälkeen kerran ikkunan
+"Tule tavoitettavaksi ulkopuolelta" -- korkeintaan kerran per
+käynnistys, ei koskaan mobiiliverkossa, eikä silloin, kun olet valinnut
+"Muistuta myöhemmin" (7 päivää) tai "Älä näytä uudelleen". Siinä
+näkyvät laitteesi "Portti" ja "Paikallinen IP", tietokoneella
+lisäksi QR-koodi. Näytä ohjeet -toiminnolla valitset reitittimesi mallin
+(esimerkiksi FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys,
+Deutsche Glasfaser tai "Muu malli") ja napautat "Jatka". Sitten saat
+askeleet juuri kyseiselle reitittimelle, täytettävät arvot ja oman
+osan "IPv6:n kanssa (esim. DS-Lite)".
+
+Avustajan voit avata itse milloin tahansa kohdasta "Määritä reititin":
+
+- **verkkotilastoissa** (pylväsikoni numerolla yläpalkissa), rivin
+  alta, joka kertoo, onko kukaan tavoittanut sinua ulkoa, tai
+- **asetuksissa** kohdassa "Verkko", suoraan kytkimen "Porttiohjaus
+  reitittimessä" alla.
+
+Jos avaat sen itse, aiempi "Muistuta myöhemmin" tai "Älä näytä
+uudelleen" ei ole enää voimassa.
+
+**Windowsissa** on lisäksi Windowsin palomuuri. Asennus pyytää sitä varten
+kerran järjestelmänvalvojan oikeuksia. Jos sääntö puuttuu tai jokin
+sääntö estää Cleonan, sovellus näyttää huomautuksen "Windowsin palomuuri
+estää saapuvat yhteydet Cleonaan." painikkeella "Salli palomuurissa";
+Windows kysyy sen jälkeen kerran suostumustasi.
+
+*Kun reititin kieltäytyy,* sinulla on kaksi tietä:
+
+1. **Antaa reitittimen myöntää ohjaukset itse (UPnP).** Monet
+   reitittimet sallivat sen vain laitteille, jotka ohjaat. FRITZ!Boxilla:
+   "Internet" -> "Permit Access" -> "Port Sharing", napsauta
+   laitteellasi muokkausta (jos se ei ole listassa: "Add Device for
+   Port Sharing") ja rastita "Allow separate port sharing for this
+   device". Sen jälkeen napautat avustajassa "Tarkista nyt" -- tai
+   sammutat ja käynnistät "Porttiohjaus reitittimessä" -kytkimen
+   uudelleen. Molemmat kysyvät reitittimeltä heti uudestaan.
+2. **Kiinteän ohjauksen luominen käsin.** Sen syötät reitittimeen:
+   - **Protokolla:** UDP.
+   - **Portti:** luku asetuksissa kohdassa "Verkko" -> "Portti"
+     (saman näyttää avustajakin). Ulkoinen ja sisäinen portti ovat
+     samat. Jos vaihdat portin myöhemmin, mukauta ohjausta.
+   - **Laite:** tietokoneesi tai puhelimesi. Sen paikallisen IP:n
+     näyttää avustaja kohdassa "Paikallinen IP"; kaikki osoitteet
+     löydät asetuksista kohdasta "Tiedot" -> "IP-osoitteet".
+   - **Kiinteä IP-osoite:** Anna laitteelle reitittimessä aina sama
+     IPv4-osoite (FRITZ!Boxilla: "Home Network" -> "Network", muokkaa
+     laitetta, "Always assign this network device the same IPv4
+     address"). Se on tärkeintä puhelimissa -- muuten ohjaus voi osoittaa
+     reitittimen tai puhelimen uudelleenkäynnistyksen jälkeen toiseen
+     laitteeseen.
+   - **IPv6:** Jos liittymälläsi ei ole omaa julkista IPv4-osoitetta
+     (esimerkiksi DS-Lite), välitys ei auta. Salli silloin reitittimesi
+     IPv6-palomuurissa saapuva UDP tässä portissa tähän laitteeseen.
+     FRITZ!Boxilla se on sama porttiohjaus rastilla kohdassa "IPv6",
+     jos sitä tarjotaan. Laitteesi IPv6-osoitteen näyttää avustaja
+     kohdassa "Tämän laitteen IPv6-osoite".
+   - **Oma palomuuri tietokoneella:** Jos tietokoneellasi toimii oma
+     palomuuri, salli myös siellä saapuva UDP tässä portissa.
+
+*Tarkistaminen, onnistuiko:*
+
+- Avustajassa napautat **"Tarkista nyt"**. Cleona kysyy reitittimeltä
+  uudestaan ja odottaa enintään 30 sekuntia. Siinä lukee sitten
+  "Tavoitettavissa ulkopuolelta" tai "Ei vielä tavoitettavissa
+  ulkopuolelta — tarkista sääntö".
+- Jos loit ohjauksen käsin, reitittimesi ei usein voi kertoa Cleonalle
+  siitä. Siksi "Tarkista nyt" kysyy lisäksi naapurilta, onko porttisi
+  auki ulkoa. Jos siinä lukee sen jälkeen vielä "Ei vielä tavoitettavissa
+  ulkopuolelta — tarkista sääntö", ohjaus reitittimessä ei ole vielä
+  oikein. Minuutin ajan viimeisen tarkistuksen jälkeen Cleona ei kysy
+  naapurilta uudestaan -- odota silloin hetki ja napauta uudelleen.
+- **Verkkotilastoissa** "Osoitteet ulkoa, saapuvat" laskee, kuinka monta
+  laitetta on tavoittanut sinut ulkoa omin päin. Sen alla lukee "Muiden
+  tavoitettavissa", kun niitä on vähintään yksi, muuten "Kukaan ei ole
+  toistaiseksi tavoittanut sinua ulkoa". Tämä luku kasvaa vasta, kun
+  joku todella ottaa sinuun yhteyttä -- asettamisen jälkeen se voi viedä
+  hetken.
 
 ---
 
@@ -775,22 +922,42 @@ laitteeltasi. Tätä toimenpidettä ei voi peruuttaa.
 
 ## 11. Useita laitteita
 
-### Yksi identiteetti, yksi laite -- toistaiseksi
+### Lisälaitteen käyttöönotto
 
-Identiteetti toimii tänään yhdellä laitteella. Toinen laite samalle
-identiteetille tulee myöhemmässä versiossa; asetuksissa kohdassa
-"Laitteet" -> "Hallinnoi laitteita" lukee "Kytke lisälaite" siksi
-vielä "Ei vielä saatavilla".
+Asenna Cleona uudelle laitteelle ja syötä siellä 24 sanaasi. Se on kaikki:
+heti kun yksi tähänastisista laitteistasi on tavoitettavissa, se ottaa
+uuden laitteen mukaan -- siellä sinun ei tarvitse vahvistaa mitään. Samassa
+Wi-Fi-verkossa se tapahtuu heti, muuten kun toinen laitteesi noutaa tietonsa
+seuraavan kerran. Uusi laite saa kaikki identiteettisi, yhteystietosi,
+ryhmäsi ja kanavasi sekä toiselta laitteeltasi kunkin keskustelun 10 uusinta
+viestiä; vanhemman historian noudat keskustelussa toiminnolla "Nouda koko
+historia".
 
-Kun se tulee, pätee: Kaikki laitteet ovat tasavertaisia, päälaitetta ei
-ole. Lisälaitteen asennat 24 sanallasi, ja yksi tähänastisista
-laitteistasi suostuu siihen. Enintään 5 laitetta.
+Jokaisessa laitteessasi näkyy sitten "Uusi laite ‹Nimi› liittyi" yhdessä
+"Lukitse ulos" -toiminnon kanssa. Jos et ollut sinä, lukitse se heti ulos.
 
-Jos syötät tänään 24 sanaasi uudella laitteella, siirrät identiteettiä:
-Identiteetti palautetaan uudelle laitteelle, ja tähänastinen laitteesi
-poistaa sen jälkeen identiteetin luotaan (katso luku 12).
+Kaikki laitteet ovat tasavertaisia, päälaitetta ei ole. Enintään 5 laitetta.
+Tähänastinen laitteesi jatkaa toimintaansa -- 24 sanaa uudella laitteella ei
+sammuta mitään toista laitetta.
 
-Usealla laitteella voit tänään käyttää eri identiteettejä (luku 10).
+Jos toinen laitteesi toimii yhä vanhemmalla versiolla, uusi laite kertoo
+sinulle sen: Päivitä ensin toinen laite. Ota uusi laite aina käyttöön
+uusimmalla versiolla.
+
+### Laitteen lukitseminen ulos
+
+Kohdasta "Hallinnoi laitteita" voit lukita ulos minkä tahansa laitteen.
+Jos sinulla on kaksi laitetta, yksi riittää siihen -- myös uusi: Näin
+lukitset ulos kadonneen puhelimen uudesta laitteesta käsin tai päinvastoin
+uuden laitteen, jonka olet ottanut käyttöön vain kokeillaksesi, vanhasta
+laitteesta käsin. Kolmesta laitteesta alkaen useamman on suostuttava.
+Ulos lukittu laite poistaa identiteettisi luotaan heti, kun saa tietää
+siitä.
+
+Tärkeää: Se, jolla on 24 sanaasi, voi niillä itse ottaa käyttöön uuden
+laitteen -- ja lukee sitten mukana. Näet sen kohdasta "Uusi laite liittyi".
+Ulos lukitseminen auttaa tosin vain hetkeksi, sillä sanat avaavat myös
+seuraavan palautuspakettisi; silloin auttaa vain uusi identiteetti.
 
 ### Identiteetin avainten vaihto
 
@@ -810,10 +977,16 @@ yhdessä tämän paketin kanssa.
 Kun menetät laitteesi tai perustat uuden:
 
 1. Asenna Cleona uudelle laitteelle.
-2. Valitse käynnistyksen yhteydessä "Palauta".
+2. Valitse käynnistyksen yhteydessä "Minulla on jo 24 sanaa".
 3. Syötä 24 sanaasi.
 4. Cleona luo niistä kaikki identiteettisi uudelleen -- samoilla
    avaimilla kuin ennenkin. Yhteystiedoillesi olet sama ihminen.
+
+Jos yksi tähänastisista laitteistasi on elossa, uudesta laitteesta tulee
+lisälaite (luku 11). Jos vanha laitteesi on kadonnut, uusi laite näyttää
+"Odotetaan toista laitettasi" ja tarjoaa "Lukitse muut laitteet ulos".
+Näin se ottaa identiteettisi palautuspaketista ja lukitsee vanhat laitteet
+ulos.
 
 ### Mitä palautuu -- ja mitä ei
 
@@ -825,23 +998,34 @@ tavoittaakseen yhteystietosi uudelleen, ja mitä välillä sinulle lojui
 verkossa. Sen vuoksi yksikään yhteystieto ei tarvitse olla
 online-tilassa.
 
-Aikaisempaa keskusteluhistoriaa palautus ei tuo takaisin.
+Aiemman keskusteluhistoriasi saat takaisin yhteystiedoiltasi: heti kun
+yhteystieto on taas tavoitettavissa, se lähettää sinulle kunkin yhteisen
+keskustelun 10 uusinta viestiä, ja omat viestisi näkyvät taas ominasi.
+Vanhemman historian noudat kustakin keskustelusta toiminnolla "Nouda koko
+historia" — Cleona näyttää sinulle etukäteen, kuinka paljon sitä on. Mitä
+yhteystieto ei enää itse omista, sitä se ei voi antaa sinulle takaisin.
+Jos yksi laitteistasi on yhä elossa, saat historian siitä yhteystietojesi
+sijaan.
 
 Palautuspaketti elää 7 päivää, ja laitteesi uusii sen, niin kauan kuin se
 on käynnissä; asetuksissa näet, mihin asti se on voimassa. Jos yksikään
-laitteistasi ei ollut käynnissä yli 7 päivään, se on vanhentunut.
+laitteistasi ei ollut käynnissä yli 7 päivää, se on vanhentunut.
 Silloin 24 sanaa palauttavat identiteettisi silti, mutta yhteystiedot
 sinun on kutsuttava uudelleen; se, mitä välillä sinulle lojui verkossa,
 on menetetty.
 
-### Palauttaminen on muutto
+### Mikään laite ei sammuteta hiljaisesti
 
-Jos aiempi laitteesi havaitsee myöhemmin, että identiteetti on palautettu
-muualle, se poistaa sen luotaan -- keskusteluhistoriansa kanssa. Siksi:
-se, jolla on sinun 24 sanaasi, voi tällä tavalla hakea identiteettisi
-laitteeltasi. Kunnes kaikki yhteystiedot ovat taas olemassa, sovellus
-muistuttaa sinua; kohdalla "Viimeistele ja uudista avaimet" lopetat
-palautuksen itse.
+24 sanaa ei koskaan sammuta mitään muuta laitetta. Vanha laite lakkaa
+vasta, kun lukitset sen ulos -- jostakin laitteestasi tai, jos mikään muu ei
+ole enää käynnissä, uudesta laitteesta ("Lukitse muut laitteet ulos").
+Silloin uusi laitteesi saa uudet avaimet, yhteystietosi saavat tietää sen,
+ja vanha laite poistaa identiteettisi luotaan heti, kun tulee taas
+verkkoon.
+
+Yhteystieto, joka ei ollut verkossa niiden 7 päivän aikana, ei näe niiden
+aikana lähettämissään viesteissä toimitusmerkintää ja voi lähettää ne
+uudelleen.
 
 ### Mitä kukaan ei voi palauttaa
 
@@ -954,7 +1138,9 @@ kolme verkkokytkintä:
 - **Portin välitys reitittimellä** (oletus: päällä). Cleona pyytää omaa
   reititintäsi avaamaan Cleonalle oven. Jos se onnistuu, laiteesi on
   muille paremmin tavoitettavissa ja auttaa verkkoa. Cleona puhuu
-  siinä vain reitittimellesi, ei internetiin.
+  siinä vain reitittimellesi, ei internetiin. Jos reitittimesi
+  kieltäytyy, luvun 2 kohdasta "Porttiohjauksen asettaminen" löydät,
+  mitä voit tehdä.
 - **Julkiset osoitemerkinnät** (oletus: päällä). Jos laitteellasi on vielä
   liian vähän naapureita, se etsii julkisesta hakemistosta (Nostr)
   lisää sisäänpääsykohtia, ja jos se on itse hyvin tavoitettavissa, se
@@ -1206,6 +1392,7 @@ tai estetään:
 3. Kun napautat "Asenna", asennus alkaa ilman
    jatkokysymystä. Androidissa järjestelmä näyttää lisäksi
    asennusikkunan.
+   Samsung-puhelimissa "Automaattinen esto" (Auto Blocker) estää asennuksen, niin kauan kuin se on päällä -- katso "Asenna sovellus" luvussa 2.
 
 Vanhempia versioita ei tarjota -- päivitys menee aina vain
 eteenpäin. Jos versio on niin vanha, ettei se enää osaa

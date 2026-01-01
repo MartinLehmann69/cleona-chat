@@ -111,6 +111,19 @@ openstaat. Dat is een regel van Apple, geen fout in Cleona.
    onbekende bronnen toe (Android vraagt je automatisch).
 3. Tik op "Installeren" en wacht tot de installatie voltooid is.
 
+**Samsung-telefoons: "Automatische blokkering" (Auto Blocker).** Als je
+Samsung meldt dat een onbekende app is geblokkeerd terwijl je de installatie
+hebt toegestaan, staat Automatische blokkering aan. Het blokkeert elke app
+die niet uit de Play Store of de Galaxy Store komt -- updates van Cleona ook.
+Zo ga je te werk:
+1. Open Instellingen, dan "Beveiliging en privacy (Security and privacy)",
+   dan "Automatische blokkering (Auto Blocker)" (bij sommige versies onder
+   "Meer beveiligingsinstellingen (More security settings)").
+2. Zet Automatische blokkering uit.
+3. Installeer Cleona of de update.
+4. Daarna kun je Automatische blokkering weer aanzetten. Voor elke latere
+   update moet je hem nog eens kort uitzetten.
+
 **iOS:**
 1. Open de TestFlight-uitnodigingslink op je iPhone.
 2. Tik op "Installeren". TestFlight is de officiële manier van Apple om
@@ -182,6 +195,146 @@ Android bevestig je dat met je schermvergrendeling.
 Om met iemand te chatten, moet je die persoon eerst als contact toevoegen.
 Daarvoor zijn er meerdere wegen -- ze worden allemaal in het volgende
 onderdeel uitgelegd.
+
+**Poort vrijgeven instellen**
+
+Na de eerste start loont het om eens naar je router te kijken. Op een
+computer en op een telefoon in het Wi-Fi thuis zou je deze stap niet
+moeten overslaan.
+
+*Waarom?* Je berichten komen ook zonder vrijgegeven poort aan: Cleona
+bouwt elke verbinding op vanaf jouw apparaat, en berichten voor jou
+lopen via je vaste buren. Zonder vrijgave kan niemand je echter van
+buitenaf rechtstreeks bereiken. Dat heeft gevolgen:
+
+- **Inkomende oproepen** bereiken alleen een apparaat dat van buitenaf
+  bereikbaar is.
+- **Je contacten verliezen een vertrouwde buur.** Als vaste buren
+  kiest Cleona bij voorkeur apparaten van je contacten -- maar alleen
+  zulke die van buitenaf bereikbaar zijn (zie hoofdstuk 14). Is de
+  jouwe dat niet, dan lopen de berichten van je contacten via andere
+  apparaten in het netwerk.
+- **Grote groepen:** In groepen met meer dan 16 leden bewaren de
+  computers van de eigenaar, de admins en de leden de berichten voor
+  iedereen -- maar alleen computers die van buitenaf bereikbaar zijn.
+- **Grote bestanden:** Delen van grote bestanden van anderen bewaart
+  alleen een apparaat dat van buitenaf bereikbaar is (zie "Cache voor
+  media van anderen" in hoofdstuk 13).
+- **Accu en dataverbruik:** Zonder vrijgave moet jouw apparaat de weg
+  naar zijn buren met kleine pakketten openhouden -- in het begin elke
+  30 seconden (IPv4) en elke 60 seconden (IPv6), totdat Cleona heeft
+  gemeten hoe lang je router de weg uit zichzelf openhoudt. Is jouw
+  poort van buitenaf open, dan vervallen deze pakketten.
+
+*Voor wie het extra zwaar weegt:*
+
+- **Computers** gelden in Cleona als apparaten die ononderbroken
+  draaien. Het netwerk leunt er het meest op: als buren van je
+  contacten, in grote groepen en voor grote bestanden. Een computer
+  zonder vrijgave kan daar niets van overnemen.
+- **Telefoons in het Wi-Fi thuis** zitten achter dezelfde router als
+  je computer. Zonder vrijgave zijn ze voor inkomende oproepen niet
+  bereikbaar en sturen ze de pakketten voor het openhouden.
+- **Telefoons op mobiele data:** Hier kun je niets vrijgeven. Op
+  mobiele data delen meestal veel klanten één IPv4-adres (CGNAT);
+  daarover kan niemand je van buitenaf bereiken. Heeft je
+  mobiele verbinding IPv6, dan controleert Cleona zelf of je telefoon
+  daarover van buitenaf bereikbaar is. Op mobiele data biedt Cleona de
+  router-assistent niet uit zichzelf aan.
+
+*Wat Cleona zelf doet.* De schakelaar "Portmapping op de router
+(UPnP/NAT-PMP)" in de instellingen onder "Netwerk" staat vanaf het
+begin aan. Daarmee vraagt Cleona bij elke start en bij elke
+netwerkwissel je router om een vrijgave: voor IPv4 een doorsturing,
+voor IPv6 een uitzondering in de firewall van de router. Vooraf
+controleert Cleona via een buur of jouw poort al van buitenaf open is
+-- dan vraagt het de router helemaal niet. Weigert de router, dan
+vraagt Cleona pas weer bij de volgende start of netwerkwissel.
+
+Krijgt jouw apparaat zo geen vrijgave en heeft verder nog niemand je
+van buitenaf bereikt, dan opent Cleona na de start eenmaal het venster
+"Word bereikbaar van buitenaf" -- hoogstens één keer per start, nooit
+op mobiele data, en niet zolang je "Later herinneren" (7 dagen) of
+"Niet meer tonen" hebt gekozen. Het toont je de "Poort" en het "Lokaal
+IP" van je apparaat, op de computer daarnaast een QR-code. Met
+"Instructies tonen" kies je je routermodel (bijvoorbeeld FRITZ!Box,
+Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche Glasfaser of
+"Ander model") en tik je op "Doorgaan". Daarna krijg je de stappen
+voor precies die router, de in te vullen waarden en een eigen deel,
+"Met IPv6 (bijv. DS-Lite)".
+
+De assistent open je op elk moment zelf via "Router instellen":
+
+- in de **Netwerkstatistieken** (het staafjes-icoon met het getal in
+  de balk bovenaan), onder de regel of iemand je van buitenaf heeft
+  bereikt, of
+- in de **instellingen** onder "Netwerk", direct onder de schakelaar
+  "Portmapping op de router".
+
+Open je hem zelf, dan geldt een eerder "Later herinneren" of "Niet
+meer tonen" niet meer.
+
+**Onder Windows** komt daar de firewall van Windows bij. Het
+installatieprogramma vraagt daar één keer om beheerdersrechten.
+Ontbreekt de regel of blokkeert een regel Cleona, dan toont de app de
+melding "De Windows-firewall blokkeert inkomende verbindingen naar
+Cleona." met de knop "Toestaan in firewall"; Windows vraagt daarna
+eenmaal om je toestemming.
+
+*Als de router weigert,* heb je twee wegen:
+
+1. **De router zelf vrijgaven laten geven (UPnP).** Veel routers
+   staan dat alleen toe voor apparaten die je vrijgeeft. Op een
+   FRITZ!Box: "Internet" -> "Permit Access" -> "Port Sharing", bij je
+   apparaat op bewerken klikken (staat het niet in de lijst: "Add
+   Device for Port Sharing") en het vinkje bij "Allow separate port
+   sharing for this device" zetten. Daarna tik je in de assistent op
+   "Nu controleren" -- of je zet "Portmapping op de router" uit en
+   weer aan. Beide vragen de router meteen opnieuw.
+2. **Een vaste vrijgave met de hand aanmaken.** Dit zet je in de
+   router:
+   - **Protocol:** UDP.
+   - **Poort:** het getal in de instellingen onder "Netwerk" ->
+     "Poort" (de assistent toont hetzelfde). De externe en de interne
+     poort zijn gelijk. Verander je de poort later, pas dan de
+     vrijgave aan.
+   - **Apparaat:** je computer of telefoon. De assistent toont zijn
+     lokale IP onder "Lokaal IP"; alle adressen vind je in de
+     instellingen onder "Info" -> "IP-adressen".
+   - **Vast IP-adres:** Geef het apparaat in de router altijd hetzelfde
+     IPv4-adres (op een FRITZ!Box: "Home Network" -> "Network",
+     apparaat bewerken, "Always assign this network device the same
+     IPv4 address"). Dat is vooral bij telefoons belangrijk --
+     anders wijst de vrijgave na een herstart van de router of de
+     telefoon mogelijk naar een ander apparaat.
+   - **IPv6:** Heeft je aansluiting geen eigen openbaar IPv4-adres
+     (bijvoorbeeld DS-Lite), dan helpt een doorsturing niet. Sta dan in
+     de IPv6-firewall van je router inkomend UDP op deze poort naar dit
+     apparaat toe. Op een FRITZ!Box is dat dezelfde poortvrijgave met
+     het vinkje bij "IPv6", indien aangeboden. Het IPv6-adres van je
+     apparaat toont de assistent onder "IPv6-adres van dit apparaat".
+   - **Eigen firewall op de computer:** Draait er op je computer een
+     eigen firewall, sta dan ook daar inkomend UDP op deze poort toe.
+
+*Controleren of het gelukt is:*
+
+- In de assistent tik je op **"Nu controleren"**. Cleona vraagt de
+  router opnieuw en wacht tot 30 seconden. Daarna staat er "Bereikbaar
+  van buitenaf" of "Nog niet bereikbaar van buitenaf — controleer de
+  regel".
+- Heb je de vrijgave met de hand aangemaakt, dan kan je router Cleona
+  er vaak niets over vertellen. "Nu controleren" vraagt daarom
+  bovendien een buur of jouw poort van buitenaf open is. Staat er
+  daarna nog "Nog niet bereikbaar van buitenaf — controleer de
+  regel", dan klopt de vrijgave in de router nog niet. Binnen een
+  minuut na de laatste controle vraagt Cleona de buur niet nog een
+  keer -- wacht dan even en tik opnieuw.
+- In de **Netwerkstatistieken** telt "Adressen van buitenaf,
+  inkomend" hoeveel apparaten je van buitenaf uit zichzelf hebben
+  bereikt. Daaronder staat "Bereikbaar voor anderen" zodra het er
+  minstens één is, anders "Tot nu toe heeft niemand je van buitenaf
+  bereikt". Dit getal groeit pas als er werkelijk iemand contact met
+  je zoekt -- na het instellen kan dat even duren.
 
 ---
 
@@ -780,23 +933,43 @@ apparaat verwijderd. Dit proces is niet omkeerbaar.
 
 ## 11. Meerdere apparaten
 
-### Eén identiteit, één apparaat -- voorlopig
+### Een extra apparaat inrichten
 
-Een identiteit draait vandaag op één apparaat. Een tweede apparaat voor
-dezelfde identiteit komt met een latere versie; in de instellingen
-onder "Apparaten" -> "Apparaten beheren" staat "Nog een apparaat
-koppelen" daarom nog als "Nog niet beschikbaar".
+Installeer Cleona op het nieuwe apparaat en voer daar je 24 woorden in.
+Dat is alles: zodra één van je huidige apparaten bereikbaar is, neemt die
+het nieuwe op -- je hoeft daar niets te bevestigen. In hetzelfde WLAN gaat
+dat meteen, anders wanneer je andere apparaat de volgende keer ophaalt.
+Het nieuwe apparaat krijgt al je identiteiten, contacten, groepen en
+kanalen en van je andere apparaat de nieuwste 10 berichten van elke chat;
+de oudere geschiedenis haal je in de chat op met "Volledige geschiedenis
+ophalen".
 
-Komt het, dan geldt: alle apparaten zijn gelijkwaardig, er is geen
-hoofdapparaat. Een extra apparaat richt je met je 24 woorden in, en één
-van je huidige apparaten geeft toestemming. Hooguit 5 apparaten.
+Op elk van je apparaten verschijnt dan "Nieuw apparaat ‹Naam› is
+toegetreden" met "Buitensluiten". Was jij dat niet, sluit het dan direct
+buiten.
 
-Vul je vandaag op een nieuw apparaat je 24 woorden in, dan verhuis je: de
-identiteit wordt op het nieuwe apparaat hersteld, en je huidige apparaat
-verwijdert haar daarna bij zich (zie hoofdstuk 12).
+Alle apparaten zijn gelijkwaardig, er is geen hoofdapparaat. Hooguit 5
+apparaten. Je huidige apparaat draait altijd door -- de 24 woorden op een
+nieuw apparaat beëindigen geen ander.
 
-Op meerdere apparaten kun je vandaag verschillende identiteiten gebruiken
-(hoofdstuk 10).
+Draait je andere apparaat nog met een oudere versie, dan zegt het nieuwe
+apparaat je dat: werk eerst het andere apparaat bij. Richt een nieuw
+apparaat altijd in met de huidige versie.
+
+### Een apparaat buitensluiten
+
+Onder "Apparaten beheren" kun je elk apparaat buitensluiten. Heb je twee
+apparaten, dan volstaat er één -- ook het nieuwe: zo sluit je een verloren
+telefoon buiten vanaf het nieuwe, of andersom een nieuw apparaat dat je
+alleen om te proberen hebt ingericht, vanaf het oude. Vanaf drie
+apparaten moeten er meerdere toestemmen. Het buitengesloten apparaat
+verwijdert je identiteiten bij zich zodra het ervan hoort.
+
+Belangrijk: wie je 24 woorden heeft, kan daarmee zelf een apparaat
+inrichten -- en leest dan mee. Je ziet het aan "Nieuw apparaat is
+toegetreden". Buitensluiten helpt daartegen maar kort, want de woorden
+openen ook je volgende herstelpakket; dan helpt alleen een nieuwe
+identiteit.
 
 ### Sleutels van je identiteit vernieuwen
 
@@ -816,10 +989,16 @@ herstellen kan daarna alleen nog samen met dit pakket.
 Als je je apparaat verliest of een nieuw inricht:
 
 1. Installeer Cleona op het nieuwe apparaat.
-2. Kies bij het starten "Herstellen".
+2. Kies bij het starten "Ik heb al 24 woorden".
 3. Voer je 24 woorden in.
 4. Cleona maakt daaruit al je identiteiten weer aan -- met dezelfde
    sleutels als daarvoor. Voor je contacten ben jij dezelfde mens.
+
+Leeft één van je huidige apparaten nog, dan wordt het nieuwe een extra
+apparaat (hoofdstuk 11). Is je oude apparaat verloren, dan toont het
+nieuwe "Wachten op je andere apparaat" en biedt het "Andere apparaten
+buitensluiten" aan. Daarmee neemt het je identiteit over uit het
+herstelpakket en sluit het de oude apparaten buiten.
 
 ### Wat terugkomt -- en wat niet
 
@@ -831,7 +1010,14 @@ wat je nieuwe apparaat nodig heeft om je contacten weer te bereiken, en wat
 er ondertussen voor jou in het netwerk lag. Daarvoor hoeft geen contact
 online te zijn.
 
-Je eerdere chatgeschiedenis komt bij een herstel niet terug.
+Je krijgt je eerdere chatgeschiedenis terug van je contacten: zodra een
+contact weer bereikbaar is, stuurt die je de nieuwste 10 berichten van elk
+gesprek dat jullie delen, en je eigen berichten verschijnen weer als die
+van jou. De oudere geschiedenis haal je in elke chat op met "Volledige
+geschiedenis ophalen" -- Cleona laat je vooraf zien hoeveel het is. Wat een
+contact zelf niet meer heeft, kan die niet aan je teruggeven. Leeft nog
+een van je apparaten, dan krijg je de geschiedenis van dat apparaat in
+plaats van je contacten.
 
 Het herstelpakket leeft 7 dagen en wordt door je apparaat vernieuwd,
 zolang het draait; in de instellingen zie je tot wanneer het geldt. Heeft
@@ -840,13 +1026,17 @@ Dan herstellen de 24 woorden je identiteit toch, maar je contacten moet
 je opnieuw uitnodigen; wat er ondertussen voor jou in het netwerk lag, is
 verloren.
 
-### Herstellen betekent verhuizen
+### Geen enkel apparaat wordt stilgelegd
 
-Stelt je huidige apparaat later vast dat de identiteit ergens anders is
-hersteld, dan verwijdert het haar bij zich -- met haar gespreksgeschiedenis.
-Daarom: wie je 24 woorden heeft, kan je identiteit op deze manier van je
-apparaat halen. Tot alle contacten er weer zijn, herinnert de app je
-eraan; met "Afronden en sleutels vernieuwen" rond je het herstel zelf af.
+De 24 woorden beëindigen nooit een ander apparaat. Een oud apparaat stopt
+pas als je het buitensluit -- vanaf één van je apparaten of, als er geen
+ander meer draait, vanaf het nieuwe ("Andere apparaten buitensluiten").
+Dan krijgt je nieuwe apparaat nieuwe sleutels, horen je contacten ervan,
+en verwijdert het oude apparaat je identiteiten bij zich zodra het weer
+online is.
+
+Een contact dat in de 7 dagen daarna niet online is geweest, ziet bij zijn
+berichten uit die tijd geen afgeleverd-teken en kan ze opnieuw versturen.
 
 ### Wat niemand kan herstellen
 
@@ -959,7 +1149,8 @@ drie netwerkschakelaars:
 - **Poort vrijgeven op de router** (standaard: aan). Cleona vraagt je eigen
   router om een deur voor Cleona te openen. Lukt dat, dan is je apparaat
   voor anderen beter bereikbaar en helpt het het netwerk. Cleona spreekt daarbij alleen met
-  je router, niet met het internet.
+  je router, niet met het internet. Weigert je router, dan lees je in hoofdstuk 2
+  onder "Poort vrijgeven instellen" wat je kunt doen.
 - **Openbare adresvermeldingen** (standaard: aan). Heeft je apparaat nog te
   weinig buren, dan zoekt het in een openbaar register (Nostr) naar
   verdere instappunten, en is het zelf goed bereikbaar, dan vermeldt het zich
@@ -1206,6 +1397,7 @@ of worden geblokkeerd:
 3. Tik je op "Installeren", dan start de installatie zonder verdere
    navraag. Op Android toont bovendien het systeem zijn
    installatiedialoog.
+   Op Samsung-telefoons blokkeert "Automatische blokkering (Auto Blocker)" de installatie zolang hij aanstaat -- zie "App installeren" in hoofdstuk 2.
 
 Oudere versies worden niet aangeboden -- een update gaat altijd alleen
 vooruit. Is een versie zo oud dat hij niet meer met het netwerk kan

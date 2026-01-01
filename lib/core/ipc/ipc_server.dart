@@ -104,7 +104,8 @@ class IpcServer {
   ServerSocket? _server;
   final List<_ClientState> _clients = [];
   bool get hasClients => _clients.isNotEmpty;
-  ModerationConfig _moderationConfig = ModerationConfig.production();
+  // The norm values; there is no preset and no run-time switch (§28.11 T-5).
+  final ModerationConfig _moderationConfig = ModerationConfig.production();
 
   // Until S403 here stood `_authToken`: 16 random bytes that the daemon
   // wrote in plaintext into `cleona.port` (Windows only) and a client sent
@@ -321,7 +322,8 @@ class IpcServer {
           // not only on the next full snapshot — it is what PEER-GATE G-3
           // keys off. NOT the gap G-3 (§13 recovery): that is a different
           // number range (gate inventory in
-          // `docs/MIGRATION_V3_TO_V4_0_MYZEL.md:8639`). See the detailed
+          // the deleted plan `docs/MIGRATION_V3_TO_V4_0_MYZEL.md:8639`,
+          // git `e5ce37ece`). See the detailed
           // note at `ipc_client.dart:hasSessionConfirmedPeers`.
           'hasSessionConfirmedPeers': service.hasSessionConfirmedPeers,
           'isRunning': service.isRunning,
@@ -365,6 +367,11 @@ class IpcServer {
     service.onMediaTransferProgress =
         (conversationId, messageId, phase, percent) {
       originalOnTransferProgress?.call(conversationId, messageId, phase, percent);
+      // S436 F2: the parts count of the same report — recorded by the
+      // service before it called. Additive: a GUI that does not know the
+      // keys shows the percent; no event more than before.
+      final parts = service.mediaTransferProgressOf(messageId);
+      final counted = parts != null && parts.phase == phase && parts.total > 0;
       _broadcastEvent(IpcEvent(
         event: 'media_transfer_progress',
         data: {
@@ -372,6 +379,8 @@ class IpcServer {
           'messageId': messageId,
           'phase': phase.wireName,
           'percent': percent,
+          if (counted) 'done': parts.done,
+          if (counted) 'total': parts.total,
         },
         identityId: identityId,
       ));
@@ -731,10 +740,10 @@ class IpcServer {
       ));
     };
 
-    // §27.9 NAT-Troubleshooting-Wizard: push event when the 10-min trigger
-    // fires so the GUI can show the wizard dialog. The event carries no
-    // payload — the GUI fetches current stats via get_network_stats if it
-    // wants to display port / local IP / router info.
+    // §25.9 callability assistant: push event when the service holds an
+    // offer (S440 F13); the GUI takes it with `take_nat_wizard_offer` — and
+    // also on connecting, because this event reaches only GUIs connected
+    // now. The event carries no payload.
     //
     // Multi-Identity note: the `identityId` field gates the client-side
     // dispatcher — only the active identity's GUI will act on it, but the
@@ -1585,6 +1594,12 @@ class IpcServer {
           _sendResponse(client, IpcResponse(
             id: req.id,
             success: success,
+            // §15.3 (S449 G-4): `false` because the acceptance is held until
+            // the invitation list is reconciled — the app says so.
+            data: {
+              if (!success && service.contactAcceptHeld(nodeIdHex))
+                'held': true,
+            },
           ));
           break;
 
@@ -2264,16 +2279,20 @@ class IpcServer {
         // ── Moderation (§9) ──────────────────────────────────
         case 'report_channel':
         case 'report_post':
-        case 'submit_jury_vote':
         case 'set_is_adult':
         case 'set_can_review_reports':
         case 'get_moderation_config':
-        case 'set_moderation_config':
         case 'get_channel_moderation_info':
         case 'get_jury_requests':
         case 'dismiss_post_report':
         case 'submit_badge_correction':
         case 'contest_csam_hide':
+        case 'get_moderation_registration':
+        case 'cast_jury_vote':
+        case 'jury_evidence':
+        case 'channel_posting_frequency':
+        case 'file_objection':
+        case 'public_channel_refusal':
           await _handleModeration(client, req);
           break;
 
@@ -2355,6 +2374,24 @@ class IpcServer {
             success: true,
             data: {'hasDirect': hasDirect},
           ));
+          break;
+
+        case 'take_nat_wizard_offer':
+          // §25.9 (S440 F13): the offer is held per device, not per
+          // identity — any service answers it, once.
+          {
+            final service = _resolveService(client, req);
+            if (service == null) {
+              _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+              break;
+            }
+            final offer = await service.takeNatWizardOffer();
+            _sendResponse(client, IpcResponse(
+              id: req.id,
+              success: true,
+              data: {'offer': offer},
+            ));
+          }
           break;
 
         case 'request_nat_wizard':
@@ -2591,7 +2628,10 @@ class IpcServer {
             _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
             break;
           }
-          nsService.notificationSound.updateSettings(
+          // Through the service, not the sound service directly: the switch
+          // "reaction notifications" goes to the other own devices (§14.7
+          // Type 8, S437 E-4 K-4).
+          nsService.updateNotificationSettings(
             NotificationSettings.fromJson(req.params),
           );
           _sendResponse(client, IpcResponse(id: req.id, success: true));
@@ -3149,42 +3189,73 @@ class IpcServer {
               IpcResponse(id: req.id, success: true, data: {'cancelled': cancelled}));
           break;
 
-        // B-4b (§14.6.1, D-39, D-40): the enrolment of a further device.
-        // The V3 pairing commands (approve_device_pair,
-        // get_linked_device_status, send_device_pair_request,
-        // get_pending_pair_requests) are gone with it.
-        case 'enrolment_window_open':
-        case 'enrolment_window_cancel':
+        // §14.6.1 (S449 E-10/E-12 way a): the adding of a further device.
+        // There is no window and no decision of the user any more — the
+        // commands `enrolment_window_open`, `enrolment_window_cancel` and
+        // `enrolment_decide` are gone (unknown command). The V3 pairing
+        // commands are gone since B-4b. `enrolment_recovery_finish` is gone
+        // with the staged recovery (S449 K-2 a: "Lock out other devices"
+        // rotates at once, §13.6).
         case 'enrolment_recover_now':
-        case 'enrolment_recovery_finish':
         case 'enrolment_retired_seen':
-        case 'enrolment_decide':
+        case 'enrolment_joined_seen':
           final service = _resolveService(client, req);
           if (service == null) {
             _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
             break;
           }
           final bool done;
-          if (req.command == 'enrolment_window_open') {
-            done = await service.enrolmentWindowOpen();
-          } else if (req.command == 'enrolment_window_cancel') {
-            done = await service.enrolmentWindowCancel();
-          } else if (req.command == 'enrolment_recover_now') {
+          if (req.command == 'enrolment_recover_now') {
             done = await service.enrolmentRecoverNow();
-          } else if (req.command == 'enrolment_recovery_finish') {
-            // §13.6 (D-103): "finish and renew keys".
-            done = await service.enrolmentRecoveryFinish();
           } else if (req.command == 'enrolment_retired_seen') {
             // §13.3.4 (D-103): the notice of a retired identity, read.
             done = await service.enrolmentRetiredSeen();
           } else {
-            final id = req.params['requestId'] as String?;
-            final accept = req.params['accept'] as bool?;
-            if (id == null || accept == null) {
-              _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: requestId/accept'));
+            // §14.6.1 step 4: the joined-device notice, dismissed.
+            final id = req.params['deviceId'] as String?;
+            if (id == null) {
+              _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: deviceId'));
               break;
             }
-            done = await service.enrolmentDecide(id, accept);
+            done = await service.enrolmentJoinedSeen(id);
+          }
+          _sendResponse(client, IpcResponse(id: req.id, success: done));
+          break;
+
+        // §13.4 (D-160, S448 Notruf P5): the user's acts on a distress call.
+        case 'distress_take_back':
+        case 'distress_answer':
+        case 'distress_own_seen':
+        case 'distress_add_back':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final bool done;
+          if (req.command == 'distress_take_back') {
+            // §13.4.3: no list takes every contact that comes back.
+            final list = req.params['contacts'] as List?;
+            done = await service.distressTakeBack(list?.cast<String>());
+          } else if (req.command == 'distress_own_seen') {
+            done = await service.distressOwnWarningSeen();
+          } else if (req.command == 'distress_answer') {
+            final call = req.params['call'] as String?;
+            final confirm = req.params['confirm'] as bool?;
+            if (call == null || confirm == null) {
+              _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: call/confirm'));
+              break;
+            }
+            done = await service.distressAnswer(call, confirm);
+          } else {
+            final group = req.params['group'] as String?;
+            final contact = req.params['contact'] as String?;
+            final send = req.params['send'] as bool?;
+            if (group == null || contact == null || send == null) {
+              _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: group/contact/send'));
+              break;
+            }
+            done = await service.distressAddBack(group, contact, send);
           }
           _sendResponse(client, IpcResponse(id: req.id, success: done));
           break;
@@ -3314,9 +3385,11 @@ class IpcServer {
         case 'calendar_list_tasks':
         case 'calendar_list_birthdays':
         case 'calendar_send_rsvp':
-        case 'calendar_query_free_busy':
         case 'calendar_get_free_busy_settings':
         case 'calendar_set_free_busy_settings':
+        case 'calendar_get_free_busy_release':
+        case 'calendar_set_free_busy_release':
+        case 'calendar_get_peer_free_busy':
         case 'calendar_sync_status':
         case 'calendar_sync_trigger':
         case 'calendar_sync_configure_caldav':
@@ -3484,14 +3557,14 @@ class IpcServer {
             break;
           }
           final rptResult = await service.reportChannel(rptChId, rptCat, rptEvidence, description: rptDesc);
-          // S398-W4 (seam report B-9): `success` means "the report reached the
-          // network" and is therefore false for every outcome that exists
-          // today; `outcome` says which one.
+          // S398-W4: `success` means "the report went into the network" —
+          // since S444 K5 the outcome `fed_in`; `outcome` says which one.
+          final rptFed = rptResult == ChannelReportOutcome.fedIn;
           _sendResponse(client, IpcResponse(
             id: req.id,
-            success: false,
+            success: rptFed,
             data: {'outcome': rptResult.wireName},
-            error: 'Channel report not sent: ${rptResult.wireName}',
+            error: rptFed ? null : 'Channel report not filed: ${rptResult.wireName}',
           ));
           break;
 
@@ -3511,25 +3584,13 @@ class IpcServer {
             break;
           }
           final rptpResult = await service.reportPost(rptpChId, rptpPostId, rptpCat, description: rptpDesc);
-          _sendResponse(client, IpcResponse(id: req.id, success: rptpResult));
-          break;
-
-        case 'submit_jury_vote':
-          final service = _resolveService(client, req);
-          if (service == null) {
-            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
-            break;
-          }
-          final voteJuryId = req.params['juryId'] as String?;
-          final voteReportId = req.params['reportId'] as String?;
-          final voteValue = req.params['vote'] as int?;
-          final voteReason = req.params['reason'] as String?;
-          if (voteJuryId == null || voteReportId == null || voteValue == null) {
-            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing params: juryId, reportId, or vote'));
-            break;
-          }
-          final voteResult = await service.submitJuryVote(voteJuryId, voteReportId, voteValue, reason: voteReason);
-          _sendResponse(client, IpcResponse(id: req.id, success: voteResult));
+          final rptpFed = rptpResult == ChannelReportOutcome.fedIn;
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: rptpFed,
+            data: {'outcome': rptpResult.wireName},
+            error: rptpFed ? null : 'Post report not filed: ${rptpResult.wireName}',
+          ));
           break;
 
         case 'set_is_adult':
@@ -3590,23 +3651,6 @@ class IpcServer {
           }));
           break;
 
-        case 'set_moderation_config':
-          final preset = req.params['preset'] as String? ?? 'production';
-          switch (preset) {
-            case 'test':
-              _moderationConfig = ModerationConfig.test();
-            case 'lab':
-              _moderationConfig = ModerationConfig.lab();
-            default:
-              _moderationConfig = ModerationConfig.production();
-          }
-          // Propagate to all services
-          for (final service in _services.values) {
-            service.moderationConfig = _moderationConfig;
-          }
-          _sendResponse(client, IpcResponse(id: req.id, success: true));
-          break;
-
         case 'get_channel_moderation_info':
           final service = _resolveService(client, req);
           if (service == null) {
@@ -3628,8 +3672,129 @@ class IpcServer {
             _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
             break;
           }
-          final juryRequests = service.pendingJuryRequests.map((r) => r.toJson()).toList();
+          // `opened`: the requests tab opened — an edge of the moderation
+          // channel (§16.0, S444 K5).
+          final juryList = req.params['opened'] == true
+              ? service.openJuryRequests()
+              : service.pendingJuryRequests;
+          final juryRequests = juryList.map((r) => r.toJson()).toList();
           _sendResponse(client, IpcResponse(id: req.id, success: true, data: {'requests': juryRequests}));
+          break;
+
+        case 'cast_jury_vote':
+          // §16.4 "Vote via Linkable Ring Signature" (S444 K5).
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final cjvJury = req.params['juryId'] as String?;
+          final cjvRound = req.params['round'];
+          final cjvVote = JuryVoteResult.values
+              .where((v) => v.name == req.params['vote'])
+              .firstOrNull;
+          if (cjvJury == null || cjvRound is! int || cjvVote == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false,
+                error: 'Missing params: juryId, round (int) or vote (approve|reject|abstain)'));
+            break;
+          }
+          final cjvResult = await service.castJuryVote(cjvJury, cjvRound, cjvVote);
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: cjvResult == JuryVoteOutcome.cast,
+            data: {'outcome': cjvResult.wireName},
+          ));
+          break;
+
+        case 'jury_evidence':
+          // §16.4 the evidence posts of a drawn request (S446 K8c).
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final evidenceJury = req.params['juryId'] as String?;
+          final evidenceRound = req.params['round'];
+          if (evidenceJury == null || evidenceRound is! int) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false,
+                error: 'Missing params: juryId, round (int)'));
+            break;
+          }
+          final evidencePosts =
+              await service.juryEvidence(evidenceJury, evidenceRound);
+          _sendResponse(client, IpcResponse(id: req.id, success: true,
+              data: {'posts': [for (final p in evidencePosts) p.toJson()]}));
+          break;
+
+        case 'channel_posting_frequency':
+          // §16.6 the posting frequency of the plausibility jury (S446 K8c).
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final pfChannel = req.params['channelIdHex'] as String?;
+          if (pfChannel == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false,
+                error: 'Missing param: channelIdHex'));
+            break;
+          }
+          final pfDays = await service.channelPostingFrequency(pfChannel);
+          _sendResponse(client, IpcResponse(id: req.id, success: true,
+              data: {'days': pfDays}));
+          break;
+
+        case 'file_objection':
+          // §16.4 "The objection" (S444 K5).
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final fobChId = req.params['channelIdHex'] as String?;
+          if (fobChId == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: channelIdHex'));
+            break;
+          }
+          final fobResult = await service.fileObjection(fobChId);
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: fobResult == ObjectionOutcome.filed ||
+                fobResult == ObjectionOutcome.alreadyFiled,
+            data: {'outcome': fobResult.wireName},
+          ));
+          break;
+
+        case 'public_channel_refusal':
+          // §16.3, D-148: may a public channel be created now (S444 K7)?
+          final pcrService = _resolveService(client, req);
+          if (pcrService == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final pcrName = req.params['name'] as String?;
+          final pcrLanguage = req.params['language'] as String?;
+          if (pcrName == null || pcrLanguage == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing params: name, language'));
+            break;
+          }
+          final pcrRefusal = await pcrService.publicChannelRefusal(pcrName, pcrLanguage);
+          _sendResponse(client, IpcResponse(
+            id: req.id,
+            success: true,
+            data: {'refusal': pcrRefusal},
+          ));
+          break;
+
+        case 'get_moderation_registration':
+          // B13 part 1: the identity screen's registration line (§16.3, §16.5).
+          final regService = _resolveService(client, req);
+          if (regService == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final regInfo = await regService.moderationRegistrationInfo();
+          _sendResponse(client, IpcResponse(id: req.id, success: true, data: regInfo.toJson()));
           break;
 
         case 'dismiss_post_report':
@@ -4014,23 +4179,58 @@ class IpcServer {
           _sendResponse(client, IpcResponse(id: req.id, success: true));
           break;
 
-        case 'calendar_query_free_busy':
+        // §18.1.5 — the Free/Busy release per contact and the copy a
+        // contact keeps here.
+        case 'calendar_get_free_busy_release':
           final service = _resolveService(client, req);
           if (service == null) {
             _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
             break;
           }
-          final fbContactId = req.params['contactNodeIdHex'] as String?;
-          final fbStart = req.params['queryStart'] as int?;
-          final fbEnd = req.params['queryEnd'] as int?;
-          if (fbContactId == null || fbStart == null || fbEnd == null) {
-            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param'));
+          final relContactId = req.params['contactId'] as String?;
+          if (relContactId == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: contactId'));
             break;
           }
-          final requestIdHex = await service.sendFreeBusyRequest(fbContactId, fbStart, fbEnd);
           _sendResponse(client, IpcResponse(id: req.id, success: true, data: {
-            'requestId': requestIdHex,
+            'released': service.isFreeBusyReleased(relContactId),
           }));
+          break;
+
+        case 'calendar_set_free_busy_release':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final setRelContactId = req.params['contactId'] as String?;
+          final setReleased = req.params['released'] as bool?;
+          if (setRelContactId == null || setReleased == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: contactId or released'));
+            break;
+          }
+          await service.setFreeBusyRelease(setRelContactId, setReleased);
+          _sendResponse(client, IpcResponse(id: req.id, success: true, data: {
+            'ok': true,
+          }));
+          break;
+
+        case 'calendar_get_peer_free_busy':
+          final service = _resolveService(client, req);
+          if (service == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'No active service'));
+            break;
+          }
+          final peerContactId = req.params['contactId'] as String?;
+          final peerStart = req.params['start'] as int?;
+          final peerEnd = req.params['end'] as int?;
+          if (peerContactId == null || peerStart == null || peerEnd == null) {
+            _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: contactId, start or end'));
+            break;
+          }
+          final peerCopy = await service.peerFreeBusy(peerContactId, peerStart, peerEnd);
+          _sendResponse(client, IpcResponse(id: req.id, success: true,
+              data: peerCopy?.toJson() ?? {'none': true}));
           break;
 
         case 'calendar_get_free_busy_settings':
@@ -4055,8 +4255,9 @@ class IpcServer {
             _sendResponse(client, IpcResponse(id: req.id, success: false, error: 'Missing param: settings'));
             break;
           }
-          service.calendarManager.freeBusySettings = FreeBusySettings.fromJson(settingsJson);
-          service.calendarManager.saveSettings();
+          // §18.1.5: through the service, which keeps the releases and
+          // writes the copies an override concerns anew.
+          await service.setFreeBusySettings(FreeBusySettings.fromJson(settingsJson));
           _sendResponse(client, IpcResponse(id: req.id, success: true));
           break;
 

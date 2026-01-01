@@ -19,9 +19,12 @@
 /// Both protocols run SIDE BY SIDE, not one after the other; the first
 /// result wins, on a tie NAT-PMP/PCP (it is the cheaper and
 /// the more precise one — it delivers the outer address in the same dialogue). The
-/// renewal runs at half lifetime, with exactly ONE retry
-/// after 5 s; after that the mapping counts as lost and the event stream
-/// says so.
+/// renewal runs at half lifetime. A UPnP renewal has exactly ONE retry
+/// after 5 s; a NAT-PMP/PCP renewal is ONE request to the gateway that
+/// granted, without retry (S435 E-9, v4_2 §5.4: "one packet into the local
+/// segment per granted lifetime"). After that the mapping counts as lost
+/// and the event stream says so; the next edge (start, network change)
+/// asks again.
 ///
 /// ── A TIMER THAT KEEPS THE VM ALIVE ────────────────────────
 ///
@@ -37,33 +40,38 @@
 /// It stands with the two building blocks. Summarised, per detection run:
 /// in the FAVOURABLE case (gateway answers, IGD in the own segment) 2
 /// NAT-PMP datagrams + 6 SSDP datagrams + 3 HTTP/SOAP requests; in the
-/// WORST case (nothing answers) 37 NAT-PMP/PCP datagrams over around
-/// eight and a half minutes, 12 SSDP datagrams and the hop probe. A
-/// detection run occurs at node start and afterwards only on a
-/// NETWORK CHANGE. Ongoing operation: 1 datagram per half lifetime, i.e.
-/// with the default of 7200 s one packet per hour. There is no polling.
+/// WORST case (nothing answers) 2 NAT-PMP/PCP datagrams to the own gateway
+/// over about four seconds (S435 E-9, v4_2 §7.3: "A mapping that fails
+/// costs two packets in the local segment"; until S435: 37 datagrams to up
+/// to three addresses over around eight and a half minutes), 12 SSDP
+/// datagrams and the hop probe. A router that REFUSES (a NAT-PMP/PCP result
+/// code other than success, a SOAP fault) is not asked again — neither for
+/// the mapping nor for its outside address (S436 E-10, G5-U5; until S437 the
+/// failure branch asked it once more for the external address, S377 W-2,
+/// and nobody read the answer). A detection run occurs at node start and afterwards
+/// only on a NETWORK CHANGE. Ongoing operation: 1 datagram per half
+/// lifetime, i.e. with the default of 7200 s one packet per hour. There is
+/// no polling.
 ///
-/// SINCE S380 THE WORST CASE ONLY APPLIES IF UPnP ALSO COMES UP
-/// EMPTY. If UPnP delivers a mapping — three SOAP requests, in the field
-/// 3.2 s —, the NAT-PMP/PCP path is waved off: `requestMapping` asks
-/// there before every stage and before every retry whether it is still worthwhile.
-/// 37 datagrams over eight and a half minutes thus become two to four depending on
-/// timing. Until then they ran completely, although the
-/// result was settled.
+/// SINCE S380 THE NAT-PMP/PCP PATH IS WAVED OFF when UPnP delivers a
+/// mapping first — three SOAP requests, in the field 3.2 s: `requestMapping`
+/// asks before every request whether it is still worthwhile.
 ///
 /// SINCE S376 (P2-1) the second mapping for TCP is added — namely
 /// ONLY after a successful UDP mapping, with exactly one datagram
 /// or one SOAP request without retry. The worst case therefore stays
-/// at 37; the favourable one goes from 2 to 3 datagrams (or from 3
+/// at 2; the favourable one goes from 2 to 3 datagrams (or from 3
 /// to 4 SOAP requests). If the gateway refuses the TCP half, the
 /// RENEWAL passes `tryTcp: false` through — otherwise a gateway without
 /// TCP mappings would cost a useless datagram per hour, permanently.
 ///
 /// ── THE GENERATION COUNTER (S376, P2-2) ─────────────────────────────
 ///
-/// A detection run takes in the worst case eight and a half minutes
-/// (RFC 6886 backoff). A network change during this time is the normal case,
-/// not the special case — exactly for that there is `onNetworkChanged`.
+/// A detection run took until S435 in the worst case eight and a half
+/// minutes (RFC 6886 backoff); since S435 E-9 the NAT-PMP/PCP half takes
+/// about four seconds, the UPnP half its SSDP rounds and SOAP requests. A
+/// network change during a run stays possible, and then it is the normal
+/// case, not the special case — exactly for that there is `onNetworkChanged`.
 ///
 /// Until 08.09.2026 [start] only checked `_disposed` after the `await Future.wait`.
 /// [reset] does not abort the running run (there is in
@@ -92,6 +100,7 @@ import 'dart:async';
 
 import 'package:cleona/core/link_io/nat_pmp.dart';
 import 'package:cleona/core/link_io/upnp_igd.dart';
+import 'package:cleona/core/util/local_addresses.dart' show isCarrierSharedIpv4;
 
 // ── Events ──────────────────────────────────────────────────────────
 
@@ -116,29 +125,6 @@ class PortMapperEvent {
     this.externalIp,
     this.source,
   });
-
-  /// External IP discovered without a port mapping (e.g. GetExternalIPAddress
-  /// succeeded but AddPortMapping was rejected by the router).
-  ///
-  /// [source] IS MANDATORY AND HAS NO DEFAULT (S377, W-2). Until
-  /// 09.09.2026 this factory hard-wrote `'upnp-ip-only'`, because there was only
-  /// the UPnP path. Since W-2 the failure branch also asks NAT-PMP
-  /// (`nat-pmp-ip-only`), and a fixed label would have shown the gateway's
-  /// response as a UPnP measurement. A DEFAULT would be the same
-  /// error, only quieter: it enters the wrong value exactly where
-  /// a new caller forgets to choose. `source` is read
-  /// today only in the log (`tagline/port_map_wiring.dart`, fallen S408-P23, and there
-  /// only in the branch `mappingAcquired`/`mappingRenewed`) — that nobody
-  /// evaluates it today is the reason to be careful, not the
-  /// reason to leave it: a wrong value in the log is later read as a
-  /// measurement.
-  factory PortMapperEvent.externalIpOnly(String ip,
-          {required String source}) =>
-      PortMapperEvent(
-        type: PortMapperEventType.externalIpDiscovered,
-        externalIp: ip,
-        source: source,
-      );
 
   @override
   String toString() => 'PortMapperEvent($type, mapping=$mapping, '
@@ -193,7 +179,8 @@ class PortMapper {
   // In V3 they lay on `NatTraversal`. The class no longer exists;
   // the signals arise here and are read here.
   //
-  //   `pcpStatus`   — 'ok' | 'failed' | null (not yet attempted)
+  //   `pcpStatus`   — 'ok' | 'rejected' (gateway answered with an error
+  //                 code) | 'failed' (no answer) | null (not yet attempted)
   //   `upnpStatus`  — 'ok' | 'rejected' (IGD present, mapping refused)
   //                 | 'unavailable' (no IGD found) | null
   //
@@ -207,9 +194,32 @@ class PortMapper {
   String? _upnpStatus;
   String? get upnpStatus => _upnpStatus;
 
+  /// The outer IPv4 a router reported for a mapping it granted, when that
+  /// address is carrier-shared (`100.64/10` CGNAT, `192.0.0.0/29` DS-Lite;
+  /// S447 B-8). Such a grant is no mapping: nobody outside reaches the
+  /// device under it, and an address behind carrier IPv4 CGNAT is never
+  /// advertised (v4_2 §31.3, §11.9). It is kept only as the evidence of
+  /// the CGNAT note (`carrierSharedIpv4Evidenced`); cleared at every run.
+  String? _carrierOutsideIp;
+  String? get carrierOutsideIp => _carrierOutsideIp;
+
   /// Manufacturer/model from the UPnP `rootDesc`, as soon as one has been read.
   /// Shape like `UpnpRouterInfo.toJson` (`lib/core/platform/router_db.dart`).
   Map<String, dynamic>? get upnpRouterInfoJson => _upnp.lastRouterInfoJson;
+
+  /// The LAN address of the router that answered this device — the gateway
+  /// that granted by NAT-PMP/PCP, else the host of the IGD found by UPnP;
+  /// `null` while no router answered. Read by the NAT assistant to name the
+  /// own address in the router's network (S447 B-5); no packet of its own.
+  String? get routerAddress {
+    final gw = _activeMapping?.gatewayIp;
+    if (gw != null && gw.isNotEmpty) return gw;
+    for (final d in _upnp.lastDiscoveredDevices) {
+      final host = Uri.tryParse(d.baseUrl)?.host;
+      if (host != null && host.isNotEmpty) return host;
+    }
+    return null;
+  }
 
   final StreamController<PortMapperEvent> _eventController =
       StreamController<PortMapperEvent>.broadcast();
@@ -252,6 +262,7 @@ class PortMapper {
     final gen = ++_generation;
 
     _state = PortMapperState.acquiring;
+    _carrierOutsideIp = null;
     _log?.call('Port mapping for port $internalPort is being searched...');
 
     try {
@@ -299,11 +310,20 @@ class PortMapper {
         return;
       }
 
-      if (winner != null) {
+      if (winner != null && isCarrierSharedIpv4(winner.$1.externalIp)) {
+        _refuseCarrierShared(winner.$1, winner.$2);
+      } else if (winner != null) {
         _setMapping(winner.$1, winner.$2);
       } else {
+        // v4_2 §7.3: a mapping that fails — refused or unanswered — costs
+        // its requests and is not asked again at this edge; the next edge
+        // (start, network change) asks again. A router that refused is not
+        // asked for its outside address either: that address comes from a
+        // neighbour (0x40/0x41, §7.3), and without a mapping the node is
+        // reached through its neighbour (§8.1, §15.2). S436 E-10, G5-U5.
         _state = PortMapperState.failed;
-        await _questionOnlyTheOutsideAddress(gen);
+        _log?.call('Port mapping: refused or unanswered — the router is not '
+            'asked again at this edge (v4_2 §7.3)');
       }
     } catch (e) {
       if (_disposed || gen != _generation) return;
@@ -352,6 +372,7 @@ class PortMapper {
 
     _activeMapping = null;
     _mappingSource = null;
+    _carrierOutsideIp = null; // evidence of the old network (S447 B-8)
     _state = PortMapperState.idle;
   }
 
@@ -399,8 +420,12 @@ class PortMapper {
       );
       if (_disposed || gen != _generation) return null;
       // NAT assistant (§27.9.1): success = PCP ok, null = PCP failed
-      // (retries exhausted or error code in the NatPmpClient).
-      _pcpStatus = result != null ? 'ok' : 'failed';
+      // (no answer to the one request, or an error code in the NatPmpClient).
+      // 'rejected' when the gateway answered with an error code (S447 B-2):
+      // the assistant says "the router refused", not "it does not answer".
+      _pcpStatus = result != null
+          ? 'ok'
+          : (_natPmp.lastRefused ? 'rejected' : 'failed');
       return result;
     } catch (e) {
       _log?.call('NAT-PMP attempt: $e');
@@ -455,100 +480,6 @@ class PortMapper {
       // Classify as rejected rather than unavailable — the router is there.
       _upnpStatus = 'rejected';
       return null;
-    }
-  }
-
-  /// THE FAILURE BRANCH, AND ONLY IT: no mapping — but perhaps the
-  /// outer address.
-  ///
-  /// ── WHEN IT RUNS ────────────────────────────────────────────────
-  ///
-  /// Exclusively when NEITHER NAT-PMP/PCP NOR UPnP brought a mapping.
-  /// The only call stands in the `else` of
-  /// `if (result != null)` in [start]. In the success case this method
-  /// is not entered, and thus NO additional datagram arises —
-  /// that is the assurance from working rule 5, and
-  /// `smoke_port_mapping_wired` measures it by behaviour (section 10),
-  /// not by source text.
-  ///
-  /// ── WHY TWO SOURCES (S377, W-2) ────────────────────────────────
-  ///
-  /// Until 09.09.2026 this branch asked ONLY the IGD. If it was silent —
-  /// no IGD found, or no usable address —, it ended, and
-  /// the node did not know its outer address.
-  /// `NatPmp.queryExternalIp` existed (`nat_pmp.dart`), but in `lib/`
-  /// nobody called it: when `nat_pmp.dart` was brought back (S373)
-  /// only the UPnP path of this branch came along.
-  ///
-  /// What that costs stands in §25.9: "A node that does not know its
-  /// external address publishes its private one, and the cold-start board
-  /// fills with records nobody can dial." Exactly this finding killed
-  /// the cold start on beta in S373 — 15 of 17 board entries private.
-  ///
-  /// ── ORDER AND PRICE ─────────────────────────────────────────
-  ///
-  /// UPnP first, because its devices are already known from [start]
-  /// (`lastDiscoveredDevices`) and the question there costs no second
-  /// SSDP search. Only if nothing usable comes from there
-  /// does a NAT-PMP dialogue go to the gateway: at most nine datagrams
-  /// in the RFC 6886 backoff, two on a response (header of
-  /// `nat_pmp.dart`). The gateway is NOT determined anew — it is
-  /// the one that [_tryNatPmp] has just used
-  /// (`NatPmpClient.lastGatewayIp`).
-  ///
-  /// ── THE GENERATION ENCLOSES BOTH QUESTIONS ───────────────────────
-  ///
-  /// The NAT-PMP backoff takes up to eight and a half minutes in the field. A
-  /// network change in this window makes the response worthless: it names
-  /// the outer address of the OLD network. That is why the check
-  /// `gen != _generation` stands behind EVERY `await` of this method, and an
-  /// outdated run reports nothing any more.
-  Future<void> _questionOnlyTheOutsideAddress(int gen) async {
-    bool usable(String? ip) =>
-        ip != null && ip.isNotEmpty && ip != '0.0.0.0';
-
-    // (1) UPnP — unchanged. The devices stem from requestMapping(),
-    //     there is no second SSDP search.
-    try {
-      final devices = _upnp.lastDiscoveredDevices;
-      if (devices.isNotEmpty) {
-        final externalIp = await _upnp.getExternalIp(knownDevices: devices);
-        if (_disposed || gen != _generation) return;
-        if (usable(externalIp)) {
-          _log?.call(
-              'No mapping, but external address via UPnP: $externalIp');
-          _emitEvent(PortMapperEvent.externalIpOnly(externalIp!,
-              source: 'upnp-ip-only'));
-          return;
-        }
-        _log?.call('No mapping — no external address from the IGD');
-      } else {
-        _log?.call('No mapping — no IGD found');
-      }
-    } catch (e) {
-      _log?.call('No mapping — query of the external address '
-          'via UPnP: $e');
-    }
-
-    if (_disposed || gen != _generation) return;
-
-    // (2) NAT-PMP — the part that was missing until S377.
-    try {
-      final externalIp =
-          await _natPmp.queryExternalIp(gatewayIp: _natPmp.lastGatewayIp);
-      if (_disposed || gen != _generation) return;
-      if (usable(externalIp)) {
-        _log?.call('No mapping, but external address via NAT-PMP: '
-            '$externalIp');
-        _emitEvent(PortMapperEvent.externalIpOnly(externalIp!,
-            source: 'nat-pmp-ip-only'));
-        return;
-      }
-      _log?.call('No mapping — the gateway does not name an external '
-          'address either');
-    } catch (e) {
-      _log?.call('No mapping — query of the external address '
-          'via NAT-PMP: $e');
     }
   }
 
@@ -622,16 +553,44 @@ class PortMapper {
     _scheduleRenewal(result);
   }
 
+  /// The router granted, but under a carrier-shared outer address (S447 B-8):
+  /// the grant is not taken as a mapping — no event, no [hasMapping], no
+  /// renewal — so the host neither publishes the address (§11.9) nor counts
+  /// itself reachable (§11.8a). No packet either: nothing is deleted at the
+  /// router (a forward the user set by hand stays as it is), a lease lapses
+  /// on its own. The run ends like a refusal; the address stays as
+  /// [carrierOutsideIp], the evidence of the CGNAT note.
+  void _refuseCarrierShared(PortMappingResult result, String source) {
+    _carrierOutsideIp = result.externalIp;
+    _state = PortMapperState.failed;
+    _log?.call('Port mapping via $source: outer address '
+        '${result.externalIp} is behind carrier NAT — not a mapping, '
+        'never advertised (v4_2 §31.3)');
+  }
+
   void _scheduleRenewal(PortMappingResult result) {
     _renewalTimer?.cancel();
+    _renewalTimer = null;
+
+    // v4_2 §5.4/§7.3: a mapping is renewed shortly before the lifetime the
+    // router granted lapses. Lifetime 0 is permanent — a permanent UPnP
+    // lease, or a forwarding the operator entered by hand and that
+    // `GetSpecificPortMappingEntry` adopted. It never lapses, so there is
+    // no renewal and no timer (working rule 5); the next edge of §11.8
+    // (start, network change) asks anew. Until S437 a 30-minute timer stood
+    // here and sent five SOAP requests per round for an unchanged answer
+    // (S436 G5-U3).
+    if (result.lifetimeSeconds <= 0) {
+      _log?.call('Mapping is permanent — no renewal (v4_2 §5.4)');
+      return;
+    }
 
     // The generation this mapping belongs to. If the timer fires
     // after a network change, it is a different one and the run stays silent.
     final gen = _generation;
 
-    // Renewal at lifetime/2. For permanent leases (lifetime=0): 30 minutes.
-    final renewalSeconds =
-        result.lifetimeSeconds > 0 ? result.lifetimeSeconds ~/ 2 : 1800;
+    // Renewal at lifetime/2.
+    final renewalSeconds = result.lifetimeSeconds ~/ 2;
 
     _log?.call('Renewal scheduled in ${renewalSeconds}s');
 
@@ -666,9 +625,12 @@ class PortMapper {
               : _upnp.lastDiscoveredDevices,
         );
       } else {
-        result = await _natPmp.requestMapping(
+        // S435 E-9 (v4_2 §5.4): ONE request to the gateway that granted,
+        // with the protocol that granted — not the whole detection run,
+        // which until S435 also went to two addresses outside the segment.
+        result = await _natPmp.renewMapping(
+          previous: _activeMapping!,
           internalPort: internalPort,
-          externalPort: _activeMapping!.externalPort,
           lifetime: requestedLifetime,
           tryTcp: tcpRenew,
         );
@@ -679,6 +641,14 @@ class PortMapper {
 
     if (_disposed || gen != _generation) return;
     if (_state == PortMapperState.idle) return;
+
+    // The router's outer address moved behind carrier NAT meanwhile (S447
+    // B-8): the mapping no longer reaches the device from outside.
+    if (result != null && isCarrierSharedIpv4(result.externalIp)) {
+      _carrierOutsideIp = result.externalIp;
+      _lostMapping();
+      return;
+    }
 
     if (result != null) {
       _activeMapping = result;
@@ -693,8 +663,15 @@ class PortMapper {
       ));
 
       _scheduleRenewal(result);
+    } else if (_mappingSource != 'upnp') {
+      // NAT-PMP/PCP: no second request, no further timer (S435 E-9, v4_2
+      // §5.4 "one packet into the local segment per granted lifetime",
+      // §7.3 "never on a timer"). The mapping counts as lost; the next edge
+      // of §11.8 (start, network change) asks again, and until then the
+      // node is as reachable as without a mapping (§11.4).
+      _lostMapping();
     } else {
-      // Retry once after 5 seconds
+      // UPnP: retry once after 5 seconds
       _log?.call('Renewal failed — one attempt in 5 s');
       _renewalTimer = Timer(const Duration(seconds: 5), () async {
         if (_disposed || gen != _generation) return;
@@ -703,30 +680,26 @@ class PortMapper {
         PortMappingResult? retryResult;
         try {
           final tcpRepeat = _activeMapping?.tcpMapped ?? false;
-          if (_mappingSource == 'upnp') {
-            retryResult = await _upnp.requestMapping(
-              internalPort: internalPort,
-              externalPort: _activeMapping?.externalPort ?? internalPort,
-              leaseDuration: requestedLifetime,
-              tryTcp: tcpRepeat,
-              knownDevices: _upnp.lastDiscoveredDevices.isEmpty
-                  ? null
-                  : _upnp.lastDiscoveredDevices,
-            );
-          } else {
-            retryResult = await _natPmp.requestMapping(
-              internalPort: internalPort,
-              externalPort: _activeMapping?.externalPort ?? 0,
-              lifetime: requestedLifetime,
-              tryTcp: tcpRepeat,
-            );
-          }
+          // Only the UPnP source reaches this retry (branch above).
+          retryResult = await _upnp.requestMapping(
+            internalPort: internalPort,
+            externalPort: _activeMapping?.externalPort ?? internalPort,
+            leaseDuration: requestedLifetime,
+            tryTcp: tcpRepeat,
+            knownDevices: _upnp.lastDiscoveredDevices.isEmpty
+                ? null
+                : _upnp.lastDiscoveredDevices,
+          );
         } catch (_) {}
 
         if (_disposed || gen != _generation) return;
         if (_state == PortMapperState.idle) return;
 
-        if (retryResult != null) {
+        if (retryResult != null &&
+            isCarrierSharedIpv4(retryResult.externalIp)) {
+          _carrierOutsideIp = retryResult.externalIp;
+          _lostMapping();
+        } else if (retryResult != null) {
           _activeMapping = retryResult;
           _log?.call('Mapping renewed (retry): '
               '${retryResult.externalPort}');
@@ -739,18 +712,24 @@ class PortMapper {
           _scheduleRenewal(retryResult);
         } else {
           // Both attempts failed — mapping lost
-          _log?.call('Mapping lost — renewal without success even after '
-              'retry');
-          _activeMapping = null;
-          _state = PortMapperState.failed;
-          _emitEvent(PortMapperEvent(
-            type: PortMapperEventType.mappingLost,
-            source: _mappingSource,
-          ));
-          _mappingSource = null;
+          _lostMapping();
         }
       });
     }
+  }
+
+  /// The renewal brought nothing: the mapping is lost, and the event
+  /// stream says so.
+  void _lostMapping() {
+    _log?.call('Mapping lost — renewal via $_mappingSource without success');
+    _renewalTimer = null;
+    _activeMapping = null;
+    _state = PortMapperState.failed;
+    _emitEvent(PortMapperEvent(
+      type: PortMapperEventType.mappingLost,
+      source: _mappingSource,
+    ));
+    _mappingSource = null;
   }
 
   void _emitEvent(PortMapperEvent event) {

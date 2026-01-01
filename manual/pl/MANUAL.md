@@ -111,6 +111,19 @@ błąd w Cleonie.
    z nieznanych źródeł (Android zapyta Cię automatycznie).
 3. Stuknij „Instaluj" i poczekaj, aż instalacja się zakończy.
 
+**Telefony Samsung: „Automatyczna blokada” (Auto Blocker).** Jeśli twój
+Samsung zgłasza, że nieznana aplikacja została zablokowana, mimo że
+zezwoliłeś na instalację, Automatyczna blokada jest włączona. Blokuje
+każdą aplikację, która nie pochodzi ze sklepu Play ani z Galaxy Store --
+aktualizacje Cleony też. Oto jak to zrobić:
+1. Otwórz Ustawienia, potem „Bezpieczeństwo i prywatność (Security and
+   privacy)”, potem „Automatyczna blokada (Auto Blocker)” (w niektórych
+   wersjach pod „Więcej ustawień zabezpieczeń (More security settings)”).
+2. Wyłącz Automatyczną blokadę.
+3. Zainstaluj Cleonę lub aktualizację.
+4. Potem możesz ponownie włączyć Automatyczną blokadę. Przy każdej późniejszej
+   aktualizacji musisz ją znów na chwilę wyłączyć.
+
 **iOS:**
 1. Otwórz link zaproszenia TestFlight na swoim iPhonie.
 2. Stuknij „Instaluj". TestFlight to oficjalna metoda Apple do
@@ -181,6 +194,144 @@ Androidzie potwierdzasz to swoją blokadą ekranu.
 
 Aby porozmawiać z kimś, musisz najpierw dodać tę osobę jako kontakt. Jest
 na to kilka dróg -- wszystkie zostaną wyjaśnione w kolejnym rozdziale.
+
+**Skonfiguruj przekierowanie portu**
+
+Po pierwszym uruchomieniu warto spojrzeć na swój router. Na komputerze
+i na telefonie w domowym Wi-Fi nie powinieneś pomijać tego kroku.
+
+*Dlaczego?* Twoje wiadomości docierają też bez przekierowania portu:
+Cleona nawiązuje każde połączenie z Twojego urządzenia, a wiadomości
+dla Ciebie idą przez Twoich stałych sąsiadów. Bez przekierowania nikt
+jednak nie może dotrzeć do Ciebie bezpośrednio z zewnątrz. To ma
+konsekwencje:
+
+- **Połączenia przychodzące** docierają tylko do urządzenia, które
+  jest osiągalne z zewnątrz.
+- **Twoi kontakty tracą zaufanego sąsiada.** Jako stałych sąsiadów
+  Cleona wybiera przede wszystkim urządzenia Twoich kontaktów -- ale
+  tylko takie, które są osiągalne z zewnątrz (zobacz rozdział 14).
+  Jeśli Twoje takie nie jest, wiadomości Twoich kontaktów idą przez
+  inne urządzenia w sieci.
+- **Duże grupy:** W grupach z więcej niż 16 członkami wiadomości dla
+  wszystkich przechowują komputery właściciela, administratorów i
+  członków -- ale tylko komputery osiągalne z zewnątrz.
+- **Duże pliki:** Części dużych plików innych osób przechowuje tylko
+  urządzenie osiągalne z zewnątrz (zobacz „Pamięć podręczna dla
+  mediów innych osób" w rozdziale 13).
+- **Bateria i dane:** Bez przekierowania Twoje urządzenie musi
+  utrzymywać drogę do swoich sąsiadów otwartą małymi pakietami -- na
+  początku co 30 sekund (IPv4) i co 60 sekund (IPv6), dopóki Cleona
+  nie zmierzy, jak długo Twój router trzyma drogę otwartą sam. Jest
+  Twój port otwarty z zewnątrz, te pakiety odpadają.
+
+*Kogo to dotyka szczególnie:*
+
+- **Komputery** liczą się w Cleonie jako urządzenia działające bez
+  przerwy. Sieć opiera się na nich najbardziej: jako sąsiedzi
+  Twoich kontaktów, w dużych grupach i przy dużych plikach.
+  Komputer bez przekierowania nie może nic z tego przejąć.
+- **Telefony w domowym Wi-Fi** siedzą za tym samym routerem niż Twój
+  komputer. Bez przekierowania nie są osiągalne dla połączeń
+  przychodzących i wysyłają pakiety do utrzymywania drogi otwartej.
+- **Telefony w sieci komórkowej:** Tu nie możesz nic przekierować. W
+  sieci komórkowej wielu klientów dzieli zwykle jeden adres IPv4
+  (CGNAT); przez niego nikt nie może Cię wywołać z zewnątrz. Ma
+  Twój abonament komórkowy IPv6, Cleona sama sprawdza, czy Twój
+  telefon jest przez niego osiągalny z zewnątrz. W sieci komórkowej
+  Cleona nie oferuje kreatora routera sama z siebie.
+
+*Co Cleona robi sama.* Przełącznik „Mapowanie portu na routerze
+(UPnP/NAT-PMP)" w ustawieniach pod „Sieć" jest włączony od samego
+początku. Z nim Cleona prosi przy każdym uruchomieniu i przy każdej
+zmianie sieci Twój router o przekierowanie: dla IPv4
+przekierowanie, dla IPv6 wyjątek w zaporze routera. Wcześniej Cleona
+sprawdza przez sąsiada, czy Twój port jest już otwarty z zewnątrz --
+wtedy w ogóle nie pyta routera. Odmówi router, Cleona nie pyta go
+znów aż do następnego uruchomienia lub zmiany sieci.
+
+Nie dostanie Twoje urządzenie w ten sposób przekierowania i nikt
+inny też jeszcze nie dotarł do Ciebie z zewnątrz, otwiera Cleona po
+uruchomieniu raz okno „Zostań osiągalny z zewnątrz" -- najwyżej raz
+na uruchomienie, nigdy w sieci komórkowej, i nie, dopóki wybrałeś
+„Przypomnij później" (7 dni) albo „Nie pokazuj więcej". Pokazuje Ci
+„Port" i „Lokalny IP" Twojego urządzenia, na komputerze dodatkowo
+kod QR. Przez „Pokaż instrukcję" wybierasz model swojego routera (na
+przykład FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys,
+Deutsche Glasfaser albo „Inny model") i dotykasz „Dalej". Potem
+dostajesz kroki dokładnie dla tego routera, wartości do wpisania i
+własną część „Z IPv6 (np. DS-Lite)".
+
+Kreatora otwierasz sam w każdej chwili przez „Skonfiguruj router":
+
+- w **Statystykach sieci** (ikona słupków z liczbą na górnym pasku),
+  pod wierszem, czy ktoś dotarł do Ciebie z zewnątrz, albo
+- w **ustawieniach** pod „Sieć", bezpośrednio pod przełącznikiem
+  „Mapowanie portu na routerze".
+
+Otworzysz go sam, wcześniejsze „Przypomnij później" albo „Nie
+pokazuj więcej" już nie obowiązuje.
+
+**Pod Windows** dochodzi jeszcze zapora Windows. Instalator pyta o
+to raz o prawa administratora. Brakuje reguły albo reguła blokuje
+Cleonę, aplikacja pokazuje wskazówkę „Zapora systemu Windows blokuje
+połączenia przychodzące do Cleony." z przyciskiem „Zezwól w zaporze";
+Windows pyta wtedy raz o Twoją zgodę.
+
+*Gdy router odmówi,* masz dwie drogi:
+
+1. **Pozwolić routerowi samemu przydzielać przekierowania (UPnP).**
+   Wiele routerów pozwala na to tylko dla urządzeń, które
+   udostępniasz. Przy FRITZ!Box: „Internet" -> „Permit Access" ->
+   „Port Sharing", kliknąć edycję przy swoim urządzeniu (nie ma go na
+   liście: „Add Device for Port Sharing") i zaznaczyć „Allow separate
+   port sharing for this device". Potem dotykasz w kreatorze
+   „Sprawdź teraz" -- albo wyłączasz i włączasz „Mapowanie portu na
+   routerze". Oboje pyta router od razu na nowo.
+2. **Założyć stałe przekierowanie ręcznie.** To wpisujesz w
+   routerze:
+   - **Protokół:** UDP.
+   - **Port:** liczba w ustawieniach pod „Sieć" -> „Port" (tę samą
+     pokazuje kreator). Port zewnętrzny i wewnętrzny są równe.
+     Zmienisz port później, dostosuj przekierowanie.
+   - **Urządzenie:** Twój komputer albo telefon. Jego lokalny IP
+     pokazuje kreator pod „Lokalny IP"; wszystkie adresy znajdziesz
+     w ustawieniach pod „Info" -> „Adresy IP".
+   - **Stały adres IP:** Daj urządzeniu w routerze zawsze ten sam
+     adres IPv4 (przy FRITZ!Box: „Home Network" -> „Network",
+     edytować urządzenie, „Always assign this network device the
+     same IPv4 address"). Jest to ważne zwłaszcza przy telefonach
+     -- inaczej przekierowanie może po restarcie routera albo
+     telefonu wskazywać na inne urządzenie.
+   - **IPv6:** Nie ma Twoje połączenie własnego publicznego adresu
+     IPv4 (na przykład DS-Lite), przekierowanie nie pomoże.
+     Zezwól wtedy w zaporze IPv6 swojego routera na przychodzące
+     UDP na tym porcie dla tego urządzenia. Przy FRITZ!Box jest to
+     to samo przekierowanie portu z zaznaczeniem przy „IPv6", jeśli
+     jest oferowane. Adres IPv6 Twojego urządzenia pokazuje kreator
+     pod „Adres IPv6 tego urządzenia".
+   - **Własna zapora na komputerze:** Działa na Twoim komputerze
+     własna zapora, zezwól tam także na przychodzące UDP na tym
+     porcie.
+
+*Sprawdzić, czy się udało:*
+
+- W kreatorze dotykasz **„Sprawdź teraz"**. Cleona pyta router na
+  nowo i czeka do 30 sekund. Potem stoi tam „Osiągalny z zewnątrz"
+  albo „Jeszcze nie osiągalny z zewnątrz — sprawdź regułę".
+- Założyłeś przekierowanie ręcznie, Twój router często nie może dać
+  Cleonie o nim informacji. „Sprawdź teraz" pyta dlatego dodatkowo
+  jednego sąsiada, czy Twój port jest otwarty z zewnątrz. Jeśli stoi
+  tam potem jeszcze „Jeszcze nie osiągalny z zewnątrz — sprawdź
+  regułę", przekierowanie w routerze nie jest jeszcze poprawne. W ciągu
+  minuty od ostatniego sprawdzenia Cleona nie pyta sąsiada ponownie --
+  odczekaj wtedy chwilę i dotknij ponownie.
+- W **Statystykach sieci** liczy „Adresy z zewnątrz, przychodzące",
+  ile urządzeń dotarło do Ciebie z zewnątrz z własnej inicjatywy.
+  Pod tym stoi „Osiągalny dla innych", gdy tylko jest co najmniej
+  jedno, inaczej „Jak dotąd nikt nie dotarł do ciebie z zewnątrz".
+  Ta liczba rośnie dopiero, gdy ktoś naprawdę się do Ciebie odezwie
+  -- po skonfigurowaniu może to chwilę potrwać.
 
 ---
 
@@ -776,29 +927,48 @@ urządzenia. Ten proces jest nieodwracalny.
 
 ## 11. Wiele urządzeń
 
-### Jedna tożsamość, jedno urządzenie -- na razie
+### Ustawianie kolejnego urządzenia
 
-Tożsamość działa dziś na jednym urządzeniu. Drugie urządzenie dla tej samej
-tożsamości pojawi się w późniejszej wersji; w ustawieniach w sekcji
-„Urządzenia" -> „Zarządzaj urządzeniami" opcja „Sparuj kolejne urządzenie"
-stoi dlatego jeszcze jako „Jeszcze niedostępne".
+Zainstaluj Cleonę na nowym urządzeniu i wpisz tam swoje 24 słowa. To
+wszystko: gdy tylko osiągalne będzie jedno z twoich dotychczasowych
+urządzeń, przyjmie ono nowe -- nie musisz tam niczego potwierdzać. W tej
+samej sieci WLAN dzieje się to od razu, w przeciwnym razie przy
+następnym pobieraniu twojego drugiego urządzenia. Nowe urządzenie dostaje
+wszystkie twoje tożsamości, kontakty, grupy i kanały oraz od twojego
+drugiego urządzenia 10 najnowszych wiadomości każdego czatu; starszą
+historię pobierasz w czacie za pomocą „Pobierz pełną historię".
 
-Gdy się pojawi, będzie tak: Wszystkie urządzenia są równorzędne, nie ma
-urządzenia głównego. Kolejne urządzenie ustawiasz swoimi 24 słowami, a
-jedno z Twoich dotychczasowych urządzeń wyraża zgodę. Maksymalnie 5
-urządzeń.
+Na każdym z twoich urządzeń pojawia się wtedy „Nowe urządzenie ‹Nazwa›
+dołączyło" z „Wyklucz". Jeśli to nie byłeś ty, wyklucz je natychmiast.
 
-Jeśli dziś podasz swoje 24 słowa na nowym urządzeniu, robisz przeprowadzkę:
-Tożsamość zostaje przywrócona na nowe urządzenie, a Twoje dotychczasowe
-urządzenie usuwa ją następnie u siebie (patrz rozdział 12).
+Wszystkie urządzenia są równorzędne, nie ma urządzenia głównego.
+Maksymalnie 5 urządzeń. Twoje dotychczasowe urządzenie działa zawsze
+dalej -- 24 słowa na nowym urządzeniu nie kończą żadnego innego.
 
-Na wielu urządzeniach możesz dziś używać różnych tożsamości (rozdział 10).
+Działa twoje drugie urządzenie jeszcze ze starszą wersją, mówi ci to
+nowe urządzenie: najpierw zaktualizuj drugie urządzenie. Nowego
+urządzenia ustawiaj zawsze z aktualną wersją.
+
+### Wykluczanie urządzenia
+
+Pod „Zarządzaj urządzeniami" możesz wykluczyć każde urządzenie. Masz dwa
+urządzenia, do tego wystarczy jedno -- także nowe: Tak wykluczasz z
+nowego zgubiony telefon albo odwrotnie nowe urządzenie, które ustawiałeś
+tylko na próbę, ze starego. Od trzech urządzeń zgodę musi dać więcej
+niż jedno. Wykluczone urządzenie usuwa twoje tożsamości u siebie, gdy
+tylko się o tym dowie.
+
+Ważne: Kto ma twoje 24 słowa, może przy ich pomocy sam ustawić
+urządzenie -- i od tego czasu czyta razem z tobą. Widzisz to przy „Nowe
+urządzenie dołączyło". Wykluczenie pomaga przeciwko temu tylko krótko,
+bo słowa otwierają też twój następny pakiet odzyskiwania; wtedy pomaga
+tylko nowa tożsamość.
 
 ### Rotacja kluczy tożsamości
 
-Jeśli podejrzewasz, że ktoś wszedł w posiadanie Twoich kluczy, możesz pod
+Jeśli podejrzewasz, że ktoś wszedł w posiadanie twoich kluczy, możesz pod
 „Zarządzaj urządzeniami" -> „Rotacja kluczy" wygenerować nowe klucze.
-Twoje kontakty zostają powiadomione, Twoje otwarte zaproszenia zostają
+Twoje kontakty zostają powiadomione, twoje otwarte zaproszenia zostają
 odwołane. Ważne: Potem same 24 słowa odtwarzają już tylko stare klucze.
 Utwórz dlatego bezpośrednio potem nowy pakiet odzyskiwania; przywrócić
 możesz się wtedy już tylko razem z tym pakietem.
@@ -811,37 +981,54 @@ możesz się wtedy już tylko razem z tym pakietem.
 
 Jeśli zgubisz swoje urządzenie lub konfigurujesz nowe:
 
-1. Zainstaluj Cletonę na nowym urządzeniu.
-2. Wybierz przy uruchomieniu „Odzyskaj".
+1. Zainstaluj Cleonę na nowym urządzeniu.
+2. Wybierz przy uruchomieniu „Mam już 24 słowa".
 3. Wpisz swoje 24 słowa.
-4. Cleona odtwarza z nich wszystkie Twoje tożsamości -- z tymi samymi
-   kluczami co wcześniej. Dla Twoich kontaktów jesteś tą samą osobą.
+4. Cleona odtwarza z nich wszystkie twoje tożsamości -- z tymi samymi
+   kluczami co wcześniej. Dla twoich kontaktów jesteś tą samą osobą.
+
+Żyje jeszcze jedno z twoich dotychczasowych urządzeń, nowe staje się
+kolejnym urządzeniem (rozdział 11). Jeśli twoje stare urządzenie
+przepadło, nowe pokazuje „Czekaj na swoje drugie urządzenie" i proponuje
+„Wyklucz inne urządzenia". W ten sposób przejmuje twoją tożsamość z
+pakietu odzyskiwania i wyklucza stare urządzenia.
 
 ### Co wraca -- a co nie
 
-Twoja tożsamość tkwi w 24 słowach, Twoje kontakty i historia rozmów nie.
-Wraca Twój dostęp do sieci przez **pakiet odzyskiwania**: Twoje
-urządzenie odkłada w sieci mały, zaszyfrowany pakiet. Tylko Twoje 24
-słowa mogą go znaleźć i otworzyć. W środku jest to, czego Twoje nowe
+Twoja tożsamość tkwi w 24 słowach, twoje kontakty i historia rozmów nie.
+Wraca twój dostęp do sieci przez **pakiet odzyskiwania**: Twoje
+urządzenie odkłada w sieci mały, zaszyfrowany pakiet. Tylko twoje 24
+słowa mogą go znaleźć i otworzyć. W środku jest to, czego twoje nowe
 urządzenie potrzebuje, aby ponownie dosięgnąć swoich kontaktów, i to, co
-leżało w międzyczasie w sieci dla Ciebie. Nie musi przy tym żaden kontakt
+leżało w międzyczasie w sieci dla ciebie. Nie musi przy tym żaden kontakt
 być online.
 
-Dotychczasowej historii czatu przywracanie nie zwraca.
+Swoją dotychczasową historię czatów odzyskasz od swoich kontaktów: gdy
+tylko kontakt znów będzie dostępny, wyśle ci najnowsze 10 wiadomości
+każdej wspólnej rozmowy, a twoje własne wiadomości pojawią się znów jako
+twoje. Starszą historię pobierasz w danym czacie za pomocą „Pobierz pełną
+historię" -- Cleona pokazuje ci wcześniej, ile tego jest. Czego kontakt
+sam już nie ma, tego nie może ci zwrócić. Jeśli jedno z twoich
+urządzeń wciąż żyje, historię otrzymujesz od niego zamiast od swoich
+kontaktów.
 
-Pakiet odzyskiwania żyje 7 dni i Twoje urządzenie odnawia go, dopóki
-działa; w ustawieniach widzisz, do kiedy obowiązuje. Jeśli żadne z Twoich
+Pakiet odzyskiwania żyje 7 dni i twoje urządzenie odnawia go, dopóki
+działa; w ustawieniach widzisz, do kiedy obowiązuje. Jeśli żadne z twoich
 urządzeń nie działało dłużej niż 7 dni, wygasł. Wtedy 24 słowa odtwarzają
-Twoją tożsamość mimo wszystko, ale swoje kontakty musisz zaprosić na nowo;
-to, co leżało w międzyczasie w sieci dla Ciebie, jest stracone.
+twoją tożsamość mimo wszystko, ale swoje kontakty musisz zaprosić na nowo;
+to, co leżało w międzyczasie w sieci dla ciebie, jest stracone.
 
-### Przywracanie to przeprowadzka
+### Żadne urządzenie nie zostaje wyłączone po cichu
 
-Gdy Twoje dotychczasowe urządzenie później stwierdzi, że tożsamość została
-przywrócona gdzie indziej, usuwa ją u siebie -- razem z jej historią.
-Dlatego: Kto ma Twoje 24 słowa, może w ten sposób zabrać Twoją tożsamość
-z Twojego urządzenia. Dopóki wszystkie kontakty nie wrócą, aplikacja Ci o
-tym przypomina; opcją „Zakończ i odnów klucze" kończysz przywracanie sam.
+24 słowa nigdy nie kończą żadnego innego urządzenia. Stare urządzenie
+przestaje działać dopiero, gdy je wykluczysz -- z jednego ze swoich
+urządzeń albo, gdy żadne inne już nie działa, z nowego („Wyklucz inne
+urządzenia"). Wtedy twoje nowe urządzenie dostaje nowe klucze, twoje
+kontakty się o tym dowiadują, a stare urządzenie usuwa twoje tożsamości u
+siebie, gdy tylko znów będzie online.
+
+Kontakt, który przez 7 dni potem nie był online, nie widzi przy swoich
+wiadomościach z tego czasu znaku doręczenia i może wysłać je ponownie.
 
 ### Czego nikt nie może odzyskać
 
@@ -957,6 +1144,8 @@ przełączniki sieciowe:
   Twój własny router, aby otworzył dla Cleony port. Jeśli się uda,
   Twoje urządzenie jest dla innych lepiej osiągalne i pomaga sieci.
   Cleona rozmawia przy tym tylko z Twoim routerem, nie z internetem.
+  Jeśli Twój router odmówi, w rozdziale 2 pod „Skonfiguruj
+  przekierowanie portu" znajdziesz, co możesz zrobić.
 - **Publiczne wpisy adresowe** (domyślnie: włączone). Gdy Twoje
   urządzenie ma jeszcze zbyt mało sąsiadów, zagląda do publicznego
   katalogu (Nostr) za kolejnymi punktami wejścia, a gdy samo jest dobrze
@@ -1204,6 +1393,7 @@ zawiodą lub zostaną zablokowane:
 3. Gdy stukniesz „Instaluj", instalacja rozpoczyna się bez dalszego
    pytania. Na Androidzie system pokazuje dodatkowo swój dialog
    instalacji.
+   Na telefonach Samsung „Automatyczna blokada (Auto Blocker)" blokuje instalację, póki jest włączona -- patrz „Instalacja aplikacji" w rozdziale 2.
 
 Starsze wersje nie są oferowane -- aktualizacja idzie zawsze tylko do
 przodu. Jeśli wersja jest tak stara, że nie potrafi już współpracować z

@@ -95,7 +95,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cleona/core/link_io/d_frame.dart';
-import 'package:cleona/core/link_io/udp_sockets.dart';
 
 /// One admitted Plane D session: two cookies, one key, one peer address.
 ///
@@ -256,6 +255,20 @@ final class DSession {
   /// must read THIS value.
   DateTime? lastCarryingFrameAt;
 
+  /// How many datagrams carried this session's cookie but did not open
+  /// under its `call_key` (S442 V-1, owner E-13).
+  ///
+  /// The demux hands a datagram here only after its length and cookie
+  /// matched (`DSocket.claimFrom`), so what fails in `openDFrame` failed the
+  /// AEAD — or, after a passing AEAD, carried an inner header that no frame
+  /// of this protocol has (an authenticated peer's bug). The usual cause is
+  /// that the two sides derived different `call_key`s. Such a frame ends
+  /// in silence on the wire (§17.4) and, per frame, in silence in the log —
+  /// this counter is what the abort line of the punch window reports
+  /// ("Layer D does not carry … N frames … did not open"), so a key mismatch
+  /// is told apart from a path that carried nothing at all.
+  int framesNotOpened = 0;
+
   DSession._(
     this._emit,
     this._onClose, {
@@ -346,7 +359,10 @@ final class DSession {
   bool _deliver(
       Uint8List datagram, DateTime now, InternetAddress from, int fromPort) {
     final frame = openDFrame(datagram, callKey, localCookie);
-    if (frame == null) return false;
+    if (frame == null) {
+      framesNotOpened++;
+      return false;
+    }
     lastFrameAt = now;
 
     // 1. The response to an open challenge — the only way in
@@ -485,16 +501,16 @@ typedef DDatagramSend = void Function(
 
 /// The cookie table of §17.4 and the demux branch that consults it.
 ///
-/// **Two ways to reach the wire, one table (S398-W2).** [DSocket.new] sends
-/// through a link-layer [UdpSocketSet] — the construction the probes of the
-/// link layer use. [DSocket.onRoute] sends through any datagram path, and
-/// that is the 4.2 product path: the data port belongs to the delivery layer
+/// **One way to reach the wire (S398-W2, S438).** [DSocket.onRoute] sends
+/// through a datagram path, and that is the 4.2 product path (until S438 a
+/// second constructor sent through the V4.1 link layer's `UdpSocketSet`; it
+/// fell with that layer, inventory W3 C1): the data port belongs to the delivery layer
 /// (`mycelium/lib/wire.dart`), and §11.1 gives a node exactly ONE socket "for
 /// everything: real packets, cover, calls". A second socket for Plane D would
 /// be the second port that §11.1 rules out. So the D-frames go out through the
 /// node's own wire, beside the shell and not through it (§17.1: "Media does
-/// **not** run in delivery cells"), and come in through [claim], which the
-/// same wire calls before the shell sees the datagram.
+/// **not** run in delivery cells"), and come in through [claimFrom], which
+/// the same wire calls before the shell sees the datagram.
 final class DSocket {
   final DDatagramSend _emit;
 
@@ -503,10 +519,6 @@ final class DSocket {
   final _sessions = <int, DSession>{};
 
   final DateTime Function() _now;
-
-  DSocket({required UdpSocketSet sockets, DateTime Function()? now})
-      : _emit = sockets.send,
-        _now = now ?? DateTime.now;
 
   /// A cookie table that sends through [send] — the data port of the
   /// delivery layer (§11.1), see the class comment.
@@ -558,8 +570,7 @@ final class DSocket {
   ///    map. `O(1)`, no crypto, and the cost does not depend on how many
   ///    sessions this node holds — which is why placing it ahead of the MAC
   ///    families does not create the "how much do you know" leak E-95 closes
-  ///    (that one is about *variable* work; see `link_demux.dart` for the
-  ///    full derivation).
+  ///    (that one is about *variable* work).
   /// 3. **AEAD.** Only now, and only under the one key the cookie named.
   ///
   /// **A cookie hit claims the datagram even when the AEAD fails.** The same
@@ -573,13 +584,11 @@ final class DSocket {
   /// on a valid frame. That is the "no amplification surface" of §17.4, and
   /// it is measured as a byte count in `smoke_d_frame.dart`, not asserted
   /// here.
-  bool claim(LinkDatagram datagram) =>
-      claimFrom(datagram.data, datagram.source, datagram.sourcePort);
-
-  /// [claim] for a datagram that did not come through a [UdpSocketSet] —
-  /// the delivery layer's wire hands over bytes, origin address and origin
-  /// port (`ReachabilityProof.beside`, S398-W2). Same three steps, same
-  /// silence.
+  ///
+  /// The delivery layer's wire hands over bytes, origin address and origin
+  /// port (`ReachabilityProof.beside`, S398-W2). (Until S438 a second entry,
+  /// `claim(LinkDatagram)`, served the V4.1 link demux; it fell with that
+  /// layer, inventory W3 C1.)
   bool claimFrom(Uint8List data, InternetAddress from, int fromPort) {
     if (DFrameClass.ofWireSize(data.length) == null) return false;
     final session = _sessions[DCookie.keyOf(data)];

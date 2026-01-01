@@ -107,7 +107,7 @@ class HostMedia {
   /// collector, with the opened blocks in ITS [directory] under ITS [key].
   /// Nothing is open yet — the layer above hands its collections over.
   void admit(String owner, Directory directory, Uint8List key) {
-    _collectors.remove(owner)?.close();
+    _collectorDrop(owner, 'admitted again');
     _collectors[owner] = BulkCollector(
         send: _send,
         disk: BulkDisk.open(directory, key, report: _report),
@@ -122,7 +122,21 @@ class HostMedia {
   /// The identity [owner] left the host (deregistered, or its service was
   /// detached): nothing is asked or taken for it any more, and nothing is
   /// written into its folder — which may be removed next (§21.4.1).
-  void release(String owner) => _collectors.remove(owner)?.close();
+  void release(String owner) => _collectorDrop(owner, 'released');
+
+  /// Measurement (S436 D-1-A, local log only): open collections end here
+  /// without an object and without a failure — no further piece is taken
+  /// for them until the layer above hands them over again at its attach.
+  void _collectorDrop(String owner, String why) {
+    final c = _collectors.remove(owner);
+    if (c == null) return;
+    if (c.openCollections > 0) {
+      _report?.call('Bulk: identity ${owner.length > 8 ? owner.substring(0, 8) : owner} '
+          '$why — ${c.openCollections} open collection(s) dropped without '
+          'an end; they continue when the identity attaches again');
+    }
+    c.close();
+  }
 
   /// The collector of the registered identity [owner].
   BulkCollector collectorOf(String owner) =>

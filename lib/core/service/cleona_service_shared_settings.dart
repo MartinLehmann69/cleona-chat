@@ -3,9 +3,17 @@
 // decides and a contact notices holds on every own device — the
 // transcription language (§21.7), per contact "allow calls" (§17, RL-7),
 // the self-declaration `isAdult` and the opt-in "evaluate channel reports"
-// (§15.10). Each value travels with the time of its change, and the later
-// change wins. Nothing else travels here: never a path, a model, a sound or
-// a network setting, and not "never a fixed neighbour" (D-26, local).
+// (§15.10) — and the switch "reaction notifications" (§22.8, S437 E-4 K-4:
+// as Signal, which keeps it in its storage service for every own device).
+// Each value travels with the time of its change, and the later change
+// wins. Nothing else travels here: never a path, a model, a sound or a
+// network setting, and not "never a fixed neighbour" (D-26, local).
+//
+// `reactionNotify` is new with 4.2.10. A v4.2.8 or v4.2.9 device takes the
+// other fields of the same message as before and names it in its log line
+// as unknown (`_sharedApply`, the same in `bfedf270` and `ea993eeb2`); a
+// message with this field alone it logs as "no shared setting … discarded".
+// Each changed value travels in its own message, so nothing else is lost.
 //
 // The values stay where they always lived (transcription settings, the
 // identity record of the device database, the contact record); this part
@@ -28,7 +36,13 @@ const String _kSharedLanguage = 'transcriptionLanguage';
 const String _kSharedAdult = 'isAdult';
 const String _kSharedReview = 'reviewEnabled';
 const String _kSharedCalls = 'callsAllowed';
+const String _kSharedReaction = 'reactionNotify';
 const String _kSharedAt = 'at';
+
+/// Beside the time, the entry of `reactionNotify` keeps the value last
+/// shared: the notification settings screen changes the settings object in
+/// place, so the service cannot compare old and new from the object alone.
+const String _kSharedOn = 'on';
 
 extension CleonaServiceSharedSettings on CleonaService {
   /// The key under which the time of "allow calls" for [contactHex] is kept
@@ -48,6 +62,7 @@ extension CleonaServiceSharedSettings on CleonaService {
         adult: changed[_kSharedAdult] as bool?,
         review: changed[_kSharedReview] as bool?);
     _sharedSend(changed);
+    _registrationAfterFlags();
     onStateChanged?.call();
     return true;
   }
@@ -58,8 +73,21 @@ extension CleonaServiceSharedSettings on CleonaService {
     if (identity.reviewEnabled == enabled) return true;
     _identityFlagsStore(review: enabled);
     _sharedSend({_kSharedReview: enabled});
+    _registrationAfterFlags();
     onStateChanged?.call();
     return true;
+  }
+
+  /// The user switched "over 18" or the jury opt-in (S444 K5): the first
+  /// registration goes out now (§16.3 "registers the role pseudonym
+  /// proactively when 'I am over 18' is activated"); a change of an existing
+  /// one waits for the next edge (§16.5, owner E-22 "a"). A switch taken
+  /// over from another own device ([_sharedApply]) feeds nothing here: the
+  /// device that switched registers, and every own device derives the same
+  /// pseudonym and the same object.
+  void _registrationAfterFlags() {
+    final step = _moderation.registrationAtEvent(edge: false);
+    _log.info('moderation: registration after the switch — $step');
   }
 
   /// Tells the other own devices that "allow calls" for [contactHex] is now
@@ -82,6 +110,16 @@ extension CleonaServiceSharedSettings on CleonaService {
     _sharedSend({_kSharedLanguage: language});
   }
 
+  /// §22.8 "A reaction" (S437 E-4 K-4): the switch "reaction notifications"
+  /// in [settings] — when it differs from the value last shared, it is told
+  /// to the other own devices (Type 8). The caller stores the settings.
+  void _sharedReactionNotifyCheck(NotificationSettings settings) {
+    final held = store.loadArea(_kSharedSettingsArea)[_kSharedReaction];
+    final heldOn = held?[_kSharedOn] as bool? ?? true;
+    if (heldOn == settings.reactionNotify) return;
+    _sharedSend({_kSharedReaction: settings.reactionNotify});
+  }
+
   /// Keeps the time of the change of every value in [values] and sends them
   /// as one Type 8. `_sendTwinSync` sends nothing while this is the only
   /// device; the time is kept anyway — it travels with the handover.
@@ -89,7 +127,10 @@ extension CleonaServiceSharedSettings on CleonaService {
     final now = DateTime.now().millisecondsSinceEpoch;
     final at = <String, int>{for (final k in _sharedKeysOf(values)) k: now};
     for (final e in at.entries) {
-      store.putEntry(_kSharedSettingsArea, e.key, {_kSharedAt: e.value});
+      store.putEntry(_kSharedSettingsArea, e.key, {
+        _kSharedAt: e.value,
+        if (e.key == _kSharedReaction) _kSharedOn: values[_kSharedReaction],
+      });
     }
     _sendTwinSync(proto.TwinSyncType.SETTINGS_CHANGED,
         Uint8List.fromList(utf8.encode(jsonEncode({
@@ -100,7 +141,12 @@ extension CleonaServiceSharedSettings on CleonaService {
 
   /// The time keys of the values in [values] (`callsAllowed` per contact).
   Iterable<String> _sharedKeysOf(Map<String, dynamic> values) sync* {
-    for (final k in const [_kSharedLanguage, _kSharedAdult, _kSharedReview]) {
+    for (final k in const [
+      _kSharedLanguage,
+      _kSharedAdult,
+      _kSharedReview,
+      _kSharedReaction,
+    ]) {
       if (values.containsKey(k)) yield k;
     }
     final calls = values[_kSharedCalls];
@@ -127,6 +173,7 @@ extension CleonaServiceSharedSettings on CleonaService {
           VoiceTranscriptionSettings.readFrom(store)?.defaultLanguage ?? 'auto',
       _kSharedAdult: identity.isAdult,
       _kSharedReview: identity.reviewEnabled,
+      _kSharedReaction: notificationSound.settings.reactionNotify,
       if (calls.isNotEmpty) _kSharedCalls: calls,
     };
     return {
@@ -171,6 +218,17 @@ extension CleonaServiceSharedSettings on CleonaService {
           adult: adultTaken ? adult : null,
           review: reviewTaken ? review : null);
     }
+    final reaction = json[_kSharedReaction];
+    if (reaction is bool && later(_kSharedReaction)) {
+      store.putEntry(_kSharedSettingsArea, _kSharedReaction, {
+        _kSharedAt: (at[_kSharedReaction] as num?)?.toInt() ?? arrival,
+        _kSharedOn: reaction,
+      });
+      if (notificationSound.settings.reactionNotify != reaction) {
+        notificationSound.settings.reactionNotify = reaction;
+        unawaited(notificationSound.saveSettings());
+      }
+    }
     final calls = json[_kSharedCalls];
     var contactsChanged = false;
     final unknownContacts = <String>[];
@@ -197,6 +255,7 @@ extension CleonaServiceSharedSettings on CleonaService {
               _kSharedLanguage,
               _kSharedAdult,
               _kSharedReview,
+              _kSharedReaction,
               _kSharedCalls,
               _kSharedAt,
             }.contains(k))

@@ -73,6 +73,12 @@ class LengthLog {
 String holdersNamed(List<Neighbour> holders) =>
     holders.map(neighbourKey).join(', ');
 
+/// `7 value(s) [0b7dfb45, …]` — the first 4 bytes of each value asked, in
+/// order (S451 LG-2 measurement: held against the `enrolment: request …
+/// under the own day value …` line of the device that laid a request).
+String valuesNamed(List<Question> ask) => '${ask.length} value(s) '
+    '[${ask.map((q) => asHex(Uint8List.sublistView(q.value, 0, 4))).join(', ')}]';
+
 /// Notes when [key]'s receipt to [h] came — and whether the run was already
 /// placed then. The first receipt of a holder counts. A run is never fixed
 /// as NOT placed while a receipt can still arrive (S398, OP-19 part C), so
@@ -161,6 +167,9 @@ String collectOutcome(CollectionRun a) {
         _ => '${t.pieces} piece(s)',
       }}',
   ];
+  // S452 L2G-2: the values close the line, so that a holder's result can be
+  // held against the value it was asked under (the `asks … under` lines of
+  // one round name several value groups; this line named none of them).
   return 'collect: ${a.ask.length} value(s), ${a.found.length} new piece(s): '
-      '${parts.join('; ')}';
+      '${parts.join('; ')} — under [${a.ask.keys.map((v) => v.substring(0, 8)).join(', ')}]';
 }

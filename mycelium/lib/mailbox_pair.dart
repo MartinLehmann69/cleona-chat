@@ -12,10 +12,10 @@
 ///    day keys to the contacts, only at edges and at most every
 ///    14 days per contact (no clock, working rule 5); a first contact needs
 ///    none — its request (2) and acceptance (3) carry them (proposal E);
-///  * [MailboxPair.neighboursHeard] — a contact's fixed neighbours, as they
-///    ride sealed in its messages and acknowledgements (§9.2, proposal
-///    "contacts as fixed neighbours" rule 5 — the former notice `0x17` sent to
-///    every contact at a change is gone without replacement);
+///  * a contact's fixed neighbours, as they ride sealed in its messages and
+///    acknowledgements (§9.2, proposal "contacts as fixed neighbours" rule 5
+///    — the former notice `0x17` sent to every contact at a change is gone
+///    without replacement): `neighbour_stamp.dart` (F10, with the stamp);
 ///  * [MailboxPair.whereAreYouContent], [MailboxPair.whereAreYouAccept] — the
 ///    fixed neighbours once more, when NO route carries any more: as the
 ///    content of a `0x23` (§8.1), sealed symmetrically under `K_AB`.
@@ -38,12 +38,17 @@ import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/first_contact_pair.dart';
 import 'package:mycelium/invitation.dart' as inv show kGracePeriodSeconds;
 import 'package:mycelium/memory.dart' show Reader;
+import 'package:mycelium/mailbox_crossing.dart';
 import 'package:mycelium/mailbox_group_pair.dart';
+import 'package:mycelium/mailbox_inbound.dart' show MailboxInbound;
+import 'package:mycelium/mailbox_pair_renewal.dart';
+import 'package:mycelium/mailbox_pair_renewal_restore.dart';
 import 'package:mycelium/mailbox_recovery_pairs.dart';
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/message.dart' show Inbound;
 import 'package:mycelium/neighbour_keys.dart' show NeighbourKeysContact;
 import 'package:mycelium/neighbour_list.dart';
+import 'package:mycelium/neighbour_stamp.dart' show NeighbourStampContact;
 import 'package:mycelium/neighbourhood_card.dart';
 import 'package:mycelium/pair.dart';
 import 'package:mycelium/mailbox.dart';
@@ -62,22 +67,26 @@ extension MailboxPair on Mailbox {
   /// (`first_contact_pair.dart`). Once when creating the mailbox.
   void pairHookSet() {
     pairHook[identity.postBox] = PairHook(
-      knownRandom: (who) => contactOrNull(identifierFrom(who))?.pairRandom,
-      // EDGE (§8.1): with `s_AB` the code contact→me arises. Without the
-      // report it would stay unknown for up to one second, and exactly in
-      // this second the answer of the first contact comes.
-      // Proposal E: the requester's day keys from its request are kept — the
-      // acceptance goes into the post box under them — and the own ones go
-      // in the acceptance: that IS the edge "new contact", no day-key
-      // message of its own follows.
+      knownRandom: pairRandomRecognized, // §15.5: not to a differing bundle
+      heldParts: pairPartsHeld, // D-161: the renewal parts go back with s_AB
+      // EDGE (§8.1): with `s_AB` the code contact→me arises — reported at
+      // once, the answer of the first contact comes within that second.
+      // Proposal E: the requester's day keys from its request are kept (the
+      // acceptance goes into the post box under them), the own ones go in the
+      // acceptance: that IS the edge "new contact", no day-key message.
       onPair: (who, s, neighbour, dayKeys) {
+        pairStartsAnew(who, s); // §13.5.5: another s_AB, no renewal parts
         contactRemember(who,
             pairRandom: s,
             neighbours: neighbour == null ? null : [neighbour],
             dayKey: dayKeys,
             dayKeySent: DateTime.now());
+        crossingNote(who, s); // §15.5: given while the own request is open
         node.codeRoute.codesChanged();
       },
+      crossingMark: crossingMark, // §15.5, D-154
+      crossingReceipt: crossingReceipt,
+      crossingWaits: crossingWaits,
       onContactStands: (who) {
         host.contactSeatsEdge(); // §5.2: the new contact may take a seat
         node.codeRoute.codesChanged(); // EDGE (§8.1), receipt (4)
@@ -113,11 +122,13 @@ extension MailboxPair on Mailbox {
     return [
       // Contacts AND group pairs (§4.3, D-36): both form a `K_AB`.
       for (final k in pairPartners)
-        pairCode(pairSecret(me, k.address, k.s),
+        pairCode(pairKey(k.address, k.s),
             fromPk: foundingPk(k.address),
             toPk: foundingPk(me.address),
             day: day),
+      ...pairPreviousInboundCodes(day), // §4.3 (D-161): the switch, codes only
       ...recoveryInboundCodes(day), // §13.2.1, D-70: restored, not anchored
+      ...crossingInboundCodes(day), // §15.5: the other value, until the switch ends
       for (final e in identity.invitations.all)
         if (!e.revoke &&
             now <= e.expiryUnixSeconds + inv.kGracePeriodSeconds)
@@ -127,8 +138,9 @@ extension MailboxPair on Mailbox {
     ];
   }
 
-  /// `K_AB` and fixed neighbours of a contact, or `null` without `s_AB`.
-  /// Step 3 names each of them in its one `0x22` (§8.1, `code_send.dart`).
+  /// `K_AB` the codes hang on and fixed neighbours of a contact, or `null` without `s_AB`.
+  /// Step 3 names each of them in its one `0x22` (§8.1, `code_send.dart`). While the own
+  /// renewal part is not shown, the previous pair secret's (§4.3; tags: [pairCurrent]).
   ({Uint8List kAB, List<CardAddress> neighbours, Uint8List foundingPk})?
       pairFrom(Address contact) {
     final id = identifierFrom(contact);
@@ -139,7 +151,7 @@ extension MailboxPair on Mailbox {
     final s = k?.pairRandom ?? p?.pairRandom;
     if (address == null || s == null || address.foundingEd25519Pk == null) return null;
     return (
-      kAB: pairSecret(identity.postBox, address, s),
+      kAB: pairCodeKey(id) ?? pairKey(address, s),
       neighbours: k?.neighbours ?? p!.neighbours,
       foundingPk: foundingPk(address),
     );
@@ -151,23 +163,6 @@ extension MailboxPair on Mailbox {
   List<CardAddress> get ownNeighbours => host.namedTo(this, node.neighbourhood.fixedNeighbours);
   List<CardAddress> ownNeighboursFor(Address to) =>
       host.namedTo(this, node.neighbourhood.fixedNeighbours, to: to);
-
-  /// A peer's fixed neighbours arrived sealed in a message or an
-  /// acknowledgement (§9.2). Only for a KNOWN contact, and only when they
-  /// differ — every remembering writes the memory. `true` if adopted.
-  ///
-  /// An empty list never arrives here (`message.dart`): a peer that names
-  /// none has just not found one yet; its old ones stay as a hint — a stale
-  /// hint costs a `0x21`, no error (§15.2).
-  bool neighboursHeard(Address from, List<CardAddress> list) {
-    final k = contactOrNull(identifierFrom(from));
-    if (k == null) return recoveryNeighboursHeard(from, list) || groupPairNeighbours(from, list);
-    if (list.isEmpty || neighbourListEqual(k.neighbours, list)) {
-      return false;
-    }
-    contactRemember(k.address, neighbours: neighbourListClean(list));
-    return true;
-  }
 
   /// The sealed content of a `0x23` to [contact] ("where are you", §8.1):
   /// the own fixed neighbours ([ownNeighbours]), sealed with [suchContentSeal] —
@@ -182,10 +177,13 @@ extension MailboxPair on Mailbox {
   /// no `K_AB`) or if there is no fixed neighbour — then the
   /// search has nothing to communicate, and `node_codes.dart` leaves out the `0x23`.
   Uint8List? whereAreYouContent(Address contact) {
-    final p = pairFrom(contact);
+    final kAB = pairCurrent(contact); // §4.3: the previous pair secret makes codes only
     final n = ownNeighbours;
-    if (p == null || n.isEmpty) return null;
-    return suchContentSeal(p.kAB, n, keys: readsKeysOf(contact)); // S407
+    if (kAB == null || n.isEmpty) return null;
+    final stamp = namedStamp(contact, n); // F10, E-3 3a: the same rule
+    return suchContentSeal(kAB, n,
+        keys: readsKeysOf(contact), // S407
+        stamp: readsStampsOf(contact) ? stamp : null);
   }
 
   /// Opposite direction to [whereAreYouContent]: a `0x23` content has arrived here
@@ -207,7 +205,7 @@ extension MailboxPair on Mailbox {
     final me = identity.postBox;
     final today = utcDay(now ?? DateTime.now());
     for (final k in pairPartners) {
-      final kAB = pairSecret(me, k.address, k.s);
+      final kAB = pairKey(k.address, k.s);
       for (var day = today - 1; day <= today + 1; day++) {
         final c = pairCode(kAB,
             fromPk: foundingPk(k.address),
@@ -222,8 +220,7 @@ extension MailboxPair on Mailbox {
         }
         contactOrNull(identifierFrom(k.address)) == null
             ? groupPairNeighbours(k.address, n) // never makes a contact
-            : contactRemember(k.address,
-                neighbours: n, readsKeys: o!.keyed ? true : null);
+            : whereAreYouHeard(k.address, o!); // S407 bit, F10 stamp
         whereAreYouAnswer(k.address); // §8.1: the recipient answers (W-1)
         return n;
       }
@@ -285,6 +282,9 @@ extension MailboxPair on Mailbox {
     }
     try {
       switch (e.kind) {
+        // D-161 (§8.2): from a contact with the bit only under a signature.
+        case kinds.kDayKey when keysPassedOver(e):
+          report?.call('day keys under the tag alone — passed over (§4.4.3)');
         case kinds.kDayKey:
           contactRemember(k.address,
               dayKey: dayKeysMerge(k.dayKey, dayKeyRead(e.content), today));
@@ -329,9 +329,10 @@ extension MailboxPair on Mailbox {
 /// already have. The exception stands here at the code; the owner enters it into the architecture document
 /// himself.
 Uint8List suchContentSeal(Uint8List kAB, List<CardAddress> neighbours,
-    {bool keys = false}) {
+    {bool keys = false, int? stamp}) {
   final clear = BytesBuilder();
-  neighbourListWrite(clear, neighbourListClean(neighbours), least: 1, withKeys: keys);
+  neighbourListWrite(clear, neighbourListClean(neighbours),
+      least: 1, withKeys: keys, stamp: stamp);
   final na = SodiumFFI();
   final nonce = na.randomBytes(cryptoSecretBoxNonceBytes);
   return (BytesBuilder()
@@ -345,7 +346,7 @@ Uint8List suchContentSeal(Uint8List kAB, List<CardAddress> neighbours,
 /// [kAB] or if behind it there is not EXACTLY one list of 1..3 —
 /// a foreign key, a twisted byte and an appended remainder
 /// all fall through the same door.
-({List<CardAddress> list, bool keyed})? suchContentOpen(
+({List<CardAddress> list, bool keyed, int? stamp})? suchContentOpen(
     Uint8List kAB, Uint8List content) {
   if (content.length <= cryptoSecretBoxNonceBytes) return null;
   try {
@@ -354,10 +355,10 @@ Uint8List suchContentSeal(Uint8List kAB, List<CardAddress> neighbours,
         suchSealKey(kAB),
         Uint8List.sublistView(content, 0, cryptoSecretBoxNonceBytes));
     final l = Reader(clear);
-    final a = neighbourListRead(l.bytes, 'neighbours of the search',
-        least: 1, withKeys: true);
+    final a = neighbourListReadStamped(l.bytes, 'neighbours of the search',
+        least: 1, withKeys: true, withStamp: true);
     l.done();
-    return (list: a, keyed: neighbourListShowsKeys(clear[0]));
+    return a;
   } on Object {
     return null;
   }

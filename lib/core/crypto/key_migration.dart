@@ -1,11 +1,4 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 import 'package:cleona/core/crypto/file_encryption.dart';
-import 'package:cleona/core/crypto/hd_wallet.dart';
-import 'package:cleona/core/crypto/keyring_service.dart';
-import 'package:cleona/core/log/clogger.dart';
-import 'package:cleona/core/platform/app_paths.dart';
 import 'package:cleona/core/storage/device_store.dart'
     show kDeviceStoreFileName;
 
@@ -53,21 +46,20 @@ import 'package:cleona/core/storage/device_store.dart'
 /// profile that was not a second old, and at the end renamed `db.key` to
 /// `.db.key.migrated` — a raw 32-byte key that would not have come into
 /// existence at all without this misdiagnosis and afterwards lay
-/// permanently in the profile. `LegacyKeyPurge`
-/// (`legacy_key_purge.dart`) cleans it up retroactively.
+/// permanently in the profile. (`LegacyKeyPurge` cleaned it up
+/// retroactively until S438.)
 ///
-/// **Not removed: [migrateDeviceScopedFiles].** It asks THE SAME
-/// question not of the file name but of the matter itself: it checks per
-/// file whether the derived key already opens it, and changes only the
-/// envelope of what still lies under the old one. It is repeatable,
-/// resumable after an abort, and replaces the old format instead of
-/// continuing to write it.
+/// ── S438 (inventory W3 C7): THE `db.key` PATHS ARE GONE TOO ─────────
+///
+/// `migrateDeviceScopedFiles` (re-sealing device-wide files from a found
+/// `db.key`), `deliberatelyUnderDbKey` and `LegacyKeyPurge` fell: no
+/// profile a 4.2 build can load carries a `db.key` (last writer S368,
+/// store schema 2 refused since S393, unmarked profiles wiped at first
+/// start). v4_2 §4.5.2: no code path creates or reads a `db.key`. What is
+/// left in this file is the register of the files under a DERIVED key
+/// that `smoke_key_rotation_list.dart` measures, and its applying
+/// counterpart [reencryptIdentityFiles].
 class KeyMigration {
-  // `_log` is static and is loaded before any `baseDir` argument is known
-  // (every migration method only gets it as a parameter) ->
-  // no per-identity profileDir reachable at construction time.
-  static final _log = CLogger.get('key-migration', profileDir: AppPaths.dataDir);
-
   // ── THE RE-KEYING SET (re-measured in S366) ─────────────────────
   //
   // WHAT THESE LISTS ARE: the complete set of files that lie sealed in the
@@ -115,7 +107,7 @@ class KeyMigration {
   // (`cleona_service.dart:_sweepPlaintextUserContent`), so they have no
   // writer any more and an entry here would be a dead one.
   //
-  // What that means for `LegacyKeyPurge` (the running reader of
+  // What that meant for `LegacyKeyPurge` (until S438 the running reader of
   // [perIdentityFiles]): a file of one of these names that still lies
   // sealed under a found key file no longer holds that key file. Nothing
   // is lost by it — the sealed file has no reader, and the sweeper deletes
@@ -201,9 +193,10 @@ class KeyMigration {
   /// found file into the storage on first access and deletes it only after
   /// the content demonstrably lies there.
   ///
-  /// ── THIS LIST HAS A RUNNING READER (S401, 02.10.2026) ────────────────
+  /// ── THIS LIST HAD A RUNNING READER (S401 to S438) ────────────────────
   ///
-  /// The sections above do not name it: `LegacyKeyPurge.purge` (called on
+  /// (`LegacyKeyPurge` fell in S438, inventory W3 C7; what follows is the
+  /// record.) The sections above do not name it: `LegacyKeyPurge.purge` (called on
   /// every start from `IdentityContext.initCrypto`) asks for EVERY name of
   /// this list, in every identity directory, whether a found legacy key
   /// (`db.key`, `.db.key.migrated`) still opens the file — and removes the
@@ -252,58 +245,28 @@ class KeyMigration {
   /// sealed under a found key has its place.
   static const List<String> perIdentityFiles = [];
 
-  /// At the profile ROOT DIRECTORY, under a FOUND `db.key` and not under a
-  /// derived key — the 24 words ARE the seed, and a key derived from them
-  /// could not seal them (`identity_manager.dart:_storeSeedPhrase`).
-  ///
-  /// They stand here so that the guard
-  /// `smoke_key_rotation_list.dart` recognises them as DECIDED and does
-  /// not report them as a gap.
-  ///
-  /// ── `master_seed.json` STOOD HERE AND IS GONE (S368) ──────────────
-  ///
-  /// Until S368 this list carried the master seed along, and the reasoning
-  /// above named finding F-4 from
-  /// `docs/v4-redesign/S363-VORLAGE-android-sperre-und-salt.md` as an
-  /// "open decision of the owner". Both are corrected: the owner has
-  /// clarified that the target state was already built under 3.2.2 —
-  /// `maintenance/3.2:key_migration.dart:251-252`:
-  ///
-  ///     // master_seed is in keyring — remove .enc file
-  ///     _deleteEncFile('$baseDir/master_seed.json');
-  ///
-  /// `IdentityManager._storeMasterSeed` has since then stored the seed
-  /// exclusively in the keyring, checks it back verbatim and then removes
-  /// any `master_seed.json.enc`. There is thus NO writer of this name in
-  /// `lib/` any more — an entry here would be a dead one, and exactly that
-  /// is what the guard's staleness test checks.
-  ///
-  /// **Why `seed_phrase.json` stays.** Owner decision D3
-  /// (03.09.2026): if the keyring rejects the WORDS, keeping them is
-  /// better than losing them. But the branch now only writes via
-  /// `FileEncryption.legacyOrNull` — it can no longer create a `db.key`,
-  /// only use a found one. On a profile without a legacy key the words
-  /// stay in the keyring or nowhere.
-  static const List<String> deliberatelyUnderDbKey = [
-    'seed_phrase.json',
-  ];
+  // (`deliberatelyUnderDbKey` — `seed_phrase.json` under a FOUND `db.key`,
+  // owner decision D3 — fell in S438, inventory W3 C7: no loadable 4.2
+  // profile carries a `db.key`, so `_storeSeedPhrase` has no writer for
+  // the file any more; the words stay in the keyring or nowhere.)
 
-  /// Device-wide under `HdWallet.deriveSharedFileEncKey(seed)` — but
-  /// EXPLICITLY NOT in [deviceScopedJsonFiles], i.e. not part of the
-  /// takeover that [migrateDeviceScopedFiles] runs on every start.
+  /// Device-wide under `HdWallet.deriveSharedFileEncKey(seed)` — and, until
+  /// S438, EXPLICITLY NOT in `deviceScopedJsonFiles`, i.e. not part of the
+  /// takeover `migrateDeviceScopedFiles` ran on every start (both fell in
+  /// S438, inventory W3 C7).
   ///
   /// **Why a list of its own and not the one next to it.** The list began
   /// in S368 with `identities.json` and `last_profile.json` (both moved on
   /// in S403, see the end of this comment). The two files had lain in
   /// PLAINTEXT until then, not under `db.key`. So there could be no
   /// profile that carried them under the legacy key — and entered in
-  /// [deviceScopedJsonFiles], [migrateDeviceScopedFiles] would have tried
+  /// `deviceScopedJsonFiles`, `migrateDeviceScopedFiles` would have tried
   /// on a profile with a found `db.key` to open with the WRONG key a
   /// ciphertext that already lay under the right one. Building a takeover
   /// for holdings that do not exist would be exactly the compatibility
   /// path that V4.1 does not have. The same holds for every member since.
   ///
-  /// The list is purely EXPLANATORY, like [deliberatelyUnderDbKey]: it says to
+  /// The list is purely EXPLANATORY: it says to
   /// which key class the files belong, so that the guard
   /// `smoke_key_rotation_list.dart` finds no writer without
   /// classification. It is run by nobody.
@@ -377,8 +340,8 @@ class KeyMigration {
   // fixed in the source.
   //
   // BOTH LISTS ARE PURELY EXPLANATORY, like [deviceWideWithoutTakeover]:
-  // nothing in `lib/` runs them. In particular `LegacyKeyPurge` does NOT
-  // read them, and [migrateDeviceScopedFiles] does not either — that is
+  // nothing in `lib/` runs them. (`LegacyKeyPurge` and
+  // `migrateDeviceScopedFiles`, both gone since S438, did not either) — that is
   // the variant the owner chose ("the new group only describes"). The
   // consequence, named: a file of the delivery layer that lay under a
   // FOUND key file (`db.key`) would not hold that key file. No 4.2 profile
@@ -451,224 +414,18 @@ class KeyMigration {
     'bulk/h_*',
   ];
 
-  // ── S362: the device-wide storages at the profile ROOT DIRECTORY ──────
+  // ── THE DEVICE-WIDE RE-SEALING UNDER A FOUND `db.key` FELL (S438) ─────
   //
-  // The removed takeover (`_performMigration`, removed in S368) took two
-  // classes along: the identity files (`deriveFileEncKey`) and
-  // `device_keys.bin` (`deriveSharedFileEncKey`). A third class did not
-  // yet exist in its time — the device-wide files of the V4.1 line, which
-  // since S349/S354 lie next to the identity directories:
-  //
-  //     node_keys.enc        L_node/E_node/N_* — the entry key set
-  //     v41_entries.json.enc the entry stock: WHOM this node knows
-  //     v41_ages.json.enc    the peer age (§10.3, first condition)
-  //
-  // Until S362 they were sealed with the **legacy random key** `db.key`
-  // — a file that lies in the SAME directory as the ciphertext. Against a
-  // second local user that holds (`0600`); against a stolen device, a disk
-  // image or a backup it holds nothing, because the key travels along.
-  // Exactly for that the seed-derived derivation is built.
-  //
-  // WHY THIS IS A SEPARATE, SELF-HEALING FUNCTION and was not another step
-  // of the removed takeover: that procedure ran **once** and then set
-  // `.keyring_migrated`; a step there reached no already marked profile.
-  // This function instead checks on EVERY start per file whether it
-  // already lies under the derived key, and is thus repeatable and
-  // resumable after an abort. **Exactly therein also lies the reason why
-  // it survived the removal:** it decides by the MATTER (does the derived
-  // key open this file?), not by a file name that happens to lie next to
-  // it.
-  //
-  // ABORT SAFETY, step by step. Reading is done with the old key, writing
-  // with the new one via `writeJsonFile`/`writeBinaryFile` — both are
-  // tmp+rename, thus crash-atomic. Afterwards it is READ BACK and the
-  // content compared; only this comparison decides. If it fails, the old
-  // state is written back with the old key. A crash can hit the run only
-  // at three places: before the `rename` (old file untouched, next start
-  // repeats), after the `rename` (new file complete and readable, next
-  // start skips it) or between two files (the rest move on the next
-  // start). In no case is there a state in which the file is readable
-  // under NEITHER of the two keys.
-  //
-  // The old key is **never generated**, only read: `db.key` or
-  // `.db.key.migrated`, via `FileEncryption.legacyKeyBytes`.
-  //
-  // S376: here stood that a `FileEncryption(baseDir: …)` without a key
-  // WOULD create the file on a new installation. That has not been so
-  // since S368 — the keyless constructor throws. The sentence thus no
-  // longer described the danger this place guards against; the caution
-  // itself stays right and cheap.
-  /// Device-wide, sealed with `HdWallet.deriveSharedFileEncKey(seed)`.
-  ///
-  /// S366 ADDED: `v41_rendezvous_ablage.json` (`v41_attach.dart:747`)
-  /// was missing. It is the only LIVING re-keying path —
-  /// [migrateDeviceScopedFiles] runs on every start and checks per
-  /// file. A node that once ran without master seed
-  /// (linked device, §7.6.2) has the tag lying under `db.key`; without
-  /// this entry it stayed there and the node stored once too often on
-  /// every start.
-  ///
-  /// `device_keys.bin` stood here from S366 to S403. The device keys lie
-  /// in the device database since ([deviceDatabase], area
-  /// `DeviceStore.areaDeviceKeys`; `device_keys_store.dart`); the file has
-  /// no writer any more and is removed at start, not re-keyed
-  /// (`superseded_device_files.dart`).
-  ///
-  /// EMPTY SINCE S408-P23. `v41_entries.json`, `v41_ages.json` and
-  /// `v41_rendezvous_deposit.json` were written only by the V4.1 delivery
-  /// layer (`attachV41`, without caller since S388), which fell with
-  /// `lib/core/tagline/`; no 4.2 path writes or reads them. The guard
-  /// `smoke_key_rotation_list.dart` reports a listed name without writer
-  /// as a dead entry. The list stays as the place for a future device-wide
-  /// JSON file.
-  static const List<String> deviceScopedJsonFiles = <String>[];
-  static const List<String> deviceScopedBinaryFiles = [
-    'node_keys',
-  ];
+  // Here stood, from S362 to S438, `migrateDeviceScopedFiles` with its
+  // lists `deviceScopedJsonFiles`/`deviceScopedBinaryFiles`: it moved
+  // device-wide files (last `node_keys`, before that the V4.1 entry stock)
+  // from a found `db.key` to `deriveSharedFileEncKey(seed)`. No profile a
+  // 4.2 build can load carries a `db.key` — the last writer fell in S368
+  // (05.09.2026), store schema 2 is refused since S393, and a profile
+  // without the marker of this line is wiped at first start; `node_keys`
+  // itself fell with the V4.1 link layer (S438, W3 C1). v4_2 §4.5.2: no
+  // code path creates or reads a `db.key`. Inventory W3 C7.
 
-  /// Re-seals the daemon-wide, device-scoped files at the profile root with
-  /// `HdWallet.deriveSharedFileEncKey(masterSeed)`. Idempotent, resumable,
-  /// and a no-op on devices without a master seed (Linked Devices, §7.6.2)
-  /// and on profiles that never had a `db.key`.
-  ///
-  /// Returns the number of files actually re-encrypted by THIS call.
-  static int migrateDeviceScopedFiles(String baseDir) {
-    // Nothing to migrate unless at least one of the files exists.
-    final candidates = <String>[
-      for (final n in deviceScopedJsonFiles) n,
-      for (final n in deviceScopedBinaryFiles) n,
-    ];
-    final present = candidates
-        .where((n) => File('$baseDir/$n.enc').existsSync())
-        .toList();
-    if (present.isEmpty) return 0;
-
-    final masterSeed = _seedForDeviceScope(baseDir);
-    if (masterSeed == null) {
-      // No seed reachable: linked device (§7.6.2 "NOT: the seed") or
-      // a keyring that does not open right now. In BOTH cases doing
-      // nothing is right — the files stay readable under the old key.
-      // Rewriting with a guessed key would be the data loss this
-      // function is meant to prevent.
-      return 0;
-    }
-    final newEnc = FileEncryption(
-        baseDir: baseDir, key: HdWallet.deriveSharedFileEncKey(masterSeed));
-
-    FileEncryption? oldEnc;
-    FileEncryption? legacyEnc() {
-      if (oldEnc != null) return oldEnc;
-      final bytes = FileEncryption.legacyKeyBytes(baseDir);
-      if (bytes == null) return null;
-      return oldEnc = FileEncryption(baseDir: baseDir, key: bytes);
-    }
-
-    var migrated = 0;
-    for (final name in deviceScopedJsonFiles) {
-      final path = '$baseDir/$name';
-      if (!File('$path.enc').existsSync()) continue;
-      if (newEnc.readJsonFile(path) != null) continue; // already sealed
-      final old = legacyEnc();
-      if (old == null) {
-        _log.warn('Device-scoped migration: $name is not readable with the '
-            'derived key and no legacy db.key exists — left untouched');
-        continue;
-      }
-      final data = old.readJsonFile(path);
-      if (data == null) {
-        _log.warn('Device-scoped migration: $name unreadable with both keys '
-            '— left untouched');
-        continue;
-      }
-      newEnc.writeJsonFile(path, data);
-      final back = newEnc.readJsonFile(path);
-      if (back == null || jsonEncode(back) != jsonEncode(data)) {
-        _log.error('Device-scoped migration: $name did not verify after '
-            're-encryption — restoring the previous envelope');
-        old.writeJsonFile(path, data);
-        continue;
-      }
-      migrated++;
-      _log.info('Device-scoped migration: $name re-encrypted with the '
-          'seed-derived shared key');
-    }
-
-    for (final name in deviceScopedBinaryFiles) {
-      final path = '$baseDir/$name';
-      if (!File('$path.enc').existsSync()) continue;
-      if (newEnc.readBinaryFile(path) != null) continue; // already sealed
-      final old = legacyEnc();
-      if (old == null) {
-        _log.warn('Device-scoped migration: $name is not readable with the '
-            'derived key and no legacy db.key exists — left untouched');
-        continue;
-      }
-      final data = old.readBinaryFile(path);
-      if (data == null) {
-        _log.warn('Device-scoped migration: $name unreadable with both keys '
-            '— left untouched');
-        continue;
-      }
-      newEnc.writeBinaryFile(path, data);
-      final back = newEnc.readBinaryFile(path);
-      if (back == null || !_bytesEqual(back, data)) {
-        _log.error('Device-scoped migration: $name did not verify after '
-            're-encryption — restoring the previous envelope');
-        old.writeBinaryFile(path, data);
-        continue;
-      }
-      migrated++;
-      _log.info('Device-scoped migration: $name re-encrypted with the '
-          'seed-derived shared key');
-    }
-
-    return migrated;
-  }
-
-  /// The master seed for the device-scoped envelope. Keyring first (§4.5.2);
-  /// the legacy `master_seed.json` only when a legacy key file ALREADY
-  /// exists — reading it must never be the thing that creates `db.key`.
-  /// A keyring entry that is present but not readable (D-95) answers
-  /// `null` here: the caller then does nothing ("a keyring that does not
-  /// open right now"), which rewrites nothing.
-  static Uint8List? _seedForDeviceScope(String baseDir) {
-    if (KeyringService.isInitialized) {
-      try {
-        final seed = KeyringService.instance.load('master_seed');
-        if (seed != null && seed.isNotEmpty) return seed;
-      } on Exception {
-        return null;
-      }
-    }
-    final legacy = FileEncryption.legacyKeyBytes(baseDir);  // V3-TOUCH-OK: legacy key fallback, normative in v4_1 §4.5.3 (db.key is one of the six files that never move into the database)
-    if (legacy == null) return null;
-    final enc = FileEncryption(baseDir: baseDir, key: legacy);
-    final json = enc.readJsonFile('$baseDir/master_seed.json');
-    final hex = json?['seed'] as String?;
-    if (hex == null || hex.isEmpty) return null;
-    try {
-      return _hexToBytes(hex);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  // ── `_legacyKeyBytes` — DROPPED ON 08.09.2026 (S376) ─────────────
-  //
-  // It read `db.key`, otherwise `.db.key.migrated`, and was byte for byte
-  // the same loop as `FileEncryption.legacyKeyBytes` — only without its
-  // warning on wrong length. Two copies of ONE name list are two places
-  // where a name changed later arrives at only one; the third copy lay in
-  // `link/node_keys.dart` and is gone as well. There is now exactly one
-  // reader, and `smoke_legacy_key_reader_guard.dart` records that.
-
-  static bool _bytesEqual(Uint8List a, Uint8List b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
   /// Re-keys ALL files from [perIdentityFiles] in [profileDir] from
   /// [oldEnc] to [newEnc]. Whatever is not present is skipped.
   ///
@@ -700,13 +457,5 @@ class KeyMigration {
     final json = oldEnc.readJsonFile(path);
     if (json == null) return;
     newEnc.writeJsonFile(path, json);
-  }
-
-  static Uint8List _hexToBytes(String hex) {
-    final bytes = Uint8List(hex.length ~/ 2);
-    for (var i = 0; i < bytes.length; i++) {
-      bytes[i] = int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16);
-    }
-    return bytes;
   }
 }

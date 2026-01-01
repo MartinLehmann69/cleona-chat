@@ -13,6 +13,12 @@
 
 part of 'cleona_service.dart';
 
+/// Per service: the notice value last sent to each recipient (hex) — the
+/// memory copy of [kCapabilitySentArea] — and the recipients whose notice
+/// before the first delivery is on its way (§16.2.5).
+final Expando<Map<String, String>> _capabilitySentCache = Expando('capability sent');
+final Expando<Set<String>> _capabilityFirstUnderway = Expando('capability first');
+
 extension CleonaServiceSharedKey on CleonaService {
   // ── State ─────────────────────────────────────────────────────────────
 
@@ -112,8 +118,17 @@ extension CleonaServiceSharedKey on CleonaService {
 
   // ── Capabilities (§16.2.5 "Mixed operation within 4.2") ──────────────
 
-  int get _skOwnCaps =>
-      sharedKeyOff ? kCapMemberList | kCapGroupProfile : kCapsBuilt;
+  /// §4.6 "Within 4.2", §14.3 "Capability": bit 32 while this identity has
+  /// one device, or while every other own device has sent a Type 15
+  /// (`cleona_service_prekey_line.dart`).
+  int get _skOwnCaps => sharedKeyOff
+      ? kCapMemberList | kCapGroupProfile | kCapCalendarCopy
+      : capsShownBy(_devices.length, everyStockSent: _pairRenewalAllowed());
+
+  /// Tells mycelium whether this identity shows bit 32 (U-0 P6) — before a
+  /// notice goes, so that no batch is issued that the notice does not back.
+  void _skPrekeysOwn(mycelium.Mailbox p) =>
+      p.prekeysOwnSet(_skOwnCaps & kCapPrekeys != 0);
 
   int get _skOwnClass =>
       sharedKeyDeviceClass ??
@@ -153,6 +168,12 @@ extension CleonaServiceSharedKey on CleonaService {
     _saveChannels();
     _log.info('capability notice from ${_skShort(from)}: '
         'bits ${n.capabilities}, class ${n.deviceClass}');
+    // §4.6 "Within 4.2": bit 32 shown, or withdrawn — then its batches go.
+    myceliumMailbox?.prekeysNoticed(from, n.capabilities & kCapPrekeys != 0);
+    // §18.1.5: a contact that shows the calendar-copy bit can hold a copy.
+    if (n.capabilities & kCapCalendarCopy != 0) {
+      unawaited(_calendarCopy.reconcile());
+    }
     // §16.2.2 (S407 group profile): a change of the profile made here that
     // did not reach it reaches it now.
     _profileOwedNotice(from);
@@ -161,16 +182,34 @@ extension CleonaServiceSharedKey on CleonaService {
     // post or key delivery carries the list).
     for (final s in _sharedKeys.values.toList()) {
       if (!s.on || !_skRoles(s.gid).containsKey(from)) continue;
-      if (_skOwnerHere(s.gid) && s.keepers.length < kKeepersAtMost) {
-        final list = _skKeeperList(s.gid);
-        if (list.length > s.keepers.length) {
-          s
-            ..keepers = list
-            ..keepersVersion = s.keepersVersion + 1;
-          _skSave(s);
-        }
-      }
+      _skKeepersTopUp(s);
       if (_skRecords(s.gid)) unawaited(_skAdmit(s.gid, from));
+    }
+  }
+
+  /// The owner's keeper list of [s] takes a keeper it did not know of yet
+  /// (the next post, key delivery or directory renewal carries the list).
+  void _skKeepersTopUp(SharedKeyState s) {
+    if (!_skOwnerHere(s.gid) || s.keepers.length >= kKeepersAtMost) return;
+    final list = _skKeeperList(s.gid);
+    if (list.length <= s.keepers.length) return;
+    s
+      ..keepers = list
+      ..keepersVersion = s.keepersVersion + 1;
+    _skSave(s);
+    _log.info('shared key ${_skShort(s.gid)}: keeper list topped up — '
+        '${s.keepers.length} keeper(s) (§16.2.5)');
+  }
+
+  /// R-1 a (S447 E-10): a fixed neighbour of this device showed the keeper
+  /// capability in its `0x25` — an edge (no clock): every own group and
+  /// channel on the shared key with fewer than five keepers takes it; a
+  /// public channel without a directory entry deposits it at the next edge
+  /// of the moderation desk (§16.3).
+  void fixedNeighbourKeeperShown() {
+    if (sharedKeyOff) return;
+    for (final s in _sharedKeys.values.toList()) {
+      if (s.on) _skKeepersTopUp(s);
     }
   }
 
@@ -183,6 +222,13 @@ extension CleonaServiceSharedKey on CleonaService {
     final p = myceliumMailbox;
     // A version that does not build the notice sends none (probe stand-ins).
     if (p == null || channelReceiveAs423 || sharedKeyOff) return;
+    // U-0 P6 at the attach: whom the stored notices show bit 32 (mycelium
+    // holds it in memory only), and whether this identity shows it.
+    _skPrekeysOwn(p);
+    _skLoadAll();
+    _capabilities.forEach((hex, c) {
+      if (c.$1 & kCapPrekeys != 0) p.prekeysNoticed(hex, true);
+    });
     final value = '$_skOwnCaps/$_skOwnClass';
     Map<String, Map<String, dynamic>> sent;
     try {
@@ -204,8 +250,12 @@ extension CleonaServiceSharedKey on CleonaService {
     for (final g in _groups.values) {
       if (g.joined) owe(g.groupIdHex);
     }
+    // Public channels too (S446 K8b): owner and admins post there on the
+    // shared key and are served by [kCapPublicChannel]. A reader holds no
+    // owner or admin in its list and owes no one a notice (§16.3: it "is
+    // known to no one in the channel").
     for (final c in _channels.values) {
-      if (!c.isPublic) owe(c.channelIdHex);
+      owe(c.channelIdHex);
     }
     for (final hex in p.servedContacts()) {
       if (sent[hex]?['v'] != value && _contacts[hex]?.status == 'accepted') {
@@ -226,13 +276,82 @@ extension CleonaServiceSharedKey on CleonaService {
           groupId: e.value == null ? null : hexToBytes(e.value!),
         ).then((ok) {
           if (!ok) return;
-          try {
-            store.putEntry(kCapabilitySentArea, e.key, {'v': value});
-          } catch (_) {}
+          _capabilitySent(e.key, value);
         }),
     ]);
     _log.info('capability notice to ${due.length} owner(s), admin(s) or '
         'served contact(s): bits $_skOwnCaps, class $_skOwnClass');
+  }
+
+  /// [hex] got the notice with [value]: the store area [kCapabilitySentArea]
+  /// and its copy in memory ([_capabilitySentValue]).
+  void _capabilitySent(String hex, String value) {
+    (_capabilitySentCache[this] ??= {})[hex] = value;
+    try {
+      store.putEntry(kCapabilitySentArea, hex, {'v': value});
+    } catch (_) {}
+  }
+
+  /// The notice value this identity last sent [hex], or `null` — read from
+  /// the store once per process, then held in memory.
+  String? _capabilitySentValue(String hex) {
+    var cache = _capabilitySentCache[this];
+    if (cache == null) {
+      cache = {};
+      try {
+        store.loadArea(kCapabilitySentArea).forEach((k, v) {
+          if (v['v'] case final String s) cache![k] = s;
+        });
+      } catch (_) {}
+      _capabilitySentCache[this] = cache;
+    }
+    return cache[hex];
+  }
+
+  /// §16.2.5 "once to every contact and group pair before the first delivery
+  /// to it after the notice's content changed" (G-B point 3; D-161: the bit
+  /// for signed key changes must reach every pair, or the renewal of the pair
+  /// secret never takes effect toward it). Called by [sendToUser] before a
+  /// delivery to [recipientUserId]: an event, no clock and no packet of its
+  /// own beyond the one notice per pair and value. A group pair gets it naming
+  /// a group both belong to ([groupId] of the delivery, else one it carries),
+  /// as its gate requires (`cleona_service_group_pairs.dart`).
+  Future<void> _capabilityNoticeFirst(Uint8List recipientUserId,
+      proto.MessageType messageType, Uint8List? groupId) async {
+    if (messageType == proto.MessageType.MT_CAPABILITY_NOTICE) return;
+    final p = myceliumMailbox;
+    if (p == null || channelReceiveAs423 || sharedKeyOff) return;
+    final hex = bytesToHex(recipientUserId);
+    if (hex == identity.userIdHex) return;
+    _skPrekeysOwn(p); // a device added or gone changes bit 32 (§4.6)
+    final value = '$_skOwnCaps/$_skOwnClass';
+    if (_capabilitySentValue(hex) == value) return;
+    String? gid;
+    if (_contacts[hex]?.status != 'accepted') {
+      final pair = p.groupPairOrNull(hex);
+      if (pair == null) return; // neither contact nor group pair: nothing owed
+      final g = groupId == null ? null : bytesToHex(groupId);
+      gid = g != null && pair.groups.contains(g) ? g : pair.groups.firstOrNull;
+      if (gid == null) return;
+    }
+    final underway = _capabilityFirstUnderway[this] ??= {};
+    if (!underway.add(hex)) return; // the notice to it is on its way already
+    try {
+      final ok = await sendToUser(
+        recipientUserId: recipientUserId,
+        messageType: proto.MessageType.MT_CAPABILITY_NOTICE,
+        payload: Uint8List.fromList((proto.CapabilityNotice()
+              ..capabilities = _skOwnCaps
+              ..deviceClass = _skOwnClass)
+            .writeToBuffer()),
+        groupId: gid == null ? null : hexToBytes(gid),
+      );
+      if (ok) _capabilitySent(hex, value);
+      _log.info('capability notice to ${_skShort(hex)} before its first '
+          'delivery: bits $_skOwnCaps${ok ? '' : ' — not handed over'}');
+    } finally {
+      underway.remove(hex);
+    }
   }
 
   // ── The construction (§16.2.1) ────────────────────────────────────────
@@ -302,6 +421,14 @@ extension CleonaServiceSharedKey on CleonaService {
       });
     }
     for (final n in node.neighbourhood.fixedNeighbours) {
+      // R-1 a (S447 E-10): a fixed neighbour whose own `0x25` showed the
+      // keeper capability (desktop, evidenced reachability) — contact or not.
+      // One of 4.2.8/4.2.9 shows nothing and qualifies only as a contact's
+      // desktop below.
+      if (node.keeperShown(n.id)) {
+        add(n.asCardAddress);
+        continue;
+      }
       for (final k in p.contacts) {
         final hex = mycelium.identifierFrom(k.address);
         if (desktop(hex) && deviceOfContact(k, n)) add(n.asCardAddress);
@@ -335,7 +462,8 @@ extension CleonaServiceSharedKey on CleonaService {
     return {
       for (final hex in roles.keys)
         if (hex != identity.userIdHex &&
-            (s.served.contains(hex) || (_skRecords(s.gid) && _skCapable(hex))))
+            (s.served.contains(hex) ||
+                (_skRecords(s.gid) && _skCapableIn(s.gid, hex))))
           hex,
     };
   }
@@ -408,6 +536,9 @@ extension CleonaServiceSharedKey on CleonaService {
       ..on = other.on
       ..served = {...s.served, ...other.served}
       ..authorKeys.addAll(other.authorKeys);
+    // A reader's other device reads from the same directory entry.
+    final dc = other.directoryCounter;
+    if (dc != null && dc > (s.directoryCounter ?? -1)) s.directoryCounter = dc;
     _skSave(s);
   }
 

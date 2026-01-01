@@ -56,8 +56,8 @@
 ///   * NIP-40 `40.md` — tag `expiration`: relays should no longer deliver expired
 ///     events, readers should ignore them.
 ///   * NIP-78 `78.md` — kind 30078, application-specific data with `d` tag.
-/// The same id computation is in `lib/core/rendezvous/nostr_provider.dart`
-/// (`NostrEvent.computeId`). The serialisation is unambiguous here because
+/// The same id computation stood in `lib/core/rendezvous/nostr_provider.dart`
+/// (`NostrEvent.computeId`, deleted S438). The serialisation is unambiguous here because
 /// tags and content are pure ASCII (hex, digits, base64url) — the
 /// escape rules of NIP-01 for special characters never apply.
 library;

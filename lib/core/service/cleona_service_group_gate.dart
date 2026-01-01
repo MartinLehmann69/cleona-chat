@@ -32,6 +32,10 @@ part of 'cleona_service.dart';
 //    the arrival time it came with;
 //  * anything else passes as before.
 //
+// The same store keeps the frames that came before the ROLE they need in a
+// group this device holds (§16.2.2, D-152, `cleona_service_role_wait.dart`):
+// rows with `held`, bounded per sender, tried again in the same pass.
+//
 // BOTH LIVE IN THE IDENTITY'S STORE AND NOWHERE ELSE (§21.4.2). The mark is
 // the identifier, the moment and the membership epoch — no name, no member,
 // no content. A waiting post carries content, so it lies in `messages.db`
@@ -98,6 +102,14 @@ const Set<proto.MessageType> kGroupWaitingKinds = {
   // channel's invitation like a group post for the group's (S407: until then
   // it was dropped as "for unknown channel").
   proto.MessageType.MT_CHANNEL_POST,
+  // §16.2.5 "Joining": the owner sends the new member's keys right after
+  // the invitation, as a separate 1:1 delivery in no guaranteed order. A
+  // key delivery that overtakes the invitation found no owner or admin to
+  // check against, was discarded, and the owner, who counts the member as
+  // given, never sent it again — the member stayed without generation and
+  // certificate (S446, smoke_large_channel section 1). It waits for the
+  // invitation like a post and is then checked against that member state.
+  proto.MessageType.MT_SHARED_KEY,
 };
 
 /// What the gate decided about a frame.
@@ -110,6 +122,12 @@ enum GroupGateVerdict {
 
   /// For a group this device does not hold yet: it waits in the store.
   waits,
+
+  /// Refused for a role this device does not see yet, at the bound of
+  /// waiting frames of its sender (§16.2.2, D-152): not taken and not
+  /// acknowledged — its sender sends it again (§9.3). Only for a frame
+  /// whose delivery-layer receipt was held back (`_roleReceiptLater`).
+  notTaken,
 }
 
 /// The mark of a group this device left.
@@ -323,7 +341,15 @@ extension GroupGateOps on CleonaService {
   /// §21.5.4 buffers posts "without a count limit", and the age bound is
   /// the group conversation's auto-delete timer once the group is held
   /// (§21.5.3) — nothing bounds what waits.
-  bool _groupWaitingPut(String gid, HarvestEvent event) {
+  ///
+  /// [named]: the frame waits for its ROLE in a group this device holds
+  /// (§16.2.2, D-152), naming this epoch — the row carries `held` and
+  /// `named` (`cleona_service_role_wait.dart`; a build before D-152 reads
+  /// the row by its other fields and ignores both).
+  /// [own]: a copy another own device mirrored (§14.7) — it never counts
+  /// against the bound (row field `own`).
+  bool _groupWaitingPut(String gid, HarvestEvent event,
+      {int? named, bool own = false}) {
     final bytes = event.payload.length;
     final id = bytesToHex(event.messageId);
     final roster = event.rosterVersion;
@@ -351,6 +377,9 @@ extension GroupGateOps on CleonaService {
             if (event.afterFile != null) 'after': bytesToHex(event.afterFile!),
             if (event.postId != null) 'post': bytesToHex(event.postId!),
             'receipt': ?receipt,
+            if (named != null) 'held': true,
+            'named': ?named,
+            if (named != null && own) 'own': true,
           });
       return true;
     } catch (e) {
@@ -379,6 +408,9 @@ extension GroupGateOps on CleonaService {
   /// pass runs (a waiting frame that was itself a member state) asks the
   /// running pass for one more round instead of nesting.
   void _groupWaitingApply(String gid) {
+    // A newer member state may make this identity an owner or admin that
+    // already holds `W_g` (§16.2.5): it certifies its author key now.
+    _skMemberStateTaken(gid);
     if (_groupWaitingApplying != null) {
       if (_groupWaitingApplying == gid) _groupWaitingAgain = true;
       return;
@@ -418,21 +450,32 @@ extension GroupGateOps on CleonaService {
         final receipt = rows[key]!['receipt'];
         if (receipt is String) _bulkReceiptsHeld[w!.messageId] = receipt;
         _groupWaitingRefused = false;
+        // D-152: a row that waits for its role, not for its invitation.
+        _groupWaitingRowHeld = rows[key]!['held'] == true;
         try {
-          _applicationEventDispatch(event, wasDirect: false);
-          if (!_groupWaitingRefused) {
-            _fileOrderReceived(event);
-            applied++;
+          // §16.2.2: the announcement mode is checked as for a frame that
+          // arrives now (`handleApplicationFrame`) — a waiting member's
+          // post must not pass it (S447 V-1, side finding N-1).
+          if (!_groupAnnouncementRefuses(event)) {
+            _applicationEventDispatch(event, wasDirect: false);
+            if (!_groupWaitingRefused) {
+              _fileOrderReceived(event);
+              applied++;
+            }
           }
         } catch (e) {
           _log.warn('${event.type.name} that waited for the group '
               '${_short(gid)} could not be applied: $e');
+        } finally {
+          _groupWaitingRowHeld = false;
         }
         if (_groupWaitingRefused) {
           _groupWaitingRefused = false;
           kept++;
           if (receipt is String) _bulkReceiptsHeld.remove(w!.messageId);
-          continue; // stays for the next member state (D-129 b)
+          // Stays for the next member state: D-129 (b), or D-152 while it
+          // names a newer epoch than this device holds.
+          continue;
         }
       }
       try {
@@ -442,17 +485,14 @@ extension GroupGateOps on CleonaService {
       }
     }
     _log.event('GROUP ${_short(gid)} is held: $applied of ${keys.length} '
-        'frame(s) that waited for the invitation applied, $kept refused by '
-        'the authority gate and kept for a newer member state (§16.2.2)');
+        'waiting frame(s) applied, $kept refused by the authority gate or '
+        'the right to post and kept for a newer member state (§16.2.2)');
     return kept;
   }
 
-  /// The authority gate of §16.2.2 refused a frame of [gid]. While the
-  /// waiting frames of [gid] are applied, that frame stays waiting
-  /// (D-129 b); a frame that arrives now is discarded as before.
-  void _groupAuthorityRefused(String gid) {
-    if (_groupWaitingApplying == gid) _groupWaitingRefused = true;
-  }
+  // The authority gate of §16.2.2 refusing a frame — here stood
+  // `_groupAuthorityRefused(gid)` (D-129 b): the one rule for every check
+  // place is `_roleRefused` (`cleona_service_role_wait.dart`, D-152).
 
   /// The frame a waiting row was made from, or `null` if the row cannot be
   /// read.

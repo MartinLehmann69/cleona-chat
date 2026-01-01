@@ -14,6 +14,8 @@ import 'package:meta/meta.dart';
 import 'package:cleona/core/archive/archive_config.dart';
 import 'package:cleona/core/archive/sftp_dart_transport.dart';
 import 'package:cleona/core/archive/share_identity.dart';
+import 'package:cleona/core/archive/smb_mobile.dart';
+import 'package:cleona/core/archive/smb_windows.dart';
 import 'package:cleona/core/media/transient_files.dart';
 import 'package:cleona/core/platform/process_runner.dart';
 
@@ -194,17 +196,29 @@ abstract class ArchiveTransport {
   /// Both share the identity's pin file; how a pin written by one is held
   /// by the other: `upgradeFingerprintPins`. [mobile] overrides the
   /// platform check (probes).
+  ///
+  /// SMB (owner S436 E-9): on Windows the SMB client of Windows itself
+  /// ([WindowsSmbTransport]: login through `mpr.dll`, files through the
+  /// UNC path) — Windows ships no `smbclient`; on Android and iOS libsmb2,
+  /// built by Cleona itself ([MobileSmbTransport], owner S437 E-6 "3 b");
+  /// on Linux and macOS the `smbclient` program ([SmbTransport]). [windows]
+  /// and [mobile] override the platform check (probes).
   static ArchiveTransport forProtocol(ArchiveProtocol protocol,
       {required String profileDir,
       String? Function()? sftpClientKey,
       bool sftpPassword = false,
-      bool? mobile}) {
+      bool? mobile,
+      bool? windows}) {
     final tempDir = TransientFiles.directoryIn(profileDir).path;
+    final isMobile = mobile ?? (Platform.isAndroid || Platform.isIOS);
     switch (protocol) {
       case ArchiveProtocol.smb:
+        if (windows ?? Platform.isWindows) {
+          return WindowsSmbTransport(profileDir: profileDir);
+        }
+        if (isMobile) return MobileSmbTransport(profileDir: profileDir);
         return SmbTransport(tempDir: tempDir);
       case ArchiveProtocol.sftp:
-        final isMobile = mobile ?? (Platform.isAndroid || Platform.isIOS);
         if (isMobile || sftpPassword) {
           return DartSftpTransport(
               knownHostsFile: archiveKnownHostsPath(profileDir),
@@ -281,6 +295,19 @@ Future<({bool reachable, ShareIdentityState? identity})> testArchiveConnection(
 /// attempt (user name, NTLMv2 response — attackable offline), and a machine
 /// that relays to the real share passes. The marker is checked once per run
 /// and per retrieval, not per smbclient call.
+///
+/// ── WHERE IT WRITES (S436 finding 1b, owner S437 E-8) ──────────────────
+///
+/// The configured path is split by [parseSmbTarget] (the same function as
+/// the Windows way): the first segment is the share, the rest the folder.
+/// The folder is the prefix of EVERY remote path — marker, upload with its
+/// mkdir chain and `cd`, download, stat, delete, list, reachability — so
+/// marker and media lie in `//host/share/folder/…`, not in the share root.
+/// A leading `/` (as in the hint of the path field) and a full address
+/// `smb://host/share/folder` are accepted. A port other than the default
+/// goes to `smbclient` as `-p <port>`. A setting that cannot be used does
+/// not throw in [connect]: the marker probe answers "unavailable" with the
+/// reason, [testConnectivity] `false`, every file operation throws.
 class SmbTransport extends ArchiveTransport {
   SmbTransport({required this.tempDir, ArchiveProcessRun? run})
       : _run = run ?? _defaultRun;
@@ -288,13 +315,16 @@ class SmbTransport extends ArchiveTransport {
   /// Where the files `smbclient` reads and writes lie ([_transientFile]).
   final String tempDir;
   final ArchiveProcessRun _run;
-  String _host = '';
-  String _basePath = '';
+  SmbTarget? _target;
+  String? _configError;
   String? _username;
   String? _password;
 
   @override
   ArchiveProtocol get protocol => ArchiveProtocol.smb;
+
+  /// The parsed target, `null` when the setting cannot be used.
+  SmbTarget? get target => _target;
 
   @override
   Future<void> connect({
@@ -304,8 +334,13 @@ class SmbTransport extends ArchiveTransport {
     String? password,
     int? port,
   }) async {
-    _host = host;
-    _basePath = path.endsWith('/') ? path : '$path/';
+    _target = null;
+    _configError = null;
+    try {
+      _target = parseSmbTarget(host, path, port: port, smbclient: true);
+    } on ArchiveTransportException catch (e) {
+      _configError = e.message;
+    }
     _username = username;
     _password = password;
   }
@@ -315,8 +350,36 @@ class SmbTransport extends ArchiveTransport {
     // SMB: Stateless CLI-based, nothing to disconnect.
   }
 
-  List<String> _smbArgs(String share, String commands) => [
-        '//$_host/$share',
+  SmbTarget _requireTarget(String op) {
+    final t = _target;
+    if (t == null) {
+      throw ArchiveTransportException(
+          'SMB $op: ${_configError ?? 'not connected'}');
+    }
+    return t;
+  }
+
+  /// [rel] (relative to the configured folder) as a path inside the share.
+  String _remote(SmbTarget t, String rel) {
+    final folder = t.folderPath;
+    if (folder.isEmpty) return rel;
+    if (rel.isEmpty) return folder;
+    return '$folder/$rel';
+  }
+
+  /// `mkdir` for every step of [dir] (a path inside the share).
+  static void _mkdirChain(StringBuffer commands, String dir) {
+    var current = '';
+    for (final part in dir.split('/')) {
+      if (part.isEmpty) continue;
+      current = current.isEmpty ? part : '$current/$part';
+      commands.writeln('mkdir "$current"');
+    }
+  }
+
+  List<String> _smbArgs(SmbTarget t, String commands) => [
+        '//${t.host}/${t.share}',
+        if (t.port != null) ...['-p', '${t.port}'],
         if (_username != null) ...['-U', _username!],
         '-N',
         '-c',
@@ -331,11 +394,11 @@ class SmbTransport extends ArchiveTransport {
 
   /// Reads the marker: its hex, `''` when the share says it is not there,
   /// `null` when the share could not be asked (login, reachability).
-  Future<String?> _readMarker(String share) async {
+  Future<String?> _readMarker(SmbTarget t) async {
     final tmp = _tmp('id');
     try {
       final r = await _run('smbclient',
-          _smbArgs(share, 'get "$kShareMarkerPath" "${tmp.path}"'),
+          _smbArgs(t, 'get "${_remote(t, kShareMarkerPath)}" "${tmp.path}"'),
           environment: _smbEnv, timeout: ArchiveTransport.kMetadataTimeout);
       if (r == null) return null;
       if (r.exitCode == 0 && tmp.existsSync()) {
@@ -357,8 +420,12 @@ class SmbTransport extends ArchiveTransport {
 
   @override
   Future<ShareIdentityProbe> probeIdentity({required String? pinned}) async {
-    final share = _basePath.split('/').first;
-    final found = await _readMarker(share);
+    final t = _target;
+    if (t == null) {
+      return ShareIdentityProbe.unavailable(
+          _configError ?? 'SMB: not connected');
+    }
+    final found = await _readMarker(t);
     if (found == null) {
       return const ShareIdentityProbe.unavailable(
           'SMB share did not answer the marker read');
@@ -375,16 +442,21 @@ class SmbTransport extends ArchiveTransport {
     try {
       tmp.writeAsBytesSync(
           List<int>.generate(kShareMarkerBytes, (_) => rnd.nextInt(256)));
-      final dir = kShareMarkerPath.substring(0, kShareMarkerPath.indexOf('/'));
-      await _run('smbclient', _smbArgs(share, 'mkdir "$dir"'),
+      // The marker folder and, on first use, the configured folder itself.
+      final mkdirs = StringBuffer();
+      _mkdirChain(
+          mkdirs,
+          _remote(t,
+              kShareMarkerPath.substring(0, kShareMarkerPath.indexOf('/'))));
+      await _run('smbclient', _smbArgs(t, mkdirs.toString()),
           environment: _smbEnv, timeout: ArchiveTransport.kMetadataTimeout);
       await _run('smbclient',
-          _smbArgs(share, 'put "${tmp.path}" "$kShareMarkerPath"'),
+          _smbArgs(t, 'put "${tmp.path}" "${_remote(t, kShareMarkerPath)}"'),
           environment: _smbEnv, timeout: ArchiveTransport.kMetadataTimeout);
     } finally {
       if (tmp.existsSync()) tmp.deleteSync();
     }
-    final back = await _readMarker(share);
+    final back = await _readMarker(t);
     if (back == null || back.isEmpty) {
       return const ShareIdentityProbe.unavailable(
           'SMB marker could not be written');
@@ -395,16 +467,16 @@ class SmbTransport extends ArchiveTransport {
   @override
   Future<bool> testConnectivity({Duration? timeout}) async {
     final effectiveTimeout = timeout ?? ArchiveTransport.kProbeTimeout;
+    final t = _target;
+    if (t == null) return false;
     try {
+      // With a folder: is the configured folder there (as the Windows way
+      // checks the base directory); without one: the share root answers.
+      final folder = t.folderPath;
       final result = await _run(
         'smbclient',
-        [
-          '//$_host/${_basePath.split('/').first}',
-          '-N', // No password prompt
-          if (_username != null) ...['-U', _username!],
-          '-c', 'ls',
-        ],
-        environment: _password != null ? {'PASSWD': _password!} : null,
+        _smbArgs(t, folder.isEmpty ? 'ls' : 'ls "$folder"'),
+        environment: _smbEnv,
         timeout: effectiveTimeout,
       );
       // null = deadline expired (child was killed) or start failed.
@@ -421,13 +493,13 @@ class SmbTransport extends ArchiveTransport {
     ProgressCallback? onProgress,
   }) async {
     requireIdentity('SMB upload');
+    final t = _requireTarget('upload');
     final tmpFile = _transientFile(
         tempDir, 'cleona_upload_${DateTime.now().millisecondsSinceEpoch}');
     try {
       await tmpFile.writeAsBytes(data);
       onProgress?.call(0, data.length);
 
-      final share = _basePath.split('/').first;
       final dirPath = remotePath.contains('/')
           ? remotePath.substring(0, remotePath.lastIndexOf('/'))
           : '';
@@ -435,30 +507,20 @@ class SmbTransport extends ArchiveTransport {
           ? remotePath.substring(remotePath.lastIndexOf('/') + 1)
           : remotePath;
 
+      // The directory inside the share: configured folder + dirPath.
+      final dir = _remote(t, dirPath);
       final commands = StringBuffer();
-      if (dirPath.isNotEmpty) {
-        // Create directories recursively
-        final parts = dirPath.split('/');
-        var current = '';
-        for (final part in parts) {
-          if (part.isEmpty) continue;
-          current = current.isEmpty ? part : '$current/$part';
-          commands.writeln('mkdir "$current"');
-        }
-        commands.writeln('cd "$dirPath"');
+      if (dir.isNotEmpty) {
+        _mkdirChain(commands, dir);
+        commands.writeln('cd "$dir"');
       }
       commands.writeln('put "${tmpFile.path}" "$fileName"');
 
       final deadline = ArchiveTransport.transferTimeout(data.length);
       final result = await _run(
         'smbclient',
-        [
-          '//$_host/$share',
-          if (_username != null) ...['-U', _username!],
-          '-N',
-          '-c', commands.toString(),
-        ],
-        environment: _password != null ? {'PASSWD': _password!} : null,
+        _smbArgs(t, commands.toString()),
+        environment: _smbEnv,
         timeout: deadline,
       );
 
@@ -481,20 +543,15 @@ class SmbTransport extends ArchiveTransport {
     ProgressCallback? onProgress,
   }) async {
     requireIdentity('SMB download');
+    final t = _requireTarget('download');
     final tmpFile = _transientFile(
         tempDir, 'cleona_download_${DateTime.now().millisecondsSinceEpoch}');
     try {
-      final share = _basePath.split('/').first;
       final deadline = ArchiveTransport.downloadTimeout;
       final result = await _run(
         'smbclient',
-        [
-          '//$_host/$share',
-          if (_username != null) ...['-U', _username!],
-          '-N',
-          '-c', 'get "$remotePath" "${tmpFile.path}"',
-        ],
-        environment: _password != null ? {'PASSWD': _password!} : null,
+        _smbArgs(t, 'get "${_remote(t, remotePath)}" "${tmpFile.path}"'),
+        environment: _smbEnv,
         timeout: deadline,
       );
 
@@ -517,22 +574,16 @@ class SmbTransport extends ArchiveTransport {
   @override
   Future<void> createDirectory(String remotePath) async {
     requireIdentity('SMB mkdir');
-    final share = _basePath.split('/').first;
-    final parts = remotePath.split('/');
+    final t = _requireTarget('mkdir');
     final commands = StringBuffer();
-    var current = '';
-    for (final part in parts) {
-      if (part.isEmpty) continue;
-      current = current.isEmpty ? part : '$current/$part';
-      commands.writeln('mkdir "$current"');
-    }
+    _mkdirChain(commands, _remote(t, remotePath));
 
     // null (deadline) is treated like an exit code != 0: the caller
     // learns of the failure at the next put/ls, just as before.
     await _run(
       'smbclient',
-      ['//$_host/$share', if (_username != null) ...['-U', _username!], '-N', '-c', commands.toString()],
-      environment: _password != null ? {'PASSWD': _password!} : null,
+      _smbArgs(t, commands.toString()),
+      environment: _smbEnv,
       timeout: ArchiveTransport.kMetadataTimeout,
     );
   }
@@ -540,11 +591,11 @@ class SmbTransport extends ArchiveTransport {
   @override
   Future<bool> fileExists(String remotePath) async {
     requireIdentity('SMB stat');
-    final share = _basePath.split('/').first;
+    final t = _requireTarget('stat');
     final result = await _run(
       'smbclient',
-      ['//$_host/$share', if (_username != null) ...['-U', _username!], '-N', '-c', 'ls "$remotePath"'],
-      environment: _password != null ? {'PASSWD': _password!} : null,
+      _smbArgs(t, 'ls "${_remote(t, remotePath)}"'),
+      environment: _smbEnv,
       timeout: ArchiveTransport.kMetadataTimeout,
     );
     if (result == null) return false; // Deadline == "not demonstrably there"
@@ -554,11 +605,11 @@ class SmbTransport extends ArchiveTransport {
   @override
   Future<void> deleteFile(String remotePath) async {
     requireIdentity('SMB delete');
-    final share = _basePath.split('/').first;
+    final t = _requireTarget('delete');
     await _run(
       'smbclient',
-      ['//$_host/$share', if (_username != null) ...['-U', _username!], '-N', '-c', 'rm "$remotePath"'],
-      environment: _password != null ? {'PASSWD': _password!} : null,
+      _smbArgs(t, 'rm "${_remote(t, remotePath)}"'),
+      environment: _smbEnv,
       timeout: ArchiveTransport.kMetadataTimeout,
     );
   }
@@ -566,11 +617,11 @@ class SmbTransport extends ArchiveTransport {
   @override
   Future<List<String>> listDirectory(String remotePath) async {
     requireIdentity('SMB list');
-    final share = _basePath.split('/').first;
+    final t = _requireTarget('list');
     final result = await _run(
       'smbclient',
-      ['//$_host/$share', if (_username != null) ...['-U', _username!], '-N', '-c', 'ls "$remotePath/*"'],
-      environment: _password != null ? {'PASSWD': _password!} : null,
+      _smbArgs(t, 'ls "${_remote(t, remotePath)}/*"'),
+      environment: _smbEnv,
       timeout: ArchiveTransport.kMetadataTimeout,
     );
     if (result == null || result.exitCode != 0) return [];

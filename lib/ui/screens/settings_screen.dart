@@ -9,7 +9,6 @@ import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/identity/identity_manager.dart';
 import 'package:cleona/core/crypto/keyring_service.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
-import 'package:cleona/core/recovery/legacy_guardian_state.dart';
 import 'package:printing/printing.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -24,6 +23,10 @@ import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/archive/archive_config.dart';
 import 'package:cleona/core/archive/archive_network.dart';
 import 'package:cleona/core/archive/share_identity.dart';
+import 'package:cleona/core/archive/archive_transport.dart'
+    show ArchiveTransportException;
+import 'package:cleona/core/archive/smb_windows.dart'
+    show SmbHostConflictException, isSmbAddress, resolveSmbAddress;
 import 'package:cleona/core/service/bulk_cache_setting.dart'
     show bulkCacheDefaultMb, kBulkCacheTiersMb;
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -452,7 +455,7 @@ class SettingsScreen extends StatelessWidget {
               // NEXT TO the phrase, not in a separate group:
               // until S361 the group was called "Social Recovery" and offered a
               // set-up path that no longer exists (gap G-8).
-              _SocialRecoveryLimitTile(service: service),
+              const _SocialRecoveryLimitTile(),
             ],
           ),
 
@@ -597,59 +600,25 @@ class SettingsScreen extends StatelessWidget {
 /// display." The tile is this notice; it is deliberately not
 /// tappable, because there is nothing to do.
 ///
-/// THREE STATES, NOT TWO. Additionally it is measured whether legacy stores
-/// still lie on THIS device
-/// (`lib/core/recovery/legacy_guardian_state.dart:36-48`). `present`
-/// warns, `unknown` says "cannot be determined", `none` stays silent. The
-/// expensive direction — presenting the user a "you have nothing" where the
-/// state is open — thus no longer occurs.
+/// NO TRACE CHECK ANY MORE (S438, inventory W3 C7). Until then the tile
+/// also measured whether guardian stores from before the CUT lay on this
+/// device. Nothing has written them since the CUT (31.08.2026), the key
+/// rotation stopped carrying them on 05.09.2026 (`73dea4f35`), and a
+/// profile that holds them is wiped at first start
+/// (`FirstStartWipe.baseEvidenceFiles`). No profile a 4.2 build loads
+/// can carry one.
 class _SocialRecoveryLimitTile extends StatelessWidget {
-  final ICleonaService service;
-  const _SocialRecoveryLimitTile({required this.service});
+  const _SocialRecoveryLimitTile();
 
   @override
   Widget build(BuildContext context) {
     final locale = AppLocale.read(context);
     final scheme = Theme.of(context).colorScheme;
-    // `profileDir` is available in both process kinds: in `CleonaService`
-    // from the `ServiceContext`, in the `IpcClient` from the daemon's
-    // snapshot (`service_interface.dart:106-114`). Daemon and GUI run
-    // on the same machine (Unix socket or 127.0.0.1), so the directory
-    // is readable. Where not, the measurement reports `unknown` — and exactly
-    // that is then shown.
-    final deposit = LegacyGuardianDeposit.probe(service.profileDir);
-
-    final notes = <String>[];
-    if (deposit.ownGuardians == LegacyGuardianTrace.present) {
-      notes.add(locale.get('social_recovery_legacy_found'));
-    } else if (deposit.ownGuardians == LegacyGuardianTrace.unknown) {
-      notes.add(locale.get('social_recovery_legacy_unknown'));
-    }
-    if (deposit.heldShares == LegacyGuardianTrace.present) {
-      notes.add(locale.get('social_recovery_legacy_shares'));
-    }
-
     return ListTile(
       leading: Icon(Icons.info_outline, color: scheme.onSurfaceVariant),
       title: Text(locale.get('social_recovery_gone_title')),
       isThreeLine: true,
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(locale.get('social_recovery_gone_body')),
-          for (final note in notes) ...[
-            const SizedBox(height: 6),
-            Text(
-              note,
-              style: TextStyle(
-                color: scheme.error,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ],
-      ),
+      subtitle: Text(locale.get('social_recovery_gone_body')),
     );
   }
 }
@@ -817,6 +786,9 @@ class _ArchiveSettingsState extends State<ArchiveSettingsScreen> {
   final TextEditingController _tier3Controller = TextEditingController();
   String? _tierError;
   String? _connectionTestResult;
+
+  /// Why the typed SMB address was not taken ([_submitPath]), or `null`.
+  String? _pathError;
 
   /// Share identity and "only in this network" as the SERVICE sees them
   /// (§21.6, S394) — via `archive_status` on the desktop, in-process on
@@ -1083,6 +1055,41 @@ class _ArchiveSettingsState extends State<ArchiveSettingsScreen> {
     );
   }
 
+  /// The path field submitted. With SMB it may carry a full address
+  /// `smb://host[:port]/share/folder` (owner S437 E-8): it is split into
+  /// host, `share/folder` and port ([resolveSmbAddress]) and stored as
+  /// such — the host only when the host field is empty or names the same
+  /// host; another host leaves the setting unchanged and says why.
+  void _submitPath(String value) {
+    final v = value.trim();
+    if (_config.defaultProtocol != ArchiveProtocol.smb || !isSmbAddress(v)) {
+      setState(() => _pathError = null);
+      _updateConfig((_) => _copyConfig(archivePath: v));
+      return;
+    }
+    final locale = AppLocale.read(context);
+    final ({String host, String path, int? port}) r;
+    try {
+      r = resolveSmbAddress(_hostController.text, v,
+          port: int.tryParse(_portController.text.trim()));
+    } on SmbHostConflictException catch (e) {
+      setState(() => _pathError = locale
+          .get('archive_smb_address_host_mismatch')
+          .replaceAll('{address}', e.addressHost)
+          .replaceAll('{host}', e.hostField));
+      return;
+    } on ArchiveTransportException {
+      setState(() => _pathError = locale.get('archive_smb_address_invalid'));
+      return;
+    }
+    _hostController.text = r.host;
+    _pathController.text = r.path;
+    if (r.port != null) _portController.text = '${r.port}';
+    setState(() => _pathError = null);
+    _updateConfig((_) => _copyConfig(
+        archiveHost: r.host, archivePath: r.path, archivePort: r.port));
+  }
+
   /// Tests the STORED setting where the password lies — in the service
   /// (on Linux/Windows the daemon, `archive_test_connection`).
   Future<void> _testConnection() async {
@@ -1285,8 +1292,10 @@ class _ArchiveSettingsState extends State<ArchiveSettingsScreen> {
                   prefixIcon: const Icon(Icons.folder),
                   labelText: locale.get('archive_path'),
                   hintText: '/share/cleona-archive',
+                  errorText: _pathError,
+                  errorMaxLines: 3,
                 ),
-                onSubmitted: (v) => _updateConfig((_) => _copyConfig(archivePath: v.trim())),
+                onSubmitted: _submitPath,
               ),
               const SizedBox(height: 8),
               TextField(
@@ -1432,7 +1441,7 @@ class _ArchiveSettingsState extends State<ArchiveSettingsScreen> {
                     controller: _tier1Controller,
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(suffixText: locale.get('days'), isDense: true),
+                    decoration: const InputDecoration(isDense: true),
                     onSubmitted: (_) => _applyTierBoundaries(),
                     onEditingComplete: _applyTierBoundaries,
                   ),
@@ -1447,7 +1456,7 @@ class _ArchiveSettingsState extends State<ArchiveSettingsScreen> {
                     controller: _tier2Controller,
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(suffixText: locale.get('days'), isDense: true),
+                    decoration: const InputDecoration(isDense: true),
                     onSubmitted: (_) => _applyTierBoundaries(),
                     onEditingComplete: _applyTierBoundaries,
                   ),
@@ -1462,7 +1471,7 @@ class _ArchiveSettingsState extends State<ArchiveSettingsScreen> {
                     controller: _tier3Controller,
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(suffixText: locale.get('days'), isDense: true),
+                    decoration: const InputDecoration(isDense: true),
                     onSubmitted: (_) => _applyTierBoundaries(),
                     onEditingComplete: _applyTierBoundaries,
                   ),
@@ -1578,11 +1587,11 @@ class _TranscriptionSettingsState extends State<TranscriptionSettingsScreen> {
                 ListTile(
                   leading: const Icon(Icons.timer),
                   title: Text(locale.get('transcription_retention')),
-                  subtitle: Text('$_retentionDays ${locale.get("days")}'),
+                  subtitle: Text(locale.tr('unit_days_short', {'count': '$_retentionDays'})),
                   trailing: DropdownButton<int>(
                     value: _retentionDays,
                     items: [7, 14, 30, 60, 90].map((d) =>
-                      DropdownMenuItem(value: d, child: Text('$d ${locale.get("days")}'))
+                      DropdownMenuItem(value: d, child: Text(locale.tr('unit_days_short', {'count': '$d'})))
                     ).toList(),
                     onChanged: (v) {
                       if (v != null) {
@@ -2140,6 +2149,19 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                       }
                     : null,
               ),
+              // §22.8 "A reaction" (S437 E-4 K-4): one switch for every
+              // conversation, on by default, held on every own device.
+              SwitchListTile(
+                key: const Key('reaction_notify_switch'),
+                secondary: const Icon(Icons.add_reaction_outlined),
+                title: Text(locale.get('notification_reaction_switch')),
+                subtitle: Text(locale.get('notification_reaction_switch_hint')),
+                value: _settings.reactionNotify,
+                onChanged: (v) {
+                  _settings.reactionNotify = v;
+                  _save();
+                },
+              ),
             ],
           ),
           FormGroup(
@@ -2488,21 +2510,36 @@ class _PortMappingTileState extends State<_PortMappingTile> {
   Widget build(BuildContext context) {
     final locale = AppLocale.read(context);
     final on = widget.service.portMappingEnabled;
-    return SwitchListTile(
-      key: const ValueKey('switch-port-mapping'),
-      secondary: const Icon(Icons.router),
-      title: Text(
-        '${locale.get('port_mapping_title')} — '
-        '${locale.get(on ? 'datasaver_state_on' : 'datasaver_state_off')}',
-      ),
-      subtitle: Text(locale.get('port_mapping_consequence')),
-      value: on,
-      onChanged: (v) async {
-        final ok = await widget.service.setPortMappingEnabled(v);
-        if (!mounted) return;
-        setState(() {});
-        if (!ok && context.mounted) _refused(context);
-      },
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SwitchListTile(
+          key: const ValueKey('switch-port-mapping'),
+          secondary: const Icon(Icons.router),
+          title: Text(
+            '${locale.get('port_mapping_title')} — '
+            '${locale.get(on ? 'datasaver_state_on' : 'datasaver_state_off')}',
+          ),
+          subtitle: Text(locale.get('port_mapping_consequence')),
+          value: on,
+          onChanged: (v) async {
+            final ok = await widget.service.setPortMappingEnabled(v);
+            if (!mounted) return;
+            setState(() {});
+            if (!ok && context.mounted) _refused(context);
+          },
+        ),
+        // §25.9 (S440 F13, owner E-3 "6c"): the place of the action — the
+        // assistant opens from the switch "router mapping"; opening it by
+        // hand lifts an earlier "later"/"never" (`requestNatWizard`).
+        ListTile(
+          key: const ValueKey('settings-open-nat-wizard'),
+          leading: const SizedBox(width: 24),
+          title: Text(locale.get('nat_wizard_open')),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: widget.service.requestNatWizard,
+        ),
+      ],
     );
   }
 }

@@ -25,13 +25,17 @@ library;
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/card_address.dart' show CardAddress;
+import 'package:mycelium/durable_appendix.dart';
 import 'package:mycelium/durable_ask.dart';
+import 'package:mycelium/durable_attestation.dart';
 import 'package:mycelium/durable_fetch.dart' show DurableSend, nodeKey;
 import 'package:mycelium/durable_packets.dart';
 import 'package:mycelium/durable_proof.dart';
 import 'package:mycelium/durable_stock.dart';
 import 'package:mycelium/durable_trace.dart';
+import 'package:mycelium/silence.dart' show Silence;
 
 /// Holders a deposit goes to (§16.7).
 const int kDepositHolders = 3;
@@ -69,14 +73,36 @@ class DurableDeposit {
   final bool Function(String node) _isContact;
   final DurableSend _send;
 
+  /// The node's silence rule (§11.3a, `node_silence.dart`).
+  final Silence _silence;
+
+  /// Whether a holder has shown the capability: only then does its silence
+  /// count against its address — an older 4.2 version discards `0x90`
+  /// without an answer (§16.0 "Older 4.2 versions", D-21).
+  final bool Function(String node) _capable;
+
   /// A holder answered (`true`) or was reached and stayed silent (`false`) —
   /// the node's capability memory (`durable_node.dart`). A holder the
   /// deposit never reached is not reported (S420, BL-2): unreachable says
   /// nothing about the capability, and the next edge asks it again.
   final void Function(CardAddress holder, bool answered) onHolder;
 
+  /// A holder answered `0x94` — for a channel with its own capability the
+  /// node's per-channel memory (`durable_channel_capability.dart`, S442 B1).
+  final void Function(CardAddress holder)? onNotHeld;
+
   /// The node's report, for the success lines (`durable_trace.dart`).
   final void Function(String)? report;
+
+  /// In the moderation channel (§16.0 "The attestation"): the stock that
+  /// lends the attestations the object carries to each `0x90` and takes the
+  /// holder's attestation of each `0x99`; `null` — none carried, none kept.
+  final DurableAttesting? attesting;
+
+  /// In the moderation channel: the stock that lends the appendix the
+  /// object carries to each `0x90` (§16.5 renewal, §16.3 name origin;
+  /// `durable_appendix.dart`); `null` — none carried.
+  final DurableAppendix? appendix;
   final StreamController<DepositEvent> _events = StreamController();
   final Map<String, DurableAsk> _asks = {};
   final Set<String> _acked = {};
@@ -86,11 +112,18 @@ class DurableDeposit {
   DurableDeposit(this.channel, this.object, this._candidates,
       {required bool Function(String node) isContact,
       required DurableSend send,
+      required Silence silence,
+      required bool Function(String node) capable,
       required this.onHolder,
-      this.report})
+      this.onNotHeld,
+      this.report,
+      this.attesting,
+      this.appendix})
       : hash = DurableId.of(channel, object).hash,
         _isContact = isContact,
-        _send = send;
+        _send = send,
+        _silence = silence,
+        _capable = capable;
 
   Stream<DepositEvent> get events => _events.stream;
 
@@ -115,21 +148,50 @@ class DurableDeposit {
 
   void _ask(CardAddress holder) {
     final k = nodeKey(holder);
-    final ask = DurableAsk(
-        () => _send(depositPacket(channel, _proof!, object), holder),
-        (why, reached) => _failed(holder, why, reached: reached));
+    final ask = DurableAsk(_silence, holder,
+        () => _send(depositPacket(channel, _proof!, _carried()), holder),
+        (why, reached) => _failed(holder, why, reached: reached),
+        evidence: _capable(k),
+        what: 'durable deposit 0x90');
     _asks[k] = ask;
     ask.start();
   }
 
-  /// `0x91` or `0x94` from [from].
+  /// The object part of a `0x90`: in the moderation channel the signed
+  /// object behind the attestations it carries now (§16.0) and its
+  /// appendix, if it has one (§16.5, §16.3).
+  Uint8List _carried() => durableCarriesAttestations(channel)
+      ? attestationEnvelope(
+          attesting?.attestationsOf(DurableId(channel, 0, 0, hash)) ?? const [],
+          object,
+          appendix: appendix?.appendixOf(DurableId(channel, 0, 0, hash)))
+      : object;
+
+  late final Uint8List _sha256 = SodiumFFI().sha256(object);
+
+  /// `0x91`, `0x99` or `0x94` from [from]. A `0x99` counts as the receipt
+  /// only when its attestation is for this object and its signature holds
+  /// ("The depositor checks the signature and attaches the attestation").
   void receive(Uint8List p, CardAddress from) {
     final k = nodeKey(from);
     final ask = _asks[k];
     if (ask == null || _over) return;
-    final ok = depositedRead(p);
+    final att = attestedRead(p);
+    if (att != null &&
+        (att.channel != channel ||
+            !att.attestation.isFor(_sha256) ||
+            !att.attestation.verify())) {
+      return;
+    }
+    final ok = depositedRead(p) ??
+        (att == null
+            ? null
+            : (channel: att.channel, hash: att.attestation.identifierHash));
     if (ok != null) {
       if (ok.channel != channel || !_equal(ok.hash, hash)) return;
+      if (att != null) {
+        attesting?.meet(DurableId(channel, 0, 0, hash), [att.attestation]);
+      }
       ask.answered();
       _asks.remove(k);
       onHolder(from, true);
@@ -154,6 +216,7 @@ class DurableDeposit {
     // the stock nor failed — also when it refused the object for a limit
     // (D-123 (10)): the holder stays askable for the next object.
     ask.answered();
+    onNotHeld?.call(from);
     durableTraceDepositRefused(report, hash, channel, from);
     _gone(k, 'not held there (0x94)');
   }

@@ -17,8 +17,8 @@ import 'dart:io';
 /// can build this set without importing this file — and exactly
 /// that is the constraint: the delivery layer gets no import edge
 /// onto the display layer. The same reasoning as for the bare
-/// callbacks on `V41Node.start`, and `smoke_link_io_milestone`
-/// (section 5) guards it.
+/// callbacks on `V41Node.start` (guarded until S438 by
+/// `smoke_link_io_milestone` section 5, deleted with the V4.1 link layer).
 typedef NodeGauges = ({
   // ── Connection ────────────────────────────────────────────────────
   /// Known entry records (`EntryCache.size`).
@@ -258,6 +258,10 @@ class NetworkStats {
   /// rule 4).
   final NeighbourAggregates? neighbourAggregates;
 
+  /// §25.9: what the own router answered (S447). `null` without a host — the
+  /// line is not shown (§25.2 rule 4).
+  final RouterReport? router;
+
   const NetworkStats({
     this.uptime = Duration.zero,
     this.isRunning = false,
@@ -296,12 +300,14 @@ class NetworkStats {
     this.deliveryCounters = false,
     this.neighbours = const [],
     this.neighbourAggregates,
+    this.router,
   });
 
   Map<String, dynamic> toJson() => {
         'neighbours': [for (final n in neighbours) n.toJson()],
         if (neighbourAggregates != null)
           'neighbourAggregates': neighbourAggregates!.toJson(),
+        if (router != null) 'router': router!.toJson(),
         'uptimeSeconds': uptime.inSeconds,
         'isRunning': isRunning,
         'entryRecords': entryRecords,
@@ -410,6 +416,10 @@ class NetworkStats {
           ? null
           : NeighbourAggregates.fromJson(
               json['neighbourAggregates'] as Map<String, dynamic>),
+      router: json['router'] is Map
+          ? RouterReport.fromJson(
+              Map<String, dynamic>.from(json['router'] as Map))
+          : null,
     );
   }
 }
@@ -455,6 +465,98 @@ class NeighbourRow {
         foundBy: json['foundBy'] as String?,
       );
 }
+
+/// What the own router answered at this edge, and what the NAT assistant
+/// needs from it — §25.9 "UPnP/PCP status, router info" (S447 B-2, B-5, B-7).
+///
+/// Read off the host's router mapping and interfaces when someone looks; no
+/// packet of its own (§25.10). New JSON key `router`: the retired keys
+/// `upnpStatus`/`pcpStatus`/`upnpRouterInfo` ([kRetiredStatsJsonKeys]) are
+/// not reused.
+class RouterReport {
+  /// Per family, one of [kRouterAnswerStates].
+  final String ipv4;
+  final String ipv6;
+
+  /// The IPv4 side is evidenced behind CGNAT/DS-Lite
+  /// (`carrierSharedIpv4Evidenced`).
+  final bool carrierNat;
+
+  /// The own IPv4 address in the router's network (`routerFacingIpv4`).
+  final String? lanIpv4;
+
+  /// Manufacturer/model from the UPnP device description already read
+  /// (shape of `UpnpRouterInfo.toJson`), `null` if none was read.
+  final Map<String, String>? routerInfo;
+
+  const RouterReport({
+    this.ipv4 = kRouterNotAsked,
+    this.ipv6 = kRouterNotAsked,
+    this.carrierNat = false,
+    this.lanIpv4,
+    this.routerInfo,
+  });
+
+  /// The router refused for at least one family.
+  bool get refused => ipv4 == kRouterRefused || ipv6 == kRouterRefused;
+
+  Map<String, dynamic> toJson() => {
+        'ipv4': ipv4,
+        'ipv6': ipv6,
+        'carrierNat': carrierNat,
+        if (lanIpv4 != null) 'lanIpv4': lanIpv4,
+        if (routerInfo != null) 'routerInfo': routerInfo,
+      };
+
+  static RouterReport fromJson(Map<String, dynamic> json) {
+    String state(Object? v) =>
+        kRouterAnswerStates.contains(v) ? v as String : kRouterNotAsked;
+    final info = json['routerInfo'];
+    return RouterReport(
+      ipv4: state(json['ipv4']),
+      ipv6: state(json['ipv6']),
+      carrierNat: json['carrierNat'] as bool? ?? false,
+      lanIpv4: json['lanIpv4'] as String?,
+      routerInfo: info is Map
+          ? {
+              for (final e in info.entries)
+                if (e.value is String) '${e.key}': e.value as String,
+            }
+          : null,
+    );
+  }
+}
+
+/// The switch "router mapping" (§12.7) is off — no router is asked.
+const kRouterOff = 'off';
+
+/// Not asked at this edge (the data port was found open, or no edge yet).
+const kRouterNotAsked = 'notAsked';
+
+/// The router granted a mapping (IPv4) or a pinhole (IPv6).
+const kRouterGranted = 'granted';
+
+/// A router answered and refused.
+const kRouterRefused = 'refused';
+
+/// No router answered (no UPnP/IGD, no NAT-PMP/PCP answer).
+const kRouterNoAnswer = 'noAnswer';
+
+/// IPv6: the router reports its IPv6 firewall off — nothing to grant.
+const kRouterFirewallOff = 'firewallOff';
+
+/// IPv6: the device has no global IPv6 address — nothing asked.
+const kRouterNoIpv6 = 'noIpv6';
+
+const kRouterAnswerStates = <String>{
+  kRouterOff,
+  kRouterNotAsked,
+  kRouterGranted,
+  kRouterRefused,
+  kRouterNoAnswer,
+  kRouterFirewallOff,
+  kRouterNoIpv6,
+};
 
 /// The aggregates of §25.7, besides the count of answering neighbours.
 class NeighbourAggregates {
@@ -676,6 +778,12 @@ class NetworkStatsCollector {
     _neighbourAggregates = aggregates;
   }
 
+  /// §25.9 (S447): the router's answer, a state set at every look like the
+  /// neighbours; `null` without a host.
+  RouterReport? _router;
+
+  void noteRouter(RouterReport? report) => _router = report;
+
   /// Periodic callback: nothing left to do. Historically this held
   /// `recordPeerCount` for the time series of the peer number. It
   /// fell on 01.09.2026 (S360) — the quantity itself ("how many peers
@@ -751,6 +859,7 @@ class NetworkStatsCollector {
       deliveryCounters: d != null,
       neighbours: _neighbours,
       neighbourAggregates: _neighbourAggregates,
+      router: _router,
     );
   }
 

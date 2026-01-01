@@ -85,6 +85,8 @@ _whisper_full_default_params*
 _whisper_free_params
 _whisper_params_set_language
 _whisper_params_set_n_threads
+_whisper_print_system_info
+_whisper_print_timings
 
 # libcleona_pow (native PoW)
 _cleona_pow_find_nonce

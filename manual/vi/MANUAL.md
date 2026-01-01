@@ -70,6 +70,12 @@ Cleona có sẵn cho Android, iOS, macOS, Linux và Windows. Trên máy tính v�
 2. Mở tệp trên điện thoại của bạn. Nếu cần, cho phép cài đặt từ nguồn không xác định (Android sẽ tự động hỏi bạn).
 3. Nhấn "Cài đặt" và đợi đến khi quá trình cài đặt hoàn tất.
 
+**Điện thoại Samsung: "Chặn tự động" (Auto Blocker).** Nếu Samsung của bạn báo rằng một ứng dụng không xác định đã bị chặn dù bạn đã cho phép cài đặt, thì Chặn tự động đang được bật. Nó chặn mọi ứng dụng không đến từ Play Store hay Galaxy Store -- cả cập nhật của Cleona. Cách làm như sau:
+1. Mở Cài đặt, rồi "Bảo mật và quyền riêng tư (Security and privacy)", rồi "Chặn tự động (Auto Blocker)" (trên một số phiên bản nằm dưới "Thêm cài đặt bảo mật (More security settings)").
+2. Tắt Chặn tự động.
+3. Cài Cleona hoặc bản cập nhật.
+4. Sau đó bạn có thể bật lại Chặn tự động. Với mỗi bản cập nhật sau này, bạn phải một lần nữa tắt nó trong một lúc.
+
 **iOS:**
 1. Mở liên kết mời TestFlight trên iPhone của bạn.
 2. Nhấn "Cài đặt". TestFlight là cách chính thức của Apple để phân phối ứng dụng beta.
@@ -125,6 +131,54 @@ việc này bằng khóa màn hình của mình.
 ### Thêm liên hệ đầu tiên
 
 Để trò chuyện với ai đó, trước tiên bạn phải thêm người đó làm liên hệ. Có nhiều cách để làm việc này -- tất cả đều được giải thích trong phần tiếp theo.
+
+**Thiết lập mở cổng**
+
+Sau lần khởi động đầu tiên, đáng để nhìn qua bộ định tuyến của bạn. Trên máy tính và trên điện thoại trong WLAN ở nhà, bạn không nên bỏ qua bước này.
+
+*Vì sao?* Tin nhắn của bạn vẫn đến cả khi không mở cổng: Cleona tự dựng mọi kết nối từ thiết bị của bạn, còn tin nhắn gửi cho bạn đi qua các nút láng giềng cố định của bạn. Nhưng khi không mở cổng, không ai có thể liên lạc với bạn trực tiếp từ bên ngoài. Điều đó có hậu quả:
+
+- **Cuộc gọi đến** chỉ chạm được thiết bị có thể liên lạc từ bên ngoài.
+- **Các liên hệ của bạn mất một nút láng giềng đáng tin.** Là nút láng giềng cố định, Cleona ưu tiên các thiết bị của các liên hệ của bạn -- nhưng chỉ những thiết bị có thể liên lạc từ bên ngoài (xem chương 14). Nếu thiết bị của bạn không như vậy, tin nhắn của các liên hệ bạn đi qua các thiết bị khác trong mạng.
+- **Nhóm lớn:** Trong nhóm có hơn 16 thành viên, các máy tính của chủ sở hữu, quản trị viên và thành viên lưu giữ tin nhắn cho tất cả -- nhưng chỉ các máy tính có thể liên lạc từ bên ngoài.
+- **Tệp lớn:** Các phần của tệp lớn của người khác chỉ được một thiết bị có thể liên lạc từ bên ngoài lưu giữ (xem "Bộ nhớ đệm cho media của người khác" ở chương 13).
+- **Pin và dung lượng:** Khi không mở cổng, thiết bị của bạn phải giữ lối đi đến các nút láng giềng của nó luôn mở bằng các gói tin nhỏ -- lúc đầu mỗi 30 giây (IPv4) và mỗi 60 giây (IPv6), cho đến khi Cleona đo được bộ định tuyến của bạn tự giữ lối đi mở trong bao lâu. Nếu cổng của bạn mở từ bên ngoài, các gói tin đó biến mất.
+
+*Ai bị ảnh hưởng đặc biệt:*
+
+- **Máy tính** trong Cleona được coi là các thiết bị chạy liên tục. Mạng dựa vào chúng nhiều nhất: với tư cách nút láng giềng của các liên hệ bạn, trong nhóm lớn và cho tệp lớn. Máy tính không mở cổng không thể gánh bất kỳ việc nào trong đó.
+- **Điện thoại trong WLAN ở nhà** ngồi sau cùng một bộ định tuyến với máy tính của bạn. Khi không mở cổng, chúng không liên lạc được cho cuộc gọi đến và gửi các gói tin giữ lối đi luôn mở.
+- **Điện thoại trong mạng di động:** Ở đây bạn không thể mở gì cả. Trong mạng di động, thường nhiều khách dùng chung một địa chỉ IPv4 (CGNAT); qua đó không ai có thể gọi bạn từ bên ngoài. Nếu gói di động của bạn có IPv6, Cleona tự kiểm tra xem điện thoại của bạn qua đó có thể liên lạc từ bên ngoài hay không. Trong mạng di động, Cleona không tự đề nghị trình hỗ trợ bộ định tuyến.
+
+*Việc Cleona tự làm.* Công tắc "Ánh xạ cổng trên bộ định tuyến (UPnP/NAT-PMP)" trong cài đặt, ở "Mạng", bật ngay từ đầu. Với nó, Cleona nhờ bộ định tuyến của bạn mở cổng ở mỗi lần khởi động và mỗi lần đổi mạng: cho IPv4 một chuyển tiếp, cho IPv6 một ngoại lệ trong tường lửa của bộ định tuyến. Trước đó, Cleona kiểm tra qua một nút láng giềng xem cổng của bạn đã mở từ bên ngoài chưa -- khi đó nó hoàn toàn không hỏi bộ định tuyến. Nếu bộ định tuyến từ chối, Cleona không hỏi lại cho đến lần khởi động hoặc đổi mạng kế tiếp.
+
+Nếu thiết bị của bạn không nhận được mở cổng theo cách đó và cũng chưa ai khác liên lạc với bạn từ bên ngoài, Cleona mở một lần sau khi khởi động cửa sổ "Trở nên truy cập được từ bên ngoài" -- nhiều nhất một lần mỗi lần khởi động, không bao giờ trong mạng di động, và không trong khi bạn chọn "Nhắc sau" (7 ngày) hoặc "Không hiển thị nữa". Nó cho bạn thấy "Cổng" và "IP cục bộ" của thiết bị bạn, trên máy tính thêm một mã QR. Với "Hiển thị hướng dẫn", bạn chọn model bộ định tuyến của mình (ví dụ FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche Glasfaser hoặc "Kiểu khác") và chạm "Tiếp tục". Bạn nhận được các bước cho đúng bộ định tuyến đó, các giá trị cần nhập và một phần riêng "Với IPv6 (vd. DS-Lite)".
+
+Trình hỗ trợ bạn có thể tự mở bất cứ lúc nào qua "Thiết lập bộ định tuyến":
+
+- trong **Thống kê mạng** (biểu tượng cột kèm con số trên thanh phía trên), dưới dòng cho biết đã có ai liên lạc với bạn từ bên ngoài hay chưa, hoặc
+- trong **cài đặt**, ở "Mạng", ngay dưới công tắc "Ánh xạ cổng trên bộ định tuyến".
+
+Nếu bạn tự mở nó, một "Nhắc sau" hoặc "Không hiển thị nữa" trước đó không còn hiệu lực.
+
+**Trên Windows** còn có thêm tường lửa của Windows. Vì vậy bộ cài đặt hỏi quyền quản trị viên một lần. Nếu thiếu quy tắc hoặc một quy tắc chặn Cleona, ứng dụng hiện lưu ý "Tường lửa Windows chặn các kết nối đến Cleona." kèm nút "Cho phép trong tường lửa"; Windows sau đó hỏi bạn đồng ý một lần.
+
+*Nếu bộ định tuyến từ chối,* bạn có hai đường:
+
+1. **Cho phép bộ định tuyến tự cấp mở cổng (UPnP).** Nhiều bộ định tuyến chỉ cho việc đó với các thiết bị bạn mở. Với FRITZ!Box: "Internet" -> "Permit Access" -> "Port Sharing", bấm sửa ở thiết bị của bạn (không có trong danh sách: "Add Device for Port Sharing") và đánh dấu "Allow separate port sharing for this device". Sau đó bạn chạm "Kiểm tra ngay" trong trình hỗ trợ -- hoặc tắt rồi bật lại "Ánh xạ cổng trên bộ định tuyến". Cả hai đều hỏi lại bộ định tuyến ngay lập tức.
+2. **Tự tạo một mở cổng cố định.** Bạn nhập việc này vào bộ định tuyến:
+   - **Giao thức:** UDP.
+   - **Cổng:** con số trong cài đặt, ở "Mạng" -> "Cổng" (cùng con số trình hỗ trợ hiện). Cổng ngoài và cổng trong giống nhau. Nếu bạn đổi cổng sau này, chỉnh lại việc mở cổng.
+   - **Thiết bị:** máy tính hoặc điện thoại của bạn. IP cục bộ của nó trình hỗ trợ hiện ở "IP cục bộ"; tất cả địa chỉ bạn tìm trong cài đặt, ở "Thông tin" -> "Địa chỉ IP".
+   - **Địa chỉ IP cố định:** Luôn cho thiết bị trong bộ định tuyến cùng một địa chỉ IPv4 (với FRITZ!Box: "Home Network" -> "Network", sửa thiết bị, "Always assign this network device the same IPv4 address"). Việc này đặc biệt quan trọng với điện thoại -- nếu không, việc mở cổng sau khi khởi động lại bộ định tuyến hoặc điện thoại có thể trỏ sang thiết bị khác.
+   - **IPv6:** Nếu đường truyền của bạn không có địa chỉ IPv4 công khai riêng (ví dụ DS-Lite), chuyển tiếp không giúp gì. Khi đó cho phép trong tường lửa IPv6 của bộ định tuyến UDP đến trên cổng này tới thiết bị này. Với FRITZ!Box đó là cùng một mở cổng với dấu chọn ở "IPv6", nếu được cung cấp. Địa chỉ IPv6 của thiết bị bạn trình hỗ trợ hiện ở "Địa chỉ IPv6 của thiết bị này".
+   - **Tường lửa riêng trên máy tính:** Nếu trên máy tính của bạn chạy một tường lửa riêng, cũng cho phép ở đó UDP đến trên cổng này.
+
+*Kiểm tra xem đã thành công chưa:*
+
+- Trong trình hỗ trợ, bạn chạm **"Kiểm tra ngay"**. Cleona hỏi lại bộ định tuyến và đợi tối đa 30 giây. Ở đó sau đó hiện "Truy cập được từ bên ngoài" hoặc "Chưa truy cập được từ bên ngoài — kiểm tra quy tắc".
+- Nếu bạn tạo việc mở cổng thủ công, bộ định tuyến của bạn thường không thể báo cho Cleona về nó. Vì vậy "Kiểm tra ngay" hỏi thêm một nút láng giềng xem cổng của bạn có mở từ bên ngoài hay không. Nếu sau đó vẫn hiện "Chưa truy cập được từ bên ngoài — kiểm tra quy tắc", việc mở cổng trong bộ định tuyến vẫn chưa đúng. Trong vòng một phút sau lần kiểm tra cuối, Cleona không hỏi lại nút láng giềng -- khi đó hãy đợi một chút rồi chạm lại.
+- Trong **Thống kê mạng**, "Địa chỉ từ bên ngoài, hướng vào" đếm xem bao nhiêu thiết bị đã tự liên lạc với bạn từ bên ngoài. Dưới đó hiện "Người khác có thể kết nối tới" ngay khi có ít nhất một, nếu không thì "Đến nay chưa có ai kết nối tới bạn từ bên ngoài". Con số này chỉ tăng khi thực sự có người liên lạc với bạn -- sau khi thiết lập có thể mất một chút thời gian.
 
 ---
 
@@ -539,15 +593,21 @@ Khi bạn xóa một định danh, danh bạ của bạn được thông báo. �
 
 ## 11. Nhiều thiết bị
 
-### Một định danh, một thiết bị -- trước mắt là vậy
+### Thiết lập một thiết bị thêm
 
-Hôm nay một định danh chạy trên một thiết bị. Một thiết bị thứ hai cho cùng định danh sẽ có trong một phiên bản sau; trong Cài đặt dưới "Thiết bị" -> "Quản lý thiết bị", "Ghép thêm thiết bị" vì thế còn ghi "Chưa khả dụng".
+Cài đặt Cleona trên thiết bị mới và nhập 24 từ của bạn ở đó. Chỉ vậy thôi: Ngay khi một trong các thiết bị hiện có của bạn kết nối được lại, nó nhận thiết bị mới vào -- bạn không phải xác nhận gì ở phía đó. Trong cùng mạng WLAN việc đó diễn ra ngay, nếu không thì vào lần thiết bị kia của bạn lấy dữ liệu tiếp theo. Thiết bị mới nhận được tất cả định danh, danh bạ, nhóm và kênh của bạn, và từ thiết bị kia của bạn 10 tin nhắn mới nhất của mỗi cuộc trò chuyện; phần lịch sử cũ hơn bạn tải về trong cuộc trò chuyện bằng "Tải toàn bộ lịch sử".
 
-Khi nó đến, sẽ như sau: Mọi thiết bị đều ngang quyền, không có thiết bị chính. Bạn thiết lập một thiết bị thêm bằng 24 từ của mình, và một trong các thiết bị hiện có của bạn đồng ý. Tối đa 5 thiết bị.
+Sau đó trên mỗi thiết bị của bạn sẽ xuất hiện "Thiết bị mới ‹Tên› đã tham gia" cùng "Loại trừ". Nếu đó không phải là bạn, hãy loại trừ nó ngay.
 
-Nếu hôm nay bạn nhập 24 từ của mình trên một thiết bị mới, bạn chuyển nhà: Định danh được khôi phục lên thiết bị mới, và thiết bị cũ của bạn sau đó gỡ định danh khỏi chính nó (xem chương 12).
+Mọi thiết bị đều ngang quyền, không có thiết bị chính. Tối đa 5 thiết bị. Thiết bị cũ của bạn vẫn tiếp tục chạy -- 24 từ trên một thiết bị mới không kết thúc bất kỳ thiết bị nào khác.
 
-Trên nhiều thiết bị, hôm nay bạn có thể dùng các định danh khác nhau (chương 10).
+Nếu thiết bị kia của bạn vẫn chạy một phiên bản cũ hơn, thiết bị mới sẽ nói điều đó cho bạn: Cập nhật thiết bị kia trước đã. Hãy luôn thiết lập thiết bị mới bằng phiên bản hiện tại.
+
+### Loại trừ một thiết bị
+
+Dưới "Quản lý thiết bị" bạn có thể loại trừ bất kỳ thiết bị nào. Nếu bạn có hai thiết bị, một cái là đủ -- kể cả cái mới: Như vậy bạn khóa một chiếc điện thoại bị mất ra từ thiết bị mới, hoặc ngược lại, một thiết bị mới mà bạn chỉ thiết lập để thử, ra từ thiết bị cũ. Từ ba thiết bị trở lên, nhiều thiết bị phải đồng ý. Thiết bị bị loại trừ gỡ các định danh của bạn khỏi nó ngay khi hay tin.
+
+Quan trọng: Ai có 24 từ của bạn có thể tự thiết lập một thiết bị bằng chúng -- và rồi đọc cùng. Bạn thấy điều đó ở "Thiết bị mới đã tham gia". Loại trừ chỉ giúp được một lúc ngắn thôi, vì những từ đó cũng mở gói khôi phục tiếp theo của bạn; khi đó chỉ một định danh mới mới giúp được.
 
 ### Xoay khóa định danh
 
@@ -562,21 +622,25 @@ Nếu bạn nghi ngờ ai đó đã lấy được khóa của bạn, bạn có 
 Nếu bạn mất thiết bị hoặc thiết lập một thiết bị mới:
 
 1. Cài đặt Cleona trên thiết bị mới.
-2. Chọn "Khôi phục" khi khởi động.
+2. Chọn "Tôi đã có 24 từ" khi khởi động.
 3. Nhập 24 từ của bạn.
 4. Cleona tạo lại tất cả định danh của bạn từ đó -- với cùng các khóa như trước. Đối với danh bạ, bạn vẫn là cùng một người.
+
+Nếu một trong các thiết bị hiện có của bạn còn sống, thiết bị mới sẽ trở thành một thiết bị thêm (chương 11). Nếu thiết bị cũ của bạn bị mất, thiết bị mới hiển thị "Đang chờ thiết bị khác của bạn" và đề xuất "Loại trừ các thiết bị khác". Với nó, thiết bị mới tiếp nhận định danh của bạn từ gói khôi phục và khóa các thiết bị cũ ra ngoài.
 
 ### Cái gì quay lại -- và cái gì không
 
 Định danh của bạn nằm trong 24 từ, danh bạ và lịch sử trò chuyện của bạn thì không. Quay lại là lối vào mạng của bạn qua **Gói khôi phục**: Thiết bị của bạn để lại một gói nhỏ, đã mã hóa trong mạng. Chỉ 24 từ của bạn mới có thể tìm và mở nó. Bên trong ghi những gì thiết bị mới của bạn cần để liên lạc lại với danh bạ, và những gì trong thời gian qua đã nằm chờ bạn trong mạng. Không liên hệ nào cần phải trực tuyến cho việc này.
 
-Lịch sử trò chuyện trước đây không được mang lại bằng một lần khôi phục.
+Bạn nhận lại lịch sử trò chuyện trước đó từ các liên hệ của mình: ngay khi một liên hệ lại có thể kết nối được, liên hệ đó gửi cho bạn 10 tin nhắn mới nhất của mỗi cuộc trò chuyện mà hai bạn cùng có, và tin nhắn của chính bạn lại hiển thị là của bạn. Phần lịch sử cũ hơn, bạn tải về trong từng cuộc trò chuyện bằng "Tải toàn bộ lịch sử" -- Cleona sẽ cho bạn biết trước lượng là bao nhiêu. Những gì liên hệ đó không còn lưu nữa thì không thể trả lại cho bạn. Nếu một trong các thiết bị của bạn vẫn còn chạy, bạn nhận lại lịch sử trò chuyện từ nó thay vì từ các liên hệ.
 
 Gói khôi phục sống 7 ngày và được thiết bị của bạn làm mới, miễn là nó còn chạy; trong Cài đặt bạn thấy nó có hiệu lực đến khi nào. Nếu không thiết bị nào của bạn chạy trong hơn 7 ngày, nó đã hết hạn. Khi đó 24 từ vẫn khôi phục định danh của bạn, nhưng danh bạ bạn phải mời lại; những gì trong thời gian qua đã nằm chờ bạn trong mạng thì mất.
 
-### Khôi phục nghĩa là chuyển nhà
+### Không thiết bị nào bị tắt lặng lẽ
 
-Nếu thiết bị cũ của bạn về sau phát hiện định danh đã được khôi phục ở nơi khác, nó gỡ định danh khỏi chính nó -- cùng lịch sử của định danh. Vì thế: Ai có 24 từ của bạn có thể lấy định danh khỏi thiết bị của bạn theo cách này. Cho đến khi mọi liên hệ trở lại, ứng dụng nhắc bạn; bằng "Hoàn tất và làm mới khóa" bạn tự kết thúc việc khôi phục.
+24 từ không bao giờ kết thúc một thiết bị khác. Một thiết bị cũ chỉ dừng lại khi bạn loại trừ nó -- từ một trong các thiết bị của bạn, hoặc, khi không còn thiết bị nào chạy nữa, từ thiết bị mới ("Loại trừ các thiết bị khác"). Khi đó thiết bị mới của bạn nhận các khóa mới, danh bạ của bạn hay tin, và thiết bị cũ gỡ các định danh của bạn khỏi nó ngay khi trực tuyến trở lại.
+
+Một liên hệ không trực tuyến trong 7 ngày sau đó sẽ không thấy dấu đã giao trên các tin nhắn của mình từ khoảng thời gian đó và có thể gửi lại chúng.
 
 ### Những gì không ai có thể khôi phục
 
@@ -646,7 +710,7 @@ Dưới "Thiết bị" -> "Quản lý thiết bị", bạn thấy thiết bị n
 
 Cleona không cần cài đặt mạng để hoạt động. Có ba công tắc mạng:
 
-- **Mở cổng trên bộ định tuyến** (mặc định: bật). Cleona yêu cầu bộ định tuyến của chính bạn mở một cánh cửa cho Cleona. Nếu thành công, thiết bị của bạn dễ liên lạc hơn với người khác và giúp ích cho mạng. Cleona khi đó chỉ nói chuyện với bộ định tuyến của bạn, không với Internet.
+- **Ánh xạ cổng trên bộ định tuyến** (mặc định: bật). Cleona yêu cầu bộ định tuyến của chính bạn mở một cánh cửa cho Cleona. Nếu thành công, thiết bị của bạn dễ liên lạc hơn với người khác và giúp ích cho mạng. Cleona khi đó chỉ nói chuyện với bộ định tuyến của bạn, không với Internet. Nếu bộ định tuyến của bạn từ chối, trong chương 2, ở phần "Thiết lập mở cổng", có ghi những gì bạn có thể làm.
 - **Mục địa chỉ công khai** (mặc định: bật). Nếu thiết bị của bạn còn quá ít nút láng giềng, nó tra cứu thêm các lối vào trong một danh bạ công khai (Nostr), và nếu bản thân nó có thể liên lạc từ bên ngoài tốt, nó tự ghi mình vào đó. Mục đó chứa một địa chỉ, không tên và không liên hệ. Nếu bạn tắt nó, thiết bị của bạn chỉ còn tìm nút láng giềng qua lời mời, mạng cục bộ và các nút mà nó đã biết.
 - **Ít gói ngụy trang hơn trong WLAN** (mặc định: tắt). Trong WLAN hoặc qua cáp, bạn có thể tắt các gói ngụy trang rỗng. Khi đó lại có thể thấy khi nào bạn viết. Trong mạng di động không có công tắc này -- ở đó Cleona dù sao cũng chỉ gửi một gói ngụy trang mỗi phút.
 
@@ -761,6 +825,7 @@ Cleona có thể được cập nhật qua nhiều đường. Mục tiêu là b�
 1. Cleona thu thập các mảnh của một cập nhật mới tự động trong nền và ráp chúng lại.
 2. Chỉ khi cập nhật **đầy đủ** và **chữ ký đã được kiểm**, Cleona mới đưa nó cho bạn. Bạn vì thế không bao giờ được đề nghị một cập nhật nửa vời hay chưa kiểm.
 3. Khi bạn nhấn "Cài đặt", việc cài đặt bắt đầu không hỏi thêm. Trên Android, hệ thống cũng hiện hộp thoại cài đặt của nó.
+   Trên điện thoại Samsung, "Chặn tự động (Auto Blocker)" chặn việc cài đặt trong khi nó đang bật -- xem "Cài đặt ứng dụng" ở chương 2.
 
 Các phiên bản cũ hơn không được đề nghị -- một cập nhật luôn chỉ đi về trước. Nếu một phiên bản quá cũ đến mức không còn cộng tác được với mạng, Cleona cho biết rõ và yêu cầu bạn cập nhật.
 

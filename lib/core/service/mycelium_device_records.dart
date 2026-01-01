@@ -29,7 +29,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/storage/device_store.dart';
+import 'package:cleona/core/storage/encrypted_store.dart' show EncryptedStore;
 import 'package:mycelium/device_records.dart';
 
 class MyceliumDeviceRecords implements DeviceRecords {
@@ -46,58 +48,99 @@ class MyceliumDeviceRecords implements DeviceRecords {
 
   static const String _field = 'b';
 
-  /// The keys only, never the value: the old post box block was one value
-  /// of ~15 MB (S407-BOOTSTRAPSPEICHER).
-  @override
-  bool holds(String name) =>
-      _store.areaKeys(DeviceStore.areaNode).contains(name);
-
-  @override
-  Uint8List? read(String name) {
-    final row = _store.entry(DeviceStore.areaNode, name);
-    final text = row?[_field];
-    if (text is! String) return null;
+  /// S451 (a MEASUREMENT, `mycelium/berichte/S451-RCA-WIN-START.md` W-1/W-3):
+  /// a call of the delivery layer on these records that takes longer than
+  /// [EncryptedStore.kSlowStatementMs] — the handle asked for, the
+  /// statements, the decoding, for [readPrefix] the whole walk — writes ONE
+  /// warning: the call and the KIND of record (`host`, `post_box`, …), never
+  /// the rest of its name (a held packet's id) and never a value. Nothing
+  /// else changes: the call runs as before and what it throws is thrown on.
+  ///
+  /// [detail] (S451 WS1-B, M-1) adds counts to that one warning — never a
+  /// name or a value.
+  T _timed<T>(String call, String name, T Function() run,
+      {String Function()? detail}) {
+    final watch = Stopwatch()..start();
     try {
-      return base64Decode(text);
-    } on FormatException {
-      return null;
+      return run();
+    } finally {
+      final ms = watch.elapsedMilliseconds;
+      if (ms > EncryptedStore.kSlowStatementMs) {
+        final more = detail == null ? '' : ', ${detail()}';
+        CLogger.get('DeviceStore', profileDir: baseDir).warn(
+            'slow device record call: $call (record ${name.split('/').first}) '
+            'took $ms ms$more');
+      }
     }
   }
 
-  /// ONE row, replaced in one statement — the old bytes or the new ones.
+  /// One lookup on the primary key, never the value: the old post box block
+  /// was one value of ~15 MB (S407-BOOTSTRAPSPEICHER), and the area holds
+  /// one row per held packet since then — walking its keys grew with them
+  /// (S451 WS1-A).
   @override
-  void write(String name, Uint8List bytes) => _store.putEntry(
-      DeviceStore.areaNode, name, {_field: base64Encode(bytes)});
+  bool holds(String name) => _timed('holds', name,
+      () => _store.hasEntry(DeviceStore.areaNode, name));
 
   @override
-  void remove(String name) => _store.removeEntry(DeviceStore.areaNode, name);
+  Uint8List? read(String name) => _timed('read', name, () {
+        final row = _store.entry(DeviceStore.areaNode, name);
+        final text = row?[_field];
+        if (text is! String) return null;
+        try {
+          return base64Decode(text);
+        } on FormatException {
+          return null;
+        }
+      });
+
+  /// ONE row, replaced in one statement — the old bytes or the new ones.
+  @override
+  void write(String name, Uint8List bytes) => _timed('write', name,
+      () => _store.putEntry(
+          DeviceStore.areaNode, name, {_field: base64Encode(bytes)}));
+
+  @override
+  void remove(String name) => _timed(
+      'remove', name, () => _store.removeEntry(DeviceStore.areaNode, name));
 
   /// Row by row through a cursor ([EncryptedStore.eachAreaPrefix]); the
   /// rows are collected first and handed out after the cursor is closed, so
   /// that the caller may write while it walks them. A row is one held packet
   /// of a few KB — what is collected is the stock itself, never a copy of it
   /// as one value (S407-BOOTSTRAPSPEICHER).
+  ///
+  /// S451 (a MEASUREMENT, WS1-B, M-1): a slow walk says in its warning how
+  /// many rows it handed out and after how many ms the first one came.
   @override
   Iterable<(String, Uint8List?)> readPrefix(String prefix) {
+    final watch = Stopwatch()..start();
     final out = <(String, Uint8List?)>[];
-    for (final (key, row) in _store.eachAreaPrefix(DeviceStore.areaNode, prefix)) {
-      final text = row?[_field];
-      Uint8List? bytes;
-      if (text is String) {
-        try {
-          bytes = base64Decode(text);
-        } on FormatException {
-          bytes = null;
+    int? firstMs;
+    return _timed('read prefix', prefix, () {
+      for (final (key, row)
+          in _store.eachAreaPrefix(DeviceStore.areaNode, prefix)) {
+        firstMs ??= watch.elapsedMilliseconds;
+        final text = row?[_field];
+        Uint8List? bytes;
+        if (text is String) {
+          try {
+            bytes = base64Decode(text);
+          } on FormatException {
+            bytes = null;
+          }
         }
+        out.add((key, bytes));
       }
-      out.add((key, bytes));
-    }
-    return out;
+      return out;
+    },
+        detail: () => 'first row after ${firstMs ?? watch.elapsedMilliseconds} '
+            'ms, ${out.length} row(s)');
   }
 
   @override
-  void removePrefix(String prefix) =>
-      _store.removeAreaPrefix(DeviceStore.areaNode, prefix);
+  void removePrefix(String prefix) => _timed('remove prefix', prefix,
+      () => _store.removeAreaPrefix(DeviceStore.areaNode, prefix));
 
   @override
   String where(String name) =>

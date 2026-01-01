@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:cleona/core/media/clipboard_dib.dart';
+import 'package:cleona/core/media/clipboard_windows.dart';
+import 'package:cleona/core/media/media_copy_policy.dart';
 import 'package:cleona/core/media/transient_files.dart';
 import 'package:cleona/core/platform/process_runner.dart';
 
@@ -56,6 +60,10 @@ class ClipboardContent {
 /// `chat.cleona/clipboard`, text via Flutter Clipboard API. Binary wins over
 /// text in mixed-content clipboards (Bug #U12) so media no longer gets
 /// silently dropped when a producer app also puts a caption in kTextPlain.
+/// Windows: files copied in the Explorer (`CF_HDROP`), then a PNG, then a
+/// device-independent bitmap (`CF_DIB`/`CF_DIBV5`, converted to PNG), then
+/// text — Win32 through `dart:ffi` (`clipboard_windows.dart`, S436).
+/// macOS: Finder files via osascript, text via `pbpaste`.
 /// iOS: text-only via Flutter Clipboard API.
 class ClipboardHelper {
   static String? _cachedTool;
@@ -136,6 +144,9 @@ class ClipboardHelper {
     if (Platform.isAndroid) {
       return _getAndroidContent();
     }
+    if (Platform.isWindows) {
+      return _getWindowsContent();
+    }
     // iOS: text only via Flutter API
     final clipData = await Clipboard.getData(Clipboard.kTextPlain);
     if (clipData?.text != null && clipData!.text!.isNotEmpty) {
@@ -174,6 +185,67 @@ class ClipboardHelper {
       return ClipboardContent(isText: true, text: clipData.text);
     }
     return const ClipboardContent();
+  }
+
+  /// Windows: a file from the Explorer wins (like `text/uri-list` under
+  /// Linux), then an image, then text. A DIB is converted to PNG off the UI
+  /// isolate — a full-screen 32-bit bitmap is several megabytes.
+  static Future<ClipboardContent> _getWindowsContent() async {
+    try {
+      final clip = WindowsClipboard.read();
+      for (final path in clip.files) {
+        if (!File(path).existsSync()) continue;
+        final filename = p.basename(path);
+        final mime = _mimeFromFilename(filename);
+        return ClipboardContent(
+          filePath: path,
+          mimeType: mime,
+          isImage: mime.startsWith('image/'),
+          isVideo: mime.startsWith('video/'),
+          isAudio: mime.startsWith('audio/'),
+          suggestedFilename: filename,
+        );
+      }
+      var png = clip.png;
+      final dib = clip.dib;
+      if (png == null && dib != null) {
+        png = await Isolate.run(() => ClipboardDib.toPng(dib));
+      }
+      if (png != null && png.isNotEmpty) {
+        return ClipboardContent(
+          data: png,
+          mimeType: 'image/png',
+          isImage: true,
+          suggestedFilename:
+              'clipboard_${DateTime.now().millisecondsSinceEpoch}.png',
+        );
+      }
+    } catch (_) {}
+    final clipData = await Clipboard.getData(Clipboard.kTextPlain);
+    if (clipData?.text != null && clipData!.text!.isNotEmpty) {
+      return ClipboardContent(isText: true, text: clipData.text);
+    }
+    return const ClipboardContent();
+  }
+
+  /// Whether "copy to clipboard" on a medium of [mimeType] has an effect on
+  /// this platform; the chat offers the menu item only then (S436, S414-12
+  /// 2b). The rule: [MediaCopyPolicy.canCopyMediaOn].
+  static bool canCopyMedia(String? mimeType) =>
+      MediaCopyPolicy.canCopyMediaOn(Platform.operatingSystem, mimeType);
+
+  /// Windows: puts the decrypted image [data] on the clipboard as a bitmap,
+  /// and the original PNG beside it when [mimeType] is PNG. Nothing touches
+  /// the disk. Returns whether the clipboard took it.
+  static Future<bool> copyImageWindows(Uint8List data, String mimeType) async {
+    final dib = await Isolate.run(() => ClipboardDib.fromImageBytes(data));
+    if (dib == null) return false;
+    try {
+      return WindowsClipboard.writeImage(
+          dib: dib, png: mimeType.toLowerCase() == 'image/png' ? data : null);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// macOS: text via `pbpaste` + osascript for image detection. File-manager

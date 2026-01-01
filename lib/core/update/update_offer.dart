@@ -223,7 +223,8 @@ class UpdateOffer<Q extends Object> {
     final q = _source;
     final z = _target;
     if (q == null || z == null) {
-      _trace('retry-moment', z, 'moment — no target known yet');
+      _trace('retry-moment', z,
+          z == null ? 'moment — no target known yet' : 'moment — no source runs');
       return;
     }
     _trace('retry-moment', z, 'moment — the known target is presented again');
@@ -337,7 +338,9 @@ class UpdateOffer<Q extends Object> {
     unawaited(Future<void>.sync(() => assemble(q, target)).catchError((Object e) {
       report?.call('Update: collecting v${target.version} aborted: $e');
     }).whenComplete(() {
-      if (!identical(_target, target)) return;
+      // A run of a source that has since left ([sourceMoved]) no longer
+      // speaks for the offer.
+      if (!identical(_target, target) || !identical(_source, q)) return;
       _collects = false;
       // A run that ended while its last report was a running state has no
       // result (S411: a thrown collection stayed `downloading`, and no moment
@@ -358,9 +361,64 @@ class UpdateOffer<Q extends Object> {
     }));
   }
 
+  /// THE ONE RULE (S449): the source is the service that carries the update
+  /// (`attachUpdateToService`). Whenever the carrier changes, the host layer
+  /// calls this — [source] is the new carrier, or `null` when the carrier
+  /// left and no service runs (the next host start binds one again). The
+  /// three occasions: a host starts (again) (`_hostUp`, P10R-3), the carrying
+  /// identity is removed while others run, and the last one leaves.
+  ///
+  /// Until P10R-3 the first reporter stayed the source for the life of the
+  /// offer: after its service stopped, the others heard "another service
+  /// collects", and every moment presented the target to the stopped one (no
+  /// update manager) — nothing was collected or installed until the process
+  /// restarted.
+  ///
+  /// The target stays known; the state of the old source does not carry
+  /// over — its update manager is gone, and what it had collected or checked
+  /// lies in its own profile (`update-target/`, the binary store), which
+  /// falls with the identity. The next moment ([againTry]) or manifest
+  /// therefore collects the same target at [source], and it is offered only
+  /// once it is checked there (§26.6.1 steps 4-5). A state the surfaces were
+  /// told (e.g. `ready`) is withdrawn through [endedWithoutResult] of the
+  /// next source — at once, or when a source is bound again — so no banner
+  /// offers an update nobody holds.
+  void sourceMoved(Q? source) {
+    final old = _source;
+    _source = source;
+    if (old != null && !identical(old, source)) {
+      _collects = false;
+      _waitsOnNetwork = false;
+      if (_state != BinaryUpdateState.idle) {
+        _state = BinaryUpdateState.idle;
+        _stateUntold = true;
+      }
+      _trace(
+          'load-decision',
+          _target,
+          source == null
+              ? 'the collecting service left, none runs — the next service '
+                  'that carries the update collects the target'
+              : 'the collecting service changed — the target is collected '
+                  'again at the new one at the next moment');
+    }
+    if (source != null && _stateUntold) {
+      _stateUntold = false;
+      endedWithoutResult?.call(source);
+    }
+  }
+
+  /// The state fell back to `idle` with a source change ([sourceMoved]),
+  /// and the surfaces have not heard it yet. A state the source reports
+  /// itself ([onState]) is newer and clears it — a source that bound by its
+  /// own manifest before the host start must not have its run (or a `ready`
+  /// from a `complete.bin` in its own profile) overwritten by `idle`.
+  bool _stateUntold = false;
+
   /// The state of the collection. NEVER installs — not even on `ready`.
   void onState(Q source, BinaryUpdateState state) {
     if (!identical(_source, source)) return;
+    _stateUntold = false;
     if (state == BinaryUpdateState.ready && _state != state) {
       _trace('offer-ready', _target, 'checked and ready — banner visible');
     }

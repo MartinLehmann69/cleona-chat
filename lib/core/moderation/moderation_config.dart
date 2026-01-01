@@ -1,8 +1,10 @@
 /// Central configuration for the decentralized moderation system.
 ///
 /// Contains all timeouts, thresholds, and tuning parameters.
-/// [ModerationConfig.production] provides production values,
-/// [ModerationConfig.test] provides shortened values for automated tests.
+/// [ModerationConfig.production] provides the values of the norm. There is
+/// no test or lab preset and no switch to one at run time (§28.11 T-5): the
+/// beta network shortens ages and periods for every beta device alike
+/// (§16.4 "Beta network"), so lab and field stay the same.
 class ModerationConfig {
   // ── Jury proceedings ──────────────────────────────────────────────
 
@@ -222,103 +224,6 @@ class ModerationConfig {
   /// Production configuration with the values from docs/CHANNELS.md.
   factory ModerationConfig.production() => const ModerationConfig();
 
-  /// Lab configuration for the 20-node moderation lab on test-server.
-  /// Realistic jury sizes and anti-Sybil enabled, but shortened timeouts
-  /// and no identity-age barriers (VMs are freshly initialized).
-  factory ModerationConfig.lab() => const ModerationConfig(
-        juryVoteTimeout: Duration(seconds: 30),
-        juryMinSize: 5,
-        juryMaxSize: 9,
-        juryMaxPercent: 0.50,
-        juryMajority: 2.0 / 3.0,
-        juryFallbackDoubleThreshold: true,
-        reportThresholdForJury: 2,
-        maxReportsPerIdentityPerDay: 20,
-        singlePostEscalationTimeout: Duration(seconds: 30),
-        badgeProbationLevel1: Duration(seconds: 60),
-        badgeProbationLevel2: Duration(seconds: 120),
-        csamStage2Min: 3,
-        csamStage2Factor: 0.05,
-        csamStage3Min: 5,
-        csamStage3Factor: 0.10,
-        csamTempHideDuration: Duration(seconds: 45),
-        csamReporterCooldown: Duration(seconds: 10),
-        csamMaxStrikes: 3,
-        identityMinAge: Duration.zero,
-        identityMinAgeCSAM: Duration.zero,
-        csamMinBidirectionalPartners: 2,
-        csamMinReceivedMessages: 0,
-        csamMinLongtermContacts: 0,
-        csamLongtermContactAge: Duration.zero,
-        csamRequiresAdult: true,
-        jurorMinAge: Duration.zero,
-        jurorRequiresAdult: true,
-        jurorRequiresReviewEnabled: true,
-        jurorSetToleranceFactor: 2,
-        juryReplacementRounds: 2,
-        csamObjectionWindow: Duration(seconds: 30),
-        reachabilityEnabled: true,
-        reachabilityThreshold: 0.60,
-        independenceMinGroupSize: 5,
-        independenceGroupFactor: 0.05,
-        directContactsAlwaysConnected: true,
-        channelCreationMinAge: Duration.zero,
-        anonVoteJitterMax: Duration(seconds: 2),
-      );
-
-  /// Test configuration with greatly shortened timeouts and disabled barriers.
-  factory ModerationConfig.test() => const ModerationConfig(
-        // Jury — seconds instead of days
-        juryVoteTimeout: Duration(seconds: 10),
-        juryMinSize: 3,
-        juryMaxSize: 5,
-        juryMaxPercent: 1.0, // no upper limit in test
-        juryMajority: 2.0 / 3.0,
-        juryFallbackDoubleThreshold: false,
-        // Report thresholds — low
-        reportThresholdForJury: 1, // immediate jury on first report
-        maxReportsPerIdentityPerDay: 100,
-        singlePostEscalationTimeout: Duration(seconds: 15),
-        // Bad Badge — seconds instead of days/months
-        badgeProbationLevel1: Duration(seconds: 30),
-        badgeProbationLevel2: Duration(seconds: 60),
-        // CSAM — low thresholds
-        csamStage2Min: 2,
-        csamStage2Factor: 0.05,
-        csamStage3Min: 3,
-        csamStage3Factor: 0.10,
-        csamTempHideDuration: Duration(seconds: 20),
-        csamReporterCooldown: Duration(seconds: 5),
-        csamMaxStrikes: 3,
-        // Qualification — disabled
-        identityMinAge: Duration.zero,
-        identityMinAgeCSAM: Duration.zero,
-        csamMinBidirectionalPartners: 0,
-        csamMinReceivedMessages: 0,
-        csamMinLongtermContacts: 0,
-        csamLongtermContactAge: Duration.zero,
-        csamRequiresAdult: false,
-        // Jurors — simplified
-        jurorMinAge: Duration.zero,
-        jurorRequiresAdult: false,
-        jurorRequiresReviewEnabled: false,
-        // Deterministic selection — same tolerance, fast replacement
-        jurorSetToleranceFactor: 2,
-        juryReplacementRounds: 2,
-        csamObjectionWindow: Duration(seconds: 10),
-        // Anti-Sybil — disabled in test
-        reachabilityEnabled: false,
-        reachabilityThreshold: 0.0,
-        // Independence — simplified
-        independenceMinGroupSize: 2,
-        independenceGroupFactor: 0.05,
-        directContactsAlwaysConnected: true,
-        // Squatting — disabled
-        channelCreationMinAge: Duration.zero,
-        // Anonymous polls — no jitter in tests
-        anonVoteJitterMax: Duration.zero,
-      );
-
   // ── Calculation methods ─────────────────────────────────────────
 
   /// Calculates the independence threshold based on total user count.
@@ -365,8 +270,7 @@ class ModerationConfig {
   /// size (number of selected jurors). Rejections, abstentions and
   /// timeouts never lower the bar.
   ///
-  /// Production (majority 2/3, 5 jurors) → 4 approvals;
-  /// test preset (3 jurors) → 2 approvals.
+  /// Production (majority 2/3, 5 jurors) → 4 approvals.
   int juryHardQuorum(int nominalJurySize) =>
       (juryMajority * nominalJurySize).ceil();
 
@@ -463,4 +367,74 @@ JuryConsequence consequenceForCategory(ReportCategory category) {
       // CSAM has special procedure, no standard jury
       return JuryConsequence.noAction;
   }
+}
+
+/// The numbers of the case and its jury (v4_2 §16.4 "Numeric parameters of
+/// the procedure", "The case", "Jury selection", "Verifiability of the
+/// selection"; moderation block B5, S443). Every value here is the same in
+/// the live and the beta network (§16.4 "Beta network": "Every other value
+/// of the table above is the same in both networks"). The older fields of
+/// [ModerationConfig] predate D-146 and are not used by the case.
+abstract final class CaseRules {
+  /// Trigger threshold `min(50, max(5, registrations × 0.005))`.
+  static const int thresholdFloor = 5;
+  static const int thresholdCeiling = 50;
+  static const double thresholdRate = 0.005;
+
+  /// Jury size `min(11, max(5, candidates × 0.01))`.
+  static const int juryFloor = 5;
+  static const int juryCeiling = 11;
+  static const double juryRate = 0.01;
+
+  /// "Tolerance check: signer accepted if among the 2 × `jurySize`
+  /// XOR-nearest candidates to the selection point".
+  static const int toleranceFactor = 2;
+
+  /// "Replacement rounds: only as long as ≥ 5 seats are open".
+  static const int minOpenSeats = 5;
+
+  /// The smallest and largest number of reports a case can carry: the
+  /// floor halved (continuation of a tombstoned channel) and the ceiling
+  /// doubled (fewer than 5 candidates). A checker that cannot recount the
+  /// registry checks the carried count against this band only, as it does
+  /// with `jurySize` (§16.4 "only plausibility is checked locally").
+  static const int carriedReportsAtLeast = (thresholdFloor + 1) ~/ 2;
+  static const int carriedReportsAtMost = 2 * thresholdCeiling;
+
+  /// The trigger threshold for [registrations] registrations of the
+  /// channel's language. `registrations × 0.005` is rounded UP: a tally
+  /// "reaches" 6.2 only at 7. [fewCandidates]: doubling with fewer than 5
+  /// available jury candidates; [continuesTombstoned]: halving (rounded
+  /// up) for a channel that continues a tombstoned one (identical
+  /// evidence-post hashes, within the limit of §16.4) — not cumulative,
+  /// so it is a flag, not a count.
+  static int threshold(int registrations,
+      {bool fewCandidates = false, bool continuesTombstoned = false}) {
+    if (registrations < 0) throw ArgumentError.value(registrations);
+    var t = (registrations * thresholdRate - 1e-9).ceil();
+    if (t < thresholdFloor) t = thresholdFloor;
+    if (t > thresholdCeiling) t = thresholdCeiling;
+    if (fewCandidates) t *= 2;
+    if (continuesTombstoned) t = (t + 1) ~/ 2;
+    return t;
+  }
+
+  /// The nominal jury size for [candidates] candidates, `null` below 5
+  /// ("Below 5 candidates, no jury is formed"). `candidates × 0.01` is
+  /// rounded DOWN, as [ModerationConfig.effectiveJurySize] did: 5 up to
+  /// 599 candidates, 6 from 600, 11 from 1,100.
+  static int? jurySize(int candidates) {
+    if (candidates < juryFloor) return null;
+    var n = (candidates * juryRate + 1e-9).floor();
+    if (n < juryFloor) n = juryFloor;
+    if (n > juryCeiling) n = juryCeiling;
+    return n;
+  }
+
+  /// "Quorum: 2/3 of the nominal jury size, rounded up (5 jurors → 4
+  /// approvals)".
+  static int quorum(int nominalJurySize) => (2 * nominalJurySize + 2) ~/ 3;
+
+  /// `jurySize` as a checker sees it in a case: plausible, not recomputed.
+  static bool plausibleJurySize(int n) => n >= juryFloor && n <= juryCeiling;
 }

@@ -1,45 +1,24 @@
 import 'package:cleona/generated/proto/transport.pbenum.dart' as pe;
 
-/// V3 infrastructure and level D — what still goes onto the
-/// two-stage path AFTER the cut.
+/// Message types that never go onto the delivery layer.
 ///
-/// Two different reasons, deliberately in one set, because for this
-/// switch they have the same result:
+/// **Live call frames** belong on level D (§17, §22.5.2) and have no
+/// business in the delivery layer. `CALL_AUDIO` breaks the cell limit at
+/// full Opus bitrate anyway.
 ///
-///   * **Erasure fragments and DHT** are V3 INFRASTRUCTURE and not
-///     message traffic. V4.1 has no DHT of this kind and no
-///     Reed-Solomon on the delivery path (§9.3: "Reed-Solomon survives
-///     solely as the recovery bundle's cell-level coding"). They die
-///     with the V3 line, not via a redirect.
-///   * **Live call frames** belong on level D (§17, §22.5.2) and have
-///     no business in the delivery layer. `CALL_AUDIO` breaks the cell limit
-///     at full Opus bitrate anyway.
-///
-/// They are in a set of their OWN and no longer in one pot with the
-/// media, so that the next cut stage finds them.
+/// Until S438 the set also held the V3 erasure-fragment and DHT types
+/// (no DHT of this kind and no Reed-Solomon on the delivery path, §9.3);
+/// their numbers are now reserved in `transport.proto`.
 const Set<pe.MessageType> kOffDeliveryTypes = {
-  // ── Erasure-Fragmente ──────────────────────────────────────────────
-  pe.MessageType.MT_FRAGMENT_STORE,
-  pe.MessageType.MT_FRAGMENT_STORE_ACK,
-  pe.MessageType.MT_FRAGMENT_RETRIEVE,
-  pe.MessageType.MT_FRAGMENT_RETRIEVE_RESPONSE,
-  pe.MessageType.MT_FRAGMENT_DELETE,
+  // S438 (inventory W3 C6): the erasure-fragment (`MT_FRAGMENT_*`) and DHT
+  // (`MT_DHT_*`) types are reserved in `transport.proto` — no 4.2 version
+  // builds them, so there is nothing left to keep off the path.
 
-  // ── Live-Anrufrahmen (Ebene D) ─────────────────────────────────────
+  // ── Live call frames (level D) ─────────────────────────────────────
   pe.MessageType.MT_CALL_AUDIO,
   pe.MessageType.MT_CALL_VIDEO,
   pe.MessageType.MT_CALL_GROUP_AUDIO,
   pe.MessageType.MT_CALL_GROUP_VIDEO,
-
-  // ── DHT ────────────────────────────────────────────────────────────
-  pe.MessageType.MT_DHT_PING,
-  pe.MessageType.MT_DHT_PONG, // ~1.4 KB with kem_record
-  pe.MessageType.MT_DHT_STORE,
-  pe.MessageType.MT_DHT_STORE_RESPONSE,
-  pe.MessageType.MT_DHT_FIND_NODE,
-  pe.MessageType.MT_DHT_FIND_NODE_RESPONSE,
-  pe.MessageType.MT_DHT_FIND_VALUE,
-  pe.MessageType.MT_DHT_FIND_VALUE_RESPONSE,
 };
 
 /// The readable part of a pair designator for the log.

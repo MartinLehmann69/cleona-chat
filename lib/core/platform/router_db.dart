@@ -4,8 +4,8 @@
 /// a curated entry, or falls through to the generic entry.
 ///
 /// Instructions are NOT stored in the JSON directly — only i18n keys are.
-/// The UI layer resolves `steps_i18n_key` and `notes_i18n_key` via the
-/// translations map.
+/// The UI layer resolves `steps_i18n_key`, `notes_i18n_key` and
+/// `ipv6_steps_i18n_key` via the translations map.
 library;
 
 import 'dart:convert';
@@ -38,11 +38,13 @@ import 'package:flutter/services.dart' show rootBundle;
 /// (`lib/core/link_io/upnp_igd.dart`), and `PortMapper.upnpRouterInfoJson`
 /// delivers exactly the shape that [UpnpRouterInfo.fromJson] expects.
 ///
-/// What is STILL missing is the path from there into this class: the GUI is a
-/// separate process, it would need an IPC field and a getter on
-/// `ICleonaService`. Until then the two callers (`main.dart`,
-/// `home_screen.dart`) keep passing `null` in and the user chooses his
-/// router himself — the instructions work, only the preselection is missing.
+/// The path from there into this class exists since S447 (B-7): the service
+/// carries the description already read in the network statistics
+/// (`RouterReport.routerInfo`, IPC `get_network_stats`), and the assistant
+/// preselects the matching entry (`nat_wizard_flow.dart`
+/// `natDetectedRouter`). No extra packet: the description is read only when
+/// the router is asked anyway (§7.3). Without one — the data port found open,
+/// the switch off, no UPnP router — the user picks the model himself.
 class UpnpRouterInfo {
   final String? manufacturer;
   final String? modelName;
@@ -93,6 +95,22 @@ class RouterDbEntry {
   final String stepsI18nKey;
   final String notesI18nKey;
 
+  /// Steps for the IPv6 firewall allow rule (pinhole) on this router, for a
+  /// connection without an own public IPv4 (e.g. DS-Lite), where an IPv4
+  /// port forward does not help (§7.3: a pinhole for IPv6). Every entry of
+  /// the shipped JSON carries it (`smoke_router_db_match` RD-5); the default
+  /// serves the entries built in code (test hook in `main.dart`, the "other
+  /// model" sentinel), which all stand for the generic router.
+  final String ipv6StepsI18nKey;
+
+  /// The menu path for a fixed IPv4 address on this router (S447 B-4), or
+  /// `null`: the generic hint `nat_wizard_fixed_ip_hint` stands alone.
+  final String? fixedIpI18nKey;
+
+  /// How to let this router grant the forward itself by UPnP (S447 B-6,
+  /// e.g. FRITZ!Box "Permit independent port sharing"), or `null`.
+  final String? upnpHintI18nKey;
+
   const RouterDbEntry({
     required this.id,
     required this.displayName,
@@ -102,6 +120,9 @@ class RouterDbEntry {
     required this.deeplinkPath,
     required this.stepsI18nKey,
     required this.notesI18nKey,
+    this.ipv6StepsI18nKey = 'nat_wizard_ipv6_steps_generic',
+    this.fixedIpI18nKey,
+    this.upnpHintI18nKey,
   });
 
   /// True when both manufacturer and model (if specified) substring-match
@@ -139,6 +160,9 @@ class RouterDbEntry {
       deeplinkPath: json['deeplink_path'] as String?,
       stepsI18nKey: json['steps_i18n_key'] as String,
       notesI18nKey: json['notes_i18n_key'] as String,
+      ipv6StepsI18nKey: json['ipv6_steps_i18n_key'] as String,
+      fixedIpI18nKey: json['fixed_ip_i18n_key'] as String?,
+      upnpHintI18nKey: json['upnp_hint_i18n_key'] as String?,
     );
   }
 }

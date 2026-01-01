@@ -111,6 +111,20 @@ nyitva. Ez az Apple szabálya, nem a Cleona hibája.
    forrásból történő telepítést (az Android automatikusan megkérdez).
 3. Koppints a „Telepítés" gombra, és várj, amíg a telepítés befejeződik.
 
+**Samsung telefonok: „Automatikus blokkoló” (Auto Blocker).** Ha a Samsungod jelzi,
+hogy egy ismeretlen alkalmazás lett blokkolva, noha engedélyezted a
+telepítést, az Automatikus blokkoló be van kapcsolva. Minden olyan
+alkalmazást blokkol, amely nem a Play Store-ból vagy a Galaxy Store-ból
+származik -- a Cleona frissítéseit is. Így csináld:
+1. Nyisd meg a Beállításokat, majd a „Biztonság és adatvédelem” (Security and
+   privacy), majd az „Automatikus blokkoló” (Auto Blocker) pontot; egyes
+   verziókban a „További biztonsági beállítások” (More security settings)
+   alatt találod.
+2. Kapcsold ki az Automatikus blokkolót.
+3. Telepítsd a Cleonát vagy a frissítést.
+4. Utána visszakapcsolhatod az Automatikus blokkolót. Minden későbbi
+   frissítésnél újra ki kell kapcsolnod egy rövid időre.
+
 **iOS:**
 1. Nyisd meg a TestFlight-meghívó linket az iPhone-odon.
 2. Koppints a „Telepítés" gombra. A TestFlight az Apple hivatalos módja a
@@ -181,6 +195,152 @@ Androidon ehhez a képernyőzáraddal erősíted meg.
 
 Ahhoz, hogy valakivel csevegj, először kapcsolatként kell hozzáadnod a személyt.
 Ehhez több út van -- mindegyiket a következő szakasz magyarázza el.
+
+**Porttovábbítás beállítása**
+
+Az első indítás után érdemes egy pillantást vetni a routeredre.
+Számítógépen és az otthoni Wi-Fi-ben lévő telefonon ezt a lépést nem
+kellene kihagynod.
+
+*Miért?* Az üzeneteid porttovábbítás nélkül is megérkeznek: a Cleona
+minden kapcsolatot maga a készülékedről épít fel, és a neked szóló
+üzenetek a te állandó szomszédjaidon keresztül futnak. Továbbítás
+nélkül viszont kívülről senki sem érhet el közvetlenül. Ennek
+következményei vannak:
+
+- **Bejövő hívások** csak olyan készüléket érnek el, amely kívülről
+  elérhető.
+- **A kontaktjaid elveszítenek egy megbízható szomszédot.** Állandó
+  szomszédokként a Cleona elsősorban a kontaktjaid készülékeit
+  választja -- de csak olyanokat, amelyek kívülről elérhetők (lásd a
+  14. fejezetet). Ha a tiéd nem ilyen, a kontaktjaid üzenetei a
+  hálózat más készülékein futnak.
+- **Nagy csoportok:** 16-nál több tagú csoportokban a tulajdonos, az
+  adminok és a tagok számítógépei őrzik meg az üzeneteket mindenki
+  számára -- de csak kívülről elérhető számítógépek.
+- **Nagy fájlok:** Mások nagy fájljainak darabjait csak kívülről
+  elérhető készülék őrzi meg (lásd „Gyorsítótár mások médiájához" a
+  13. fejezetben).
+- **Akkumulátor és adatmennyiség:** Továbbítás nélkül a készülékednek
+  kis csomagokkal kell nyitva tartania az utat a szomszédjaihoz --
+  eleinte 30 másodpercenként (IPv4) ill. 60 másodpercenként (IPv6),
+  amíg a Cleona meg nem méri, meddig tartja a routered az utat
+  magától nyitva. Ha a portod kívülről nyitva van, ezek a csomagok
+  elmaradnak.
+
+*Kit érint különösen:*
+
+- **A számítógépek** a Cleonában szünet nélkül futó készülékeknek
+  számítanak. A hálózat leginkább rájuk támaszkodik: a kontaktjaid
+  szomszédjaként, nagy csoportokban és nagy fájloknál. Továbbítás
+  nélküli számítógép ebből semmit sem tud átvenni.
+- **Az otthoni Wi-Fi-ben lévő telefonok** ugyanaz a router mögött
+  ülnek, mint a számítógéped. Továbbítás nélkül a bejövő hívások
+  nem érik el őket, és küldik a csomagokat az út nyitva tartásához.
+- **Telefonok mobilneten:** Itt nem tudsz semmit továbbítani.
+  Mobilneten legtöbbször sok ügyfél osztozik egy IPv4-címen (CGNAT);
+  azon keresztül senki sem tud hívni téged kívülről. Ha a mobil-
+  előfizetésed IPv6-os, a Cleona maga ellenőrzi, hogy a telefonod azon keresztül
+  elérhető-e kívülről. Mobilneten a Cleona a
+  routervarázslót nem kínálja magától.
+
+*Amit a Cleona magától tesz.* A „Porttovábbítás a routeren
+(UPnP/NAT-PMP)" kapcsoló a beállításokban a „Hálózat" alatt kezdettől
+bekapcsolt. Ezzel a Cleona minden induláskor és minden
+hálózatváltáskor a routeredet kéri egy továbbításról: IPv4-hez egy
+átirányítást, IPv6-hoz egy kivételt a router tűzfalában. Előtte a
+Cleona egy szomszédon keresztül ellenőrzi, hogy a portod már
+kívülről nyitva van-e -- akkor a routert egyáltalán nem kérdezi
+meg. Ha a router elutasítja, a Cleona a következő indulásig vagy
+hálózatváltásig nem kérdezi újra.
+
+Ha a készüléked így nem kap továbbítást, és máshonnan sem ért el
+téged még senki kívülről, a Cleona az indulás után egyszer megnyitja
+a „Legyél kívülről elérhető" ablakot -- legfeljebb egyszer
+indításonként, soha mobilneten, és nem, amíg a „Emlékeztess
+később" (7 nap) vagy a „Ne jelenjen meg többé" lehetőséget
+választottad. Megmutatja a készüléked „Port" és „Helyi IP" adatát,
+számítógépen ráadásul egy QR-kódot. Az „Útmutató megjelenítése"
+gombbal kiválasztod a routered modelljét (például FRITZ!Box,
+Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche Glasfaser vagy
+„Más modell"), és a „Tovább"-ra koppintasz. Ezután megkapod pontosan
+ehhez a routerhez a lépéseket, a beírandó értékeket és egy külön
+részt, az „IPv6 esetén (pl. DS-Lite)"-ot.
+
+A varázslót bármikor magad is megnyithatod a „Router beállítása"
+gombbal:
+
+- a **Hálózati statisztikákban** (a számot mutató oszlopikon a
+  felső sávban), a sor alatt, hogy elértek-e már téged kívülről,
+  vagy
+- a **beállításokban** a „Hálózat" alatt, közvetlenül a „Porttovábbítás
+  a routeren" kapcsoló alatt.
+
+Ha magad nyitod meg, egy korábbi „Emlékeztess később" vagy „Ne
+jelenjen meg többé" többé nem érvényes.
+
+**Windowson** ráadásul jelen van a Windows tűzfala. Ezért a telepítő
+egyszer rendszergazdai jogot kér. Ha a szabály hiányzik, vagy egy
+szabály blokkolja a Cleonát, az app a „A Windows tűzfal blokkolja a
+Cleona bejövő kapcsolatait." figyelmeztetést mutatja az
+„Engedélyezés a tűzfalban" gombbal; a Windows ezután egyszer a
+beleegyezésedet kéri.
+
+*Ha a router elutasítja,* két utad van:
+
+1. **Engedni, hogy a router maga adjon továbbításokat (UPnP).** Sok
+   router ezt csak azoknál a készülékeknél engedi, amelyeket
+   megadsz. FRITZ!Boxnál: „Internet" -> „Permit Access" -> „Port
+   Sharing", a készülékednél a szerkesztésre kattintani (nincs a
+   listában: „Add Device for Port Sharing"), és bepipálni az „Allow
+   separate port sharing for this device" opciót. Ezután a
+   varázslóban az „Ellenőrzés most"-ra koppintasz -- vagy a
+   „Porttovábbítás a routeren" kapcsolót kikapcsolod és vissza. Mind
+   kettő azonnal újra megkérdezi a routert.
+2. **Egy fix továbbítást kézzel létrehozni.** Ezt a routerben írod
+   be:
+   - **Protokoll:** UDP.
+   - **Port:** a szám a beállításokban a „Hálózat" -> „Port" alatt (ugyanezt mutatja a varázsló). A külső és a belső port
+     egyforma. Ha később megváltoztatod a portot, igazítsd hozzá a
+     továbbítást.
+   - **Készülék:** a számítógéped vagy telefonod. A helyi IP-jét a
+     varázsló mutatja a „Helyi IP" alatt; minden címet a
+     beállításokban a „Info" -> „IP-címek" alatt találsz.
+   - **Fix IP-cím:** Adj a készüléknek a routerben mindig ugyanazt
+     az IPv4-címet (FRITZ!Boxnál: „Home Network" -> „Network",
+     készüléket szerkeszteni, „Always assign this network device
+     the same IPv4 address"). Ez főleg telefonoknál fontos --
+     különben a továbbítás a router vagy a telefon újraindítása
+     után esetleg egy másik készülékre mutat.
+   - **IPv6:** Ha a kapcsolatodnak nincs saját nyilvános IPv4-címe
+     (például DS-Lite), egy átirányítás nem segít. Engedd meg
+     akkor a routered IPv6-tűzfalában a bejövő UDP-t ezen a porton
+     erre a készülékre. FRITZ!Boxnál ez ugyanaz a
+     porttovábbítás az „IPv6" pipával, ha fel van kínálva. A
+     készüléked IPv6-címét a varázsló az „Az eszköz IPv6-címe"
+     alatt mutatja.
+   - **Saját tűzfal a számítógépen:** Ha saját tűzfal fut a
+     számítógépeden, engedd meg ott is a bejövő UDP-t ezen a
+     porton.
+
+*Megnézni, hogy sikerült-e:*
+
+- A varázslóban a **„Ellenőrzés most"**-ra koppintasz. A Cleona
+  újra megkérdezi a routert, és akár 30 másodpercig vár. Ott aztán
+  „Kívülről elérhető" vagy „Még nem elérhető kívülről — ellenőrizd
+  a szabályt" áll.
+- Ha kézzel hoztad létre a továbbítást, a routered gyakran nem tud
+  róla a Cleonának beszámolni. Az „Ellenőrzés most" ezért megkérdez
+  egy szomszédot arról is, hogy a portod kívülről nyitva van-e. Ha
+  utána még „Még nem elérhető kívülről — ellenőrizd a szabályt" áll,
+  a továbbítás a routerben még nem jó. Az utolsó ellenőrzés után egy
+  percen belül a Cleona nem kérdezi meg újra a szomszédot -- várj
+  akkor egy kicsit, és koppints újra.
+- A **Hálózati statisztikákban** a „Külső címek, bejövő" számolja,
+  hány készülék érte el magától kívülről. Alatta a „Mások számára
+  elérhető" áll, amint legalább egy van, különben az „Eddig senki
+  sem ért el kívülről". Ez a szám csak akkor nő, ha valóban
+  megszólít valaki -- a beállítás után ez kis ideig eltarthat.
 
 ---
 
@@ -760,22 +920,42 @@ folyamat nem fordítható vissza.
 
 ## 11. Több eszköz
 
-### Egy identitás, egy eszköz -- egyelőre
+### További eszköz beállítása
 
-Egy identitás ma egy eszközön fut. Egy második eszköz ugyanahhoz az
-identitáshoz egy későbbi verzióval jön; a beállítások „Eszközök" ->
-„Eszközök kezelése" alatt a „További eszköz párosítása" ezért még „Még nem
-érhető el" állapotban szerepel.
+Telepítsd Cleonát az új eszközre, és írd be ott a 24 szavadat. Ennyi az
+egész: amint egy eddigi eszközöd elérhetővé válik, felveszi az újat --
+ott semmit nem kell jóváhagynod. Ugyanabban a WLAN-ban ez azonnal megy,
+különben a másik eszközöd következő lekérésekor. Az új eszköz megkapja az
+összes identitásodat, kapcsolatodat, csoportodat és csatornádat, valamint
+a másik eszközödtől minden csevegés legújabb 10 üzenetét; a régebbi
+előzményeket a csevegésben a „Teljes előzmények lekérése" gombbal töltöd
+le.
 
-Ha eljön, akkor így lesz: minden eszköz egyenrangú, nincs fő eszköz. Egy
-további eszközt a 24 szavaddal állítasz be, és egy eddigi eszközöd
-jóváhagyja. Legfeljebb 5 eszköz.
+Ezután mindegyik eszközödön megjelenik az „Új eszköz ‹Név› csatlakozott"
+üzenet a „Kizárás" gombbal. Ha ez nem te voltál, zárd ki azonnal.
 
-Ha ma egy új eszközön beírod a 24 szavad, átköltözöl: az identitás az új
-eszközön áll helyre, és az eddigi eszközöd ezt követően eltávolítja magáról
-(lásd a 12. fejezetet).
+Minden eszköz egyenrangú, nincs fő eszköz. Legfeljebb 5 eszköz. Az eddigi
+eszközöd mindig tovább fut -- a 24 szó egy új eszközön egy másikat sem
+fejez be.
 
-Több eszközön ma különböző identitásokat használhatsz (10. fejezet).
+Ha a másik eszközöd még régebbi verzióval fut, az új eszköz ezt jelzi
+neked: frissítsd először a másik eszközt. Új eszközt mindig az aktuális
+verzióval állíts be.
+
+### Eszköz kizárása
+
+Az „Eszközök kezelése" alatt bármelyik eszközt kizárhatod. Ha két
+eszközöd van, ehhez egy is elég -- akár az új: így zárod ki az elveszett
+telefonodat az új eszközről, vagy fordítva egy új eszközt, amit csak
+kipróbálásnak állítottál be, a régről. Három eszköztől többnek kell
+jóváhagynia. A kizárt eszköz eltávolítja magánál az identitásaidat, amint
+értesül róla.
+
+Fontos: akinél a 24 szavad van, maga is beállíthat velük egy eszközt --
+és onnantól együtt olvas veled. Ezt az „Új eszköz csatlakozott" üzeneten
+látod. A kizárás ellene csak rövid ideig segít, mert a szavak a
+következő helyreállítási csomagodat is kinyitják; akkor csak egy új
+identitás segít.
 
 ### Kulcsok cseréje
 
@@ -794,11 +974,17 @@ ezzel a csomaggal együtt tudsz.
 
 Ha elveszíted a készülékedet, vagy újat állítasz be:
 
-1. Telepítsd a Cleonát az új készülékre.
-2. Válaszd induláskor a „Helyreállítás" lehetőséget.
+1. Telepítsd Cleonát az új készülékre.
+2. Válaszd induláskor a „Már megvan a 24 szavam" lehetőséget.
 3. Írd be a 24 szavadat.
-4. A Cleona ebből az összes identitásodat újra előállítja -- ugyanazokkal a
+4. Cleona ebből az összes identitásodat újra előállítja -- ugyanazokkal a
    kulcsokkal, mint korábban. A kapcsolataid számára ugyanaz az ember maradsz.
+
+Ha egy eddigi eszközöd még él, az új további eszközzé válik (11. fejezet).
+Ha a régi készüléked elveszett, az új a „Várakozás a másik eszközödre"
+üzenetet mutatja, és felajánlja a „További eszközök kizárása"
+lehetőséget. Ezzel átveszi az identitásodat a helyreállítási csomagból,
+és kizárja a régi eszközöket.
 
 ### Mi jön vissza -- és mi nem
 
@@ -810,7 +996,14 @@ készülékednek szüksége van, hogy újra elérje a kapcsolataidat, és azt,
 ami időközben a hálózatban várakozott rád. Ehhez nem kell, hogy egyetlen
 kapcsolat is online legyen.
 
-Az eddigi csevegés-előzményeket egy helyreállítás nem hozza vissza.
+Korábbi csevegéselőzményeidet a kontaktjaidtól kapod vissza: amint egy
+kontakt újra elérhetővé válik, elküldi neked minden közös beszélgetés
+legújabb 10 üzenetét, saját üzeneteid pedig újra a tieidként jelennek
+meg. A régebbi előzményeket minden csevegésben a "Teljes előzmények
+lekérése" gombbal töltöd le -- Cleona előzetesen megmutatja, mennyi az.
+Ami egy kontaktnak már nincs meg, azt nem tudja neked visszaadni. Ha még
+él az egyik eszközöd, az előzményeket tőle kapod meg, nem a
+kontaktjaidtól.
 
 A helyreállítási csomag 7 napig él, és a készüléked megújítja, amíg fut; a
 beállításokban látod, meddig érvényes. Ha több mint 7 napig egyetlen
@@ -818,13 +1011,17 @@ készüléked sem futott, lejárt. A 24 szó akkor is helyreállítja az
 identitásodat, de a kapcsolataidat újra meg kell hívnod; ami időközben a
 hálózatban várakozott rád, az elveszett.
 
-### A helyreállítás költözést jelent
+### Egyetlen eszköz sem áll le csendben
 
-Ha az eddigi készüléked később észleli, hogy az identitást máshol állították
-helyre, eltávolítja magánál -- az előzményeivel együtt. Ezért: akinél a 24
-szavad van, így elviheti az identitásodat a készülékedről. Amíg minden
-kapcsolat vissza nem érkezik, az alkalmazás emlékeztet; a „Befejezés és
-kulcsmegújítás" gombbal magad fejezed be a helyreállítást.
+A 24 szó sosem fejez be egy másik eszközt. Egy régi eszköz csak akkor
+hagyja abba, ha kizárod -- az egyik eszközödről vagy, ha már másik sem
+fut, az újról („További eszközök kizárása"). Ekkor az új eszközöd új
+kulcsokat kap, a kapcsolataid értesülnek róla, és a régi eszköz
+eltávolítja magánál az identitásaidat, amint újra online lesz.
+
+A kapcsolat, aki az azt követő 7 napban nem volt online, az ebből az
+időből származó üzenetein nem lát kézbesítés-jelzést, és újra
+elküldheti őket.
 
 ### Amit senki sem tud helyreállítani
 
@@ -935,7 +1132,8 @@ hálózati kapcsoló van:
 - **Porttovábbítás a routeren** (alapértelmezés: be). A Cleona kéri a saját
   routeredet, hogy nyisson egy ajtót a Cleonának. Ha sikerül, a készüléked
   mások számára jobban elérhető, és segíti a hálózatot. A Cleona közben csak a
-  te routereddel beszél, nem az internettel.
+  te routereddel beszél, nem az internettel. Ha a routered elutasítja, a 2.
+  fejezet „Porttovábbítás beállítása" része megmondja, mit tehetnél.
 - **Nyilvános címbejegyzések** (alapértelmezés: be). Ha a készülékednek még
   túl kevés szomszédja van, egy nyilvános címtárban (Nostr) keres további
   belépési pontokat, és ha ő maga jól elérhető, ott bejegyezi magát. A bejegyzés
@@ -1170,6 +1368,7 @@ amikor egyes terjesztési útvonalak kiesnek vagy blokkolódnak:
    frissítést.
 3. Ha a „Telepítés" gombra koppintasz, a telepítés további rákérdezés nélkül
    elindul. Androidon emellett a rendszer is mutatja a telepítő ablakát.
+   Samsung telefonokon az „Automatikus blokkoló” (Auto Blocker) blokkolja a telepítést, amíg be van kapcsolva -- lásd: „Az alkalmazás telepítése” a 2. fejezetben.
 
 Régebbi verziók nem kerülnek felajánlásra -- egy frissítés mindig csak előre
 megy. Ha egy verzió olyan régi, hogy már nem tud együttműködni a hálózattal, a

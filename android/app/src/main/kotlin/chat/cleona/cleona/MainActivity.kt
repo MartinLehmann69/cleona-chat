@@ -127,6 +127,20 @@ class MainActivity : FlutterActivity() {
         // Extras of a message notification's tap intent (§22.8).
         private const val EXTRA_CONVERSATION_ID = "conversationId"
         private const val EXTRA_IDENTITY = "identity"
+        // §22.8 "A reaction" (S437 E-4 K-3): the tag of a conversation's
+        // reaction notification; its id is the conversation's hashCode(),
+        // as for the message notification, which carries no tag.
+        private const val REACTION_TAG = "reaction"
+
+        // What each shown reaction notification holds, so that it can be
+        // posted again silently (updateBadgeCount). Process-wide: the
+        // Activity may be recreated while the notification stands.
+        private data class ReactionNote(
+            val identity: String,
+            val title: String,
+            val lines: List<Pair<String, String>>,
+        )
+        private val reactionNotifications = HashMap<String, ReactionNote>()
     }
 
     // Samsung Auto-Blocker revokes REQUEST_INSTALL_PACKAGES after ~30 min.
@@ -373,6 +387,28 @@ class MainActivity : FlutterActivity() {
                     val conversationId = call.argument<String>("conversationId") ?: ""
                     val manager = getSystemService(NotificationManager::class.java)
                     manager.cancel(conversationId.hashCode())
+                    result.success(null)
+                }
+                // §22.8 "A reaction" (S437 E-4 K-3): the conversation's own
+                // reaction notification, one line per reaction not yet seen.
+                "postReactionNotification" -> {
+                    val conversationId = call.argument<String>("conversationId") ?: ""
+                    val identity = call.argument<String>("identity") ?: ""
+                    val title = call.argument<String>("title") ?: "Cleona"
+                    val lines = call.argument<List<Map<String, String>>>("lines")
+                        ?.map { Pair(it["title"] ?: "", it["body"] ?: "") }
+                        ?: emptyList()
+                    val silent = call.argument<Boolean>("silent") ?: true
+                    if (conversationId.isNotEmpty() && lines.isNotEmpty()) {
+                        postReactionNotification(conversationId, identity, title, lines, silent)
+                    }
+                    result.success(null)
+                }
+                "cancelReactionNotification" -> {
+                    val conversationId = call.argument<String>("conversationId") ?: ""
+                    reactionNotifications.remove(conversationId)
+                    val manager = getSystemService(NotificationManager::class.java)
+                    manager.cancel(REACTION_TAG, conversationId.hashCode())
                     result.success(null)
                 }
                 // S412 (owner 05.11.2026, A): the screenshot click follows
@@ -1045,6 +1081,63 @@ class MainActivity : FlutterActivity() {
         manager.notify(conversationId.hashCode(), notification)
     }
 
+    // §22.8 "A reaction" (S437 E-4 K-3, Signal's form): a conversation's
+    // reaction notification of its own beside its message notification, in
+    // the same group, one line per reaction not yet seen (InboxStyle, the
+    // person's name in bold). Tapping opens the conversation like a message
+    // notification. [silent]: a line added within L4's 2 s, a removed line,
+    // or the app rings itself (D-125) — no second sound (E-1, E-3).
+    private fun postReactionNotification(
+        conversationId: String, identity: String, title: String,
+        lines: List<Pair<String, String>>, silent: Boolean
+    ) {
+        reactionNotifications[conversationId] = ReactionNote(identity, title, lines)
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(REACTION_TAG, conversationId.hashCode(),
+            buildReactionNotification(conversationId, ReactionNote(identity, title, lines), silent))
+    }
+
+    private fun buildReactionNotification(
+        conversationId: String, note: ReactionNote, silent: Boolean
+    ): android.app.Notification {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CONVERSATION_ID, conversationId)
+            putExtra(EXTRA_IDENTITY, note.identity)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, conversationId.hashCode(), intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val newest = note.lines.last()
+        val builder = NotificationCompat.Builder(this, MSG_CHANNEL_ID)
+            .setContentTitle(note.title)
+            .setContentText(newest.second)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup("cleona_messages")
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setSilent(silent)
+        if (note.lines.size > 1) {
+            val style = NotificationCompat.InboxStyle()
+            for ((person, text) in note.lines) {
+                val line = android.text.SpannableStringBuilder()
+                if (person.isNotEmpty()) {
+                    line.append(person, android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    line.append(' ')
+                }
+                line.append(text)
+                style.addLine(line)
+            }
+            builder.setStyle(style)
+        }
+        return builder.build()
+    }
+
     // A-1: `loopingPlayer`, `playAssetSound`, `startLoopSound` and
     // `stopLoopSound` lived here until 2026-08-15 — as instance fields and
     // methods of the Activity. They have moved to
@@ -1164,15 +1257,32 @@ class MainActivity : FlutterActivity() {
                     .build()
                 manager.notify(0, notification)
             } else {
-                // Nothing unread anywhere: the summary goes as well.
+                // Nothing unread anywhere: the summary goes as well. Its
+                // cancellation takes the notifications of its group with it,
+                // the reaction notifications included — those stand
+                // independent of unread (§22.8 "A reaction", S437 E-4: a
+                // change of the badge leaves them), so each one still shown
+                // is posted again, silently. NOT MEASURED ON A DEVICE.
+                val shownReactions = manager.activeNotifications
+                    .filter { it.tag == REACTION_TAG }
+                    .map { it.id }
+                    .toHashSet()
                 manager.cancel(0)
+                for ((conversationId, note) in reactionNotifications) {
+                    if (conversationId.hashCode() in shownReactions) {
+                        manager.notify(REACTION_TAG, conversationId.hashCode(),
+                            buildReactionNotification(conversationId, note, true))
+                    }
+                }
             }
             // Only the message channel: the service notice (`cleona_service`)
             // and a ringing call (`cleona_calls`) are not touched. Id 0 is the
-            // summary, handled above.
+            // summary, handled above. A reaction notification (tag
+            // REACTION_TAG) counts as no unread item and is not touched either.
             val keep = unreadConversationIds.map { it.hashCode() }.toHashSet()
             for (sbn in manager.activeNotifications) {
                 if (sbn.notification.channelId == MSG_CHANNEL_ID &&
+                    sbn.tag != REACTION_TAG &&
                     sbn.id != 0 && sbn.id !in keep) {
                     manager.cancel(sbn.tag, sbn.id)
                 }

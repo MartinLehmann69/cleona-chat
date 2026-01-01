@@ -73,7 +73,8 @@ typedef SegmentBinding = Future<RawDatagramSocket> Function(
 /// The real binding. Default value.
 Future<RawDatagramSocket> realSegmentBinding(
         InternetAddress destination, int port) =>
-    RawDatagramSocket.bind(destination, port, reuseAddress: true, reusePort: true);
+    RawDatagramSocket.bind(destination, port,
+        reuseAddress: true, reusePort: searchReusePort);
 
 /// The socket that calls, on a port of its own. Replaceable for the smoke,
 /// which needs a socket that refuses a datagram the way Windows does

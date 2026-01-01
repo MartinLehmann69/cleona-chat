@@ -70,7 +70,6 @@ class CallService {
   Timer? _captureTimer;
   Int16List? _captureBuf;
   JitterBuffer? _jitterBuffer;
-  bool _speakerEnabled = true;
 
   /// The user's "mute" of the 1:1 call — held here, not only in the voice
   /// session: a tap while no session is open (permission dialog still up,
@@ -79,6 +78,16 @@ class CallService {
   /// Handed to every session that opens ([_startVoiceSession]); reset when
   /// the call ends ([_stopVoiceSession]).
   bool _micMuted = false;
+
+  /// The user's "mute" of the group call — the same rule as [_micMuted] for
+  /// the 1:1 call: held here, not only in the mixer. A tap before the mixer
+  /// runs (the initiator while inviting, Android while the permission
+  /// dialog is up) went to the 1:1 field: the screen showed "muted", the
+  /// mixer started unmuted and sent the microphone, and the next 1:1 call
+  /// began muted (S435, after S418 WIN 64.W02). Handed to every mixer that
+  /// starts ([_startAudioMixer]); reset when the group call ends
+  /// ([_stopAudioMixer]).
+  bool _groupMicMuted = false;
 
   /// The caller `route_policy.dart`'s file doc says `RoutePolicy` needs but
   /// never gets on its own (S367): drains `VoiceSession.pollEvent()` on
@@ -693,6 +702,9 @@ class CallService {
     _planeDTransport.onLossFeedback = _onLossFeedback;
     _planeDTransport.onLineLimit = _onLineLimit;
 
+    // No group video to a participant without a video path (S449 E-6,
+    // [peerVideoPathChanged]).
+    groupCallManager.peerHasNoVideoPath = peerHasNoVideoPath;
     // The same E5 version field as the 1:1 INVITE (S398-W2).
     groupCallManager.callerAppMajorMinor = ownAppMajorMinor;
     // The group of the call goes with every signal (§17.2, §16.2.2): to a
@@ -730,6 +742,7 @@ class CallService {
       } catch (_) {}
       _stopAudioMixer();
       _stopGroupVideo();
+      forgetPeersWithoutVideoPath(info.callId);
       onGroupCallEnded?.call(info);
       onStateChanged?.call();
     };
@@ -745,6 +758,9 @@ class CallService {
               '${GroupCallManager.maxParticipantsVideo} participants — '
               'video switched off for this call (§17.7)');
           _stopGroupVideo();
+        } else if (session != null) {
+          // A late joiner learns this device's video state once (§17.5).
+          _announceGroupVideoStateTo(session, hex);
         }
       } else if (state == ParticipantState.left ||
           state == ParticipantState.crashed) {
@@ -781,7 +797,10 @@ class CallService {
     groupCallManager.onGroupMediaBody = (senderHex, kind, body) {
       switch (kind) {
         case DFrameKind.video:
-          _groupVideoReceiver?.addFrame(senderHex, Uint8List.fromList(body));
+          // One group video frame is one FRAGMENT (§17.1, S442 GV-3); the
+          // receiver puts each sender's frames back together.
+          _groupVideoReceiver?.addFragment(
+              senderHex, Uint8List.fromList(body));
         case DFrameKind.voice:
           _audioMixer?.addFrame(senderHex, Uint8List.fromList(body));
         case DFrameKind.stream:
@@ -838,10 +857,13 @@ class CallService {
 
   Future<CallInfo?> startCall(String peerNodeIdHex, {bool video = false}) async {
     if (groupCallManager.currentGroupCall != null) {
-      // S425 N4-1: this was the one silent refusal of startCall (33.A01 on
-      // 16.11.: a group call that never ended swallowed the 1:1 call). A
-      // hint for the user follows after the release (owner „3 b“).
+      // S425 N4-1: this refusal used to be silent (33.A01 on 16.11.: a
+      // group call that never ended swallowed the 1:1 call). The user is
+      // told why, like at the refusals below (owner S425 „3 b“: the hint
+      // after the release).
       _log.info('1:1 call to ${peerNodeIdHex.substring(0, 8)} not started — '
+          'a group call is still running on this device');
+      onCallUnavailable?.call(CallUnavailableReason.groupCallActive,
           'a group call is still running on this device');
       return null;
     }
@@ -855,7 +877,7 @@ class CallService {
           'calls not allowed with this contact');
       return null;
     }
-    if (!_mediaCarrierReady('1:1-Anruf')) return null;
+    if (!_mediaCarrierReady('1:1 call')) return null;
     // §17.2: NO ringback tone here.
     //
     // Previously at this place stood `notificationSound.playRingback()`, with
@@ -913,7 +935,7 @@ class CallService {
     // worst answer. Instead the regular refusal with reason —
     // §17.2 provides it as an ordinary cell, and the caller sees
     // "refused" instead of endless "ringing".
-    if (!_mediaCarrierReady('Anrufannahme')) {
+    if (!_mediaCarrierReady('Call answer')) {
       await callManager.rejectCall(reason: kCallRejectMediaUnavailable);
       return;
     }
@@ -961,32 +983,52 @@ class CallService {
     await callManager.hangup();
   }
 
+  /// Whether "mute" belongs to the group call: its mixer runs, or a group
+  /// call is under way without a 1:1 call (inviting, or accepted while the
+  /// mixer is still starting).
+  bool get _groupMuteApplies {
+    if (_audioMixer != null) return true;
+    if (callManager.currentCall != null) return false;
+    final group = groupCallManager.currentGroupCall;
+    return group != null && group.state != GroupCallState.ended;
+  }
+
   bool get isMuted {
-    if (_audioMixer != null) return _audioMixer!.isMuted;
+    if (_groupMuteApplies) return _groupMicMuted;
     return _micMuted;
   }
 
   void toggleMute() {
-    if (_audioMixer != null) {
-      _audioMixer!.muted = !_audioMixer!.isMuted;
+    if (_groupMuteApplies) {
+      _groupMicMuted = !_groupMicMuted;
+      _audioMixer?.muted = _groupMicMuted;
       return;
     }
     _micMuted = !_micMuted;
     _voiceSession?.micMuted = _micMuted;
   }
 
+  /// Read from the route the voice session reports, not from a flag of our
+  /// own: a flag that started at "on" showed the speaker as active while
+  /// Android played through the earpiece, so the first tap switched to the
+  /// earpiece and nothing audible changed (S438, field log 22.11.2026).
   bool get isSpeakerEnabled {
     if (_audioMixer != null) return _audioMixer!.isSpeakerEnabled;
-    return _speakerEnabled;
+    final session = _voiceSession;
+    if (session == null) return false;
+    try {
+      return session.getReport().outputIsSpeaker;
+    } on VoiceSessionException {
+      return false;
+    }
   }
 
   void toggleSpeaker() {
     if (_audioMixer != null) {
       _audioMixer!.speakerEnabled = !_audioMixer!.isSpeakerEnabled;
     } else if (_voiceSession != null) {
-      _speakerEnabled = !_speakerEnabled;
       final route =
-          _speakerEnabled ? VoiceRoute.speaker : VoiceRoute.earpiece;
+          isSpeakerEnabled ? VoiceRoute.earpiece : VoiceRoute.speaker;
       final rc = _voiceSession!.setRoute(route);
       if (rc < 0) {
         _log.debug('setRoute(${route.logName}) returned $rc');
@@ -1002,7 +1044,7 @@ class CallService {
   Future<GroupCallInfo?> startGroupCall(String groupIdHex,
       {Set<String>? invitees}) async {
     if (callManager.currentCall != null) return null;
-    if (!_mediaCarrierReady('Gruppenanruf')) return null;
+    if (!_mediaCarrierReady('Group call')) return null;
     final session = await groupCallManager.startGroupCall(groupIdHex,
         invitees: invitees);
     return session?.toGroupCallInfo();
@@ -1033,6 +1075,7 @@ class CallService {
       final granted = await AudioPermissions.requestRecordAudio();
       if (!granted) {
         _log.warn('RECORD_AUDIO permission denied — group call audio disabled');
+        _setGroupCaptureUnavailable(session, true);
         return;
       }
     }
@@ -1046,6 +1089,10 @@ class CallService {
         profileDir: _ctx.profileDir,
         ownSendKeyVersion: session.ownSendKeyVersion,
       );
+      // A "mute" tapped before the mixer existed holds (as the 1:1 call in
+      // [_startVoiceSession]; the mixer reads it on every capture tick, so
+      // setting it before start() is the same path).
+      if (_groupMicMuted) _audioMixer!.muted = true;
       session.peerSendKeys
           .forEach((hex, k) => _audioMixer!.setPeerSendKey(hex, k.key));
       _audioMixer!.onAudioFrame = (encryptedFrame) {
@@ -1056,7 +1103,11 @@ class CallService {
       };
       // Mode before stream-open — see _startVoiceSession for the rationale.
       onSetCallAudioModeAndroid?.call(true);
-      await _audioMixer!.start();
+      final started = await _audioMixer!.start();
+      // S451 LG-3: as the 1:1 call (captureUnavailable) — without a voice
+      // session this device neither captures nor plays, and the user is
+      // told so.
+      _setGroupCaptureUnavailable(session, !started);
       session.audioBackend = _audioMixer!.backendLibrary;
       // Poll audio levels at 4 Hz for active speaker detection + mute inference.
       _audioLevelTimer?.cancel();
@@ -1076,7 +1127,16 @@ class CallService {
       });
     } catch (e) {
       _log.error('Audio mixer start failed: $e');
+      _setGroupCaptureUnavailable(session, true);
     }
+  }
+
+  /// Sets [GroupCallSession.captureUnavailable] and redraws the surface
+  /// when it changes (S451 LG-3).
+  void _setGroupCaptureUnavailable(GroupCallSession session, bool unavailable) {
+    if (session.captureUnavailable == unavailable) return;
+    session.captureUnavailable = unavailable;
+    onStateChanged?.call();
   }
 
   void _stopAudioMixer() {
@@ -1088,12 +1148,98 @@ class CallService {
       _log.warn('AudioMixer stop threw (swallowed): $e');
     }
     _audioMixer = null;
+    _groupMicMuted = false;
     onResetCallAudioModeAndroid?.call();
     if (Platform.isAndroid) {
       ForegroundServiceControl.demoteAfterCall();
     }
   }
 
+  /// Our OWN video in the running group call changed (§17.5): the user
+  /// switched it on or off ([toggleGroupVideo]), it could not start, or this
+  /// process has no video path at all. [recipients] are the joined
+  /// participants to tell — all of them on a change, one on a late join.
+  ///
+  /// Fired once per change, never on a clock (Arbeitsregel 5). The service
+  /// turns it into one `CALL_MEDIA_STATE` per recipient
+  /// (`CleonaService._announceOwnGroupVideoState`). I12: this reports what WE
+  /// send; nothing here reads or changes a peer's video.
+  void Function(GroupCallSession session, List<String> recipients,
+      bool sendingVideo, CallVideoOffReason reason)? onOwnGroupVideoStateChanged;
+
+  /// The own group video state last announced in the running group call —
+  /// the dedup that makes "once per change" hold, and what a participant
+  /// who joins later is told ([_announceGroupVideoStateTo]).
+  ({bool sending, CallVideoOffReason reason})? _groupOwnVideoAnnounced;
+
+  /// The joined participants this device can tell its video state: those it
+  /// may hold a media pair with (§17.7, a contact with call consent), and —
+  /// since S442 (owner E-24, "GV-1 a") — every fellow member that is no
+  /// contact, over the group pair (§17.2 "To a fellow member who is not a
+  /// contact, the signals of a call in their group go over the group pair";
+  /// [_reachedOverGroupPair]). Its picture reaches it through a broker
+  /// (§17.7), and without the state it would not learn why none comes.
+  /// Since S442 (owner E-28, "GV-2' a") also a contact WITHOUT call consent,
+  /// over the contact way: the state carries no address and no Plane D
+  /// material — call consent keeps guarding those (§17.3,
+  /// `GroupCallManager._callPairAdmissible`) — and the receiver checks no
+  /// consent for it (`CleonaService.handleCallMediaState`). So every joined
+  /// participant: a contact over the contact way, any other member over
+  /// the group pair.
+  List<String> _groupVideoStateRecipients(GroupCallSession session) => [
+        for (final hex in session.joinedParticipantIds)
+          if (hex != _ctx.identity.userIdHex) hex,
+      ];
+
+  /// Whether a signal of the group call to [peerHex] goes over the group
+  /// pair: [peerHex] is no contact at all — the seam takes the group pair
+  /// exactly then (`CleonaService._myceliumFrameSend`, `contact == null`).
+  /// A contact without call consent is not reached this way: it is a
+  /// contact, and the seam sends to it as one.
+  bool _reachedOverGroupPair(String peerHex) =>
+      !_ctx.contacts.containsKey(peerHex);
+
+  void _announceGroupVideoState(GroupCallSession session, bool sendingVideo,
+      CallVideoOffReason reason) {
+    final r = sendingVideo ? CallVideoOffReason.unspecified : reason;
+    final last = _groupOwnVideoAnnounced;
+    if (last != null && last.sending == sendingVideo && last.reason == r) {
+      return;
+    }
+    _groupOwnVideoAnnounced = (sending: sendingVideo, reason: r);
+    final recipients = _groupVideoStateRecipients(session);
+    if (recipients.isEmpty) return;
+    onOwnGroupVideoStateChanged?.call(session, recipients, sendingVideo, r);
+  }
+
+  /// A participant joined after this device announced its video state: it
+  /// gets the current state once (event-driven, Arbeitsregel 5).
+  void _announceGroupVideoStateTo(GroupCallSession session, String hex) {
+    final last = _groupOwnVideoAnnounced;
+    if (last == null) return;
+    // E-28 "GV-2' a": every joined participant, see
+    // [_groupVideoStateRecipients].
+    if (hex == _ctx.identity.userIdHex) return;
+    onOwnGroupVideoStateChanged
+        ?.call(session, [hex], last.sending, last.reason);
+  }
+
+  /// Starts the group video side when the call is running (§17.5, §17.7;
+  /// S442 GV-1, owner E-22).
+  ///
+  /// **Capability, not platform.** Until S442 this asked for Linux, macOS or
+  /// Windows — a leftover of the VP8 path (`337875656`), which had desktop
+  /// libraries only. It let exactly the processes through that have no video
+  /// engine (the desktop daemon) and shut out the ones that have it (Android,
+  /// iOS). Now the question is whether this process has a video engine
+  /// factory ([createVideoEngine]); without one, own video is off with the
+  /// reason `notSupported`, said once to the participants and once in the
+  /// log, and no decoder is opened (its textures could not be shown in this
+  /// process anyway).
+  ///
+  /// **Own video starts OFF** (owner S442 E-22, G-2 a: "Kamera beim
+  /// Gruppenanruf aus, bis die Person tippt"). Only the receive side starts
+  /// here; the camera opens on the first tap ([toggleGroupVideo]).
   Future<void> _startGroupVideo(GroupCallSession session) async {
     // §17.7: no video start (own or on accepting) above the video limit.
     session.applyVideoCap(GroupCallManager.maxParticipantsVideo);
@@ -1102,40 +1248,134 @@ class CallService {
           '${GroupCallManager.maxParticipantsVideo} participants (§17.7)');
       return;
     }
-    if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows) ||
-        session.ownSendKey == null) {
+    if (session.ownSendKey == null) return;
+    if (createVideoEngine == null) {
+      session.ownVideoAvailable = false;
+      _log.info('Group video not available: no video engine in this process '
+          '(§17.5) — own video off (notSupported), no decoder opened');
+      _announceGroupVideoState(session, false, CallVideoOffReason.notSupported);
       return;
     }
-    _startGroupVideoCapture(session);
+    session.ownVideoAvailable = true;
     _startGroupVideoReceiver(session);
   }
 
-  void _startGroupVideoCapture(GroupCallSession session) {
-    if (session.ownSendKey == null || createVideoEngine == null) return;
+  /// Whether our own video in the running group call is on.
+  bool get isGroupVideoSending =>
+      groupCallManager.currentGroupCall?.ownVideoSending ?? false;
+
+  /// The user's tap on the video button of the group call (owner S442 E-22,
+  /// G-2 a; S399 V-1). The first "on" asks for the camera (Android, §23.2 —
+  /// the same request as the 1:1 video call) and opens the engine; later
+  /// taps switch capture off and on (`VideoEngine.muted`, the same switch as
+  /// the 1:1 [toggleVideoMute]). Every change is told to the participants
+  /// once (§17.5).
+  ///
+  /// A no-op (with a log line) when this process has no video path or the
+  /// call is past the video limit — the button is not offered then
+  /// (`GroupCallInfo.ownVideoAvailable`).
+  Future<void> toggleGroupVideo() async {
+    final session = groupCallManager.currentGroupCall;
+    if (session == null || session.state != GroupCallState.inCall) {
+      _log.debug('toggleGroupVideo: no running group call — no-op');
+      return;
+    }
+    if (!session.ownVideoAvailable ||
+        session.videoSwitchedOff ||
+        createVideoEngine == null) {
+      _log.info('toggleGroupVideo: own video not available in this call '
+          '(engine=${createVideoEngine != null}, '
+          'switchedOff=${session.videoSwitchedOff}) — no-op');
+      return;
+    }
+    if (session.ownVideoSending) {
+      session.ownVideoSending = false;
+      try {
+        (_groupVideoEngine as dynamic)?.muted = true;
+      } catch (e) {
+        _log.debug('toggleGroupVideo: mute dispatch failed: $e');
+      }
+      _log.info('Group video: own video switched off by the user');
+      _announceGroupVideoState(
+          session, false, CallVideoOffReason.userDisabled);
+      onStateChanged?.call();
+      return;
+    }
+    if (_groupVideoEngine == null) {
+      await _requestCameraForVideoCall();
+      // The call may have ended or grown past the limit while the
+      // permission dialog stood open.
+      if (!identical(groupCallManager.currentGroupCall, session) ||
+          session.state != GroupCallState.inCall ||
+          session.videoSwitchedOff) {
+        return;
+      }
+      final reason = await _startGroupVideoCapture(session);
+      if (reason != null) {
+        _log.info('Group video: own video did not start (${reason.name})');
+        _announceGroupVideoState(session, false, reason);
+        onStateChanged?.call();
+        return;
+      }
+    } else {
+      try {
+        (_groupVideoEngine as dynamic).muted = false;
+      } catch (e) {
+        _log.debug('toggleGroupVideo: unmute dispatch failed: $e');
+        return;
+      }
+    }
+    session.ownVideoSending = true;
+    _log.info('Group video: own video switched on by the user');
+    _announceGroupVideoState(session, true, CallVideoOffReason.unspecified);
+    onStateChanged?.call();
+  }
+
+  /// Opens and starts the own group video engine. Returns null when it runs,
+  /// otherwise the reason it does not (§17.5, the same reasons as the 1:1
+  /// [_failedVideoStart]).
+  Future<CallVideoOffReason?> _startGroupVideoCapture(
+      GroupCallSession session) async {
+    if (session.ownSendKey == null || createVideoEngine == null) {
+      return CallVideoOffReason.notSupported;
+    }
+    final dynamic engine;
     try {
-      _groupVideoEngine = createVideoEngine!(
+      engine = createVideoEngine!(
         session.ownSendKey!,
         (serializedFrame) =>
             groupCallManager.sendGroupVideoFrame(serializedFrame),
       );
-      // The factory no longer starts the engine (S399, O-3) — the caller
-      // does, here as in `_startVideoEngine`.
-      final dynamic engine = _groupVideoEngine;
-      unawaited(Future<void>(() async {
-        try {
-          await (engine as dynamic).start();
-        } catch (e) {
-          _log.error('Group video engine start threw: $e');
-        }
-      }));
     } catch (e) {
       _log.error('Group video engine start failed: $e');
       _groupVideoEngine = null;
+      return CallVideoOffReason.startFailed;
     }
+    _groupVideoEngine = engine;
+    // The factory no longer starts the engine (S399, O-3) — the caller
+    // does, here as in `_startVideoEngine`.
+    final bool ok;
+    try {
+      ok = (await (engine as dynamic).start()) == true;
+    } catch (e) {
+      _log.error('Group video engine start threw: $e');
+      if (identical(_groupVideoEngine, engine)) _groupVideoEngine = null;
+      return CallVideoOffReason.startFailed;
+    }
+    if (!ok) {
+      if (identical(_groupVideoEngine, engine)) _groupVideoEngine = null;
+      try {
+        (engine as dynamic).stop();
+      } catch (_) {}
+      return _startFailureReason(engine);
+    }
+    return null;
   }
 
   void _startGroupVideoReceiver(GroupCallSession session) {
     if (session.ownSendKey == null) return;
+    // A rejoin starts the side again; the old sessions go first.
+    _groupVideoReceiver?.dispose();
     _groupVideoReceiver = GroupVideoReceiver(
       profileDir: _ctx.profileDir,
     );
@@ -1146,8 +1386,64 @@ class CallService {
     };
     // A peer's decoder that has lost its keyframe cannot recover on its own —
     // asking the sender is signalling, which the video ABI deliberately does
-    // not do. Reuses the 1:1 keyframe request path.
-    _groupVideoReceiver!.onKeyframeNeeded = (_) => onKeyframeRequested?.call();
+    // not do. Until S442 this went to the OWN 1:1 engine (S399 V-5); now it
+    // goes to the sender of that picture.
+    _groupVideoReceiver!.onKeyframeNeeded = sendGroupKeyframeRequest;
+  }
+
+  /// Asks [senderHex] for a fresh keyframe of its group video (S399 V-5):
+  /// a participant who joins mid-stream, or whose keyframe arrived
+  /// incomplete, otherwise waits for the sender's next periodic keyframe.
+  ///
+  /// One request per sender and gap ([KeyframeRequestGate], keyed by call
+  /// AND sender — senders key independently). The same signal and way as the
+  /// 1:1 [sendKeyframeRequest] (§17.2) to a participant this device may hold
+  /// a media pair with; to a fellow member that is no contact — whose
+  /// picture comes through a broker (§17.7) — over the group pair, naming the
+  /// group of the call (S442, owner E-24 "GV-1 a"; the receiver admits it
+  /// only from a participant of its running call there,
+  /// `CleonaService._groupPairRunningCallAdmits`).
+  void sendGroupKeyframeRequest(String senderHex) {
+    final session = groupCallManager.currentGroupCall;
+    if (session == null || session.state != GroupCallState.inCall) return;
+    // E-28 "GV-2' a": also a contact without call consent, over the contact
+    // way — the request carries nothing call consent guards (§17.3).
+    final overGroupPair = _reachedOverGroupPair(senderHex);
+    if (!_keyframeRequests.allow(
+        '${session.callIdHex}/$senderHex', DateTime.now())) {
+      return;
+    }
+    _ctx
+        .sendToUser(
+          recipientUserId: hexToBytes(senderHex),
+          messageType: proto.MessageType.MT_CALL_KEYFRAME_REQUEST,
+          payload: Uint8List(0),
+          groupId: overGroupPair ? hexToBytes(session.groupIdHex) : null,
+        )
+        .catchError((Object e, StackTrace st) {
+      _log.error('CALL_KEYFRAME_REQUEST (group) threw (detached): $e\n$st');
+      return false;
+    });
+  }
+
+  /// An incoming `CALL_KEYFRAME_REQUEST` (§17.2). From a joined participant
+  /// of the running group call it asks for a keyframe of OUR group video —
+  /// forced only while we send one. Anything else is the 1:1 request, as
+  /// before S442.
+  void handleKeyframeRequest(HarvestEvent event) {
+    final group = groupCallManager.currentGroupCall;
+    if (group != null && group.state == GroupCallState.inCall) {
+      final senderHex = bytesToHex(Uint8List.fromList(event.senderUserId));
+      if (group.participants[senderHex]?.state == ParticipantState.joined) {
+        if (group.ownVideoSending) {
+          try {
+            (_groupVideoEngine as dynamic)?.forceKeyframe();
+          } catch (_) {}
+        }
+        return;
+      }
+    }
+    onKeyframeRequested?.call();
   }
 
   void _applyScreenSharePreset(ScreenSharePreset? preset) {
@@ -1173,6 +1469,9 @@ class CallService {
     _groupVideoEngine = null;
     _groupVideoReceiver?.dispose();
     _groupVideoReceiver = null;
+    _groupOwnVideoAnnounced = null;
+    final session = groupCallManager.currentGroupCall;
+    if (session != null) session.ownVideoSending = false;
   }
 
   // ── Voice Session (1:1) ───────────────────────────────────────────
@@ -1258,7 +1557,6 @@ class CallService {
       _playbackCodec = VoiceCodec.fromFormat(format);
       _captureBuf = Int16List(format.frameSamples);
       _jitterBuffer = JitterBuffer(bufferDepth: 2, maxBufferSize: 6);
-      _speakerEnabled = true;
 
       onSetCallAudioModeAndroid?.call(true);
       voiceSession.start();
@@ -1841,6 +2139,10 @@ class CallService {
   /// fragment is refused, the rest of that frame is not sent either: the
   /// receiver could not use it.
   void _sendVideoFrame(CallSession session, Uint8List videoFrame) {
+    // A peer that said its device has no video path decodes nothing: no
+    // frame goes to it (CLAUDE.md rule 5, S449 E-6; see
+    // [peerVideoPathChanged]).
+    if (peerHasNoVideoPath(session.callIdHex, session.peerNodeIdHex)) return;
     final fragments = splitVideoFrame(
         videoFrame, DFrameKind.video.frameClass.payloadCapacity);
     if (fragments.isEmpty) {
@@ -1862,6 +2164,71 @@ class CallService {
     }
     session.videoFramesSent++;
   }
+
+  // ── Peers without a video path (§17.5, S449 E-6) ──────────────────
+
+  /// Per callIdHex: the peers whose last `CALL_MEDIA_STATE` in that call
+  /// said `notSupported` — their device has no video path at all, so it
+  /// has no decoder either (`CallVideoOffReason.notSupported`).
+  ///
+  /// Owner S449 E-6: no video to devices that report `notSupported`.
+  /// Frames to such a peer would be 150–800 kbit/s
+  /// nobody decodes (CLAUDE.md rule 5). What stops is only the frames TO that
+  /// peer: our own capture, encoder and announced state stay as they are —
+  /// in a group call another participant may still take our video, and in
+  /// both cases the peer can say something else later. No other reason
+  /// stops anything: "switched off", "bandwidth" or "start failed" describe
+  /// the peer's own sending, not whether it can show a picture.
+  final Map<String, Set<String>> _peersWithoutVideoPath = {};
+
+  /// Whether [peerHex] said in [callIdHex] that its device has no video
+  /// path. Read on every video frame (1:1 [_sendVideoFrame], group
+  /// [GroupCallManager.peerHasNoVideoPath]).
+  bool peerHasNoVideoPath(String callIdHex, String peerHex) =>
+      _peersWithoutVideoPath[callIdHex]?.contains(peerHex) ?? false;
+
+  /// The peer's last `CALL_MEDIA_STATE` changed whether it has a video path
+  /// (`CleonaService.handleCallMediaState`). Event-driven only — no timer,
+  /// no message of our own.
+  ///
+  /// When a peer that had none has one again, our next frame must be a
+  /// keyframe: everything since was not sent, so a delta frame would find
+  /// no reference at its decoder. The same forcing a `CALL_KEYFRAME_REQUEST`
+  /// triggers ([onKeyframeRequested], [handleKeyframeRequest]).
+  void peerVideoPathChanged(String callIdHex, String peerHex,
+      {required bool noVideoPath}) {
+    final short = peerHex.length >= 8 ? peerHex.substring(0, 8) : peerHex;
+    final call = callIdHex.length >= 8 ? callIdHex.substring(0, 8) : callIdHex;
+    if (noVideoPath) {
+      if ((_peersWithoutVideoPath[callIdHex] ??= <String>{}).add(peerHex)) {
+        _log.info('Video to $short in call $call stops: the peer has no '
+            'video path (notSupported, §17.5)');
+      }
+      return;
+    }
+    final peers = _peersWithoutVideoPath[callIdHex];
+    if (peers == null || !peers.remove(peerHex)) return;
+    if (peers.isEmpty) _peersWithoutVideoPath.remove(callIdHex);
+    _log.info('Video to $short in call $call resumes: the peer no longer '
+        'reports notSupported — next frame a keyframe');
+    final one = callManager.currentCall;
+    if (one != null && one.callIdHex == callIdHex) {
+      try {
+        (_videoEngine as dynamic)?.forceKeyframe();
+      } catch (_) {}
+    }
+    final group = groupCallManager.currentGroupCall;
+    if (group != null && group.callIdHex == callIdHex && group.ownVideoSending) {
+      try {
+        (_groupVideoEngine as dynamic)?.forceKeyframe();
+      } catch (_) {}
+    }
+  }
+
+  /// The call ended: what its peers said about their video path goes with
+  /// it.
+  void forgetPeersWithoutVideoPath(String callIdHex) =>
+      _peersWithoutVideoPath.remove(callIdHex);
 
   /// The reassembly of the peer's video in the running 1:1 call (§17.1).
   ///

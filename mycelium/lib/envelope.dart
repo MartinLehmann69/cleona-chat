@@ -6,6 +6,8 @@ import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/identity/rotation_chain.dart';
 import 'package:mycelium/address.dart';
 import 'package:mycelium/anchor_book.dart';
+import 'package:mycelium/envelope_key_signature.dart';
+import 'package:mycelium/envelope_prekey.dart';
 import 'package:mycelium/envelope_tag.dart';
 import 'package:mycelium/post_box.dart';
 
@@ -15,11 +17,12 @@ import 'package:mycelium/post_box.dart';
 export 'package:mycelium/address.dart';
 export 'package:mycelium/anchor_book.dart';
 export 'package:mycelium/post_box.dart';
+export 'package:mycelium/envelope_key_signature.dart'
+    show EnvelopeKeyChanges, Opened;
 
 /// The envelope.
 ///
-/// Seal and unseal — nothing more. NO crypto is
-/// written here: every computation of this file goes to `PerMessageKem`,
+/// Seal and unseal — nothing more. NO crypto is written here: every computation of this file goes to `PerMessageKem`,
 /// `SodiumFFI`, `OqsFFI` and `RotationChain` in `lib/core/`. What this file
 /// contributes is exclusively packing and unpacking the bytes — and the ONE
 /// point where a sender is accepted (`anchor_book.dart`, [senderAccept]).
@@ -41,14 +44,17 @@ class EnvelopeBroken implements Exception {
   String toString() => 'UmschlagKaputt: $reason';
 }
 
+/// Pairs told when a SIGNED envelope's sender held: the code it came under names a group pair's group (§4.3, D-131).
+abstract interface class EnvelopeSignedHeld { void signedHeld(Address from); }
+
 /// Seal and unseal.
 class Envelope {
   Envelope._();
 
   /// Four bytes at the start. Not meant as protection, but so that a
   /// packet that is no envelope at all stands out immediately instead of occupying expensive
-  /// crypto.
-  static final Uint8List _headerCode =
+  /// crypto. Read by the parking probe (`parked.dart`); never written.
+  static final Uint8List headerCode =
       Uint8List.fromList(<int>[0x4d, 0x59, 0x5a, 0x31]); // "MYZ1"
 
   static const int _edSigLength = 64;
@@ -88,11 +94,18 @@ class Envelope {
   /// way to the pair tag (`envelope_tag.dart`) — length field
   /// [kEnvelopeTagMark], then 32 B. Everything else stays signed: first
   /// contact, twin sync, a pair that showed nothing, a post box with no pairs.
+  ///
+  /// [form]: version 2, 3 or 4 (`envelope_prekey.dart`); without it the
+  /// one-time prekeys wired to [sender] choose, unwired it is version 2.
+  /// [keyFields] (§8.2 day keys): with the tag they bear a key signature, to
+  /// a peer with the bit only (`envelope_key_signature.dart`, D-161).
   static Uint8List seal({
     required Uint8List plaintext,
     required Address recipient,
     required PostBox sender,
     bool pairTag = false,
+    EnvelopeForm? form,
+    Uint8List? keyFields,
   }) {
     final bound = _charsData(
       sender: sender.address,
@@ -108,9 +121,11 @@ class Envelope {
       ..add(sender.address.toBytes())
       ..add(chain);
     if (kAB != null) {
+      final keySig = keySignatureFor(sender, recipient, keyFields);
       inside
-        ..add(_u16(kEnvelopeTagMark))
+        ..add(_u16(keySig == null ? kEnvelopeTagMark : kKeySignatureMark))
         ..add(envelopeTag(kAB, bound));
+      if (keySig != null) inside.add(keySig);
     } else {
       final sig = sender.sign(bound);
       inside
@@ -120,6 +135,10 @@ class Envelope {
     }
     inside.add(plaintext);
 
+    final f = form ?? envelopeFormFor(sender, recipient);
+    if (f is! EnvelopeFormIdentity) {
+      return envelopeSelectorSeal(headerCode, inside.toBytes(), recipient, f);
+    }
     final (header, ciphertext) = PerMessageKem.encrypt(
       plaintext: inside.toBytes(),
       recipientX25519Pk: recipient.x25519Pk,
@@ -128,7 +147,7 @@ class Envelope {
 
     final outside = Uint8List(_outsideHeader + ciphertext.length);
     var j = 0;
-    outside.setRange(j, j += 4, _headerCode);
+    outside.setRange(j, j += 4, headerCode);
     outside[j] = header.version;
     j += 1;
     outside.setRange(j, j += 32, header.ephemeralX25519Pk);
@@ -152,31 +171,61 @@ class Envelope {
   /// A tagged envelope (§4.4.3) holds when its tag holds under the `K_AB` of
   /// the pair the asserted sender address names — the sender the tag knows
   /// is the one the application gets (the implementation note of §4.4.3).
+  ///
+  /// [pair]: the pair whose code it arrived under — for a form with a
+  /// selector only that pair's one-time prekeys are tried (§4.6 item 2).
   static (Uint8List plaintext, Address sender) unseal({
     required Uint8List envelope,
     required PostBox recipient,
+    String? pair,
   }) {
-    final o = open(envelope: envelope, recipient: recipient);
+    final o = open(envelope: envelope, recipient: recipient, pair: pair);
     return (o.plaintext, o.sender);
   }
 
-  /// [unseal], and whether the envelope was the tagged form.
-  static ({Uint8List plaintext, Address sender, bool tagged}) open({
+  /// [unseal], whether the envelope was the tagged form, and whether a key
+  /// signature that held covers the sender's keys (`keySigned`, D-161) — over
+  /// the fields [keyFields] reads from the plaintext (none: empty).
+  static Opened open({
     required Uint8List envelope,
     required PostBox recipient,
+    String? pair,
+    Uint8List? Function(Uint8List plaintext)? keyFields,
   }) {
     final sodium = SodiumFFI();
     final oqs = OqsFFI()..init();
 
-    if (envelope.length <= _outsideHeader) {
+    if (envelope.length <= _outsideHeader - OqsFFI.mlKemCiphertextLength) {
       throw EnvelopeBroken('too short: ${envelope.length} B');
     }
     for (var k = 0; k < 4; k++) {
-      if (envelope[k] != _headerCode[k]) {
+      if (envelope[k] != headerCode[k]) {
         throw EnvelopeBroken('not an envelope');
       }
     }
+    // Versions 3 and 4 carry a selector (§4.3 "Wire format", §4.6).
+    void Function(Address sender)? held;
+    void Function()? refused;
+    final Uint8List inside;
+    if (envelopeSelectorForm(envelope[4])) {
+      final o = envelopeSelectorOpen(envelope, recipient, pair);
+      (inside, held, refused) = (o.inside, o.held, o.refused);
+    } else {
+      inside = _identityForm(envelope, recipient);
+    }
+    try {
+      return _inside(inside, recipient, held, sodium, oqs, keyFields);
+    } catch (_) {
+      refused?.call(); // tag, signature or sender refused: zero the capsule's ss_n
+      rethrow;
+    }
+  }
 
+  /// Version 2: the identity keys, no selector.
+  static Uint8List _identityForm(Uint8List envelope, PostBox recipient) {
+    if (envelope.length <= _outsideHeader) {
+      throw EnvelopeBroken('too short: ${envelope.length} B');
+    }
     var i = 4;
     final version = envelope[i];
     i += 1;
@@ -214,7 +263,14 @@ class Envelope {
       inside ??= open(parts);
     }
     if (inside == null) throw EnvelopeBroken(EnvelopeBroken.kemClosed);
+    return inside;
+  }
 
+  /// The sealed inside, the same in every form. [held]: a form with a
+  /// selector learns the sender once its tag or signatures held.
+  static Opened _inside(
+      Uint8List inside, PostBox recipient, void Function(Address)? held,
+      SodiumFFI sodium, OqsFFI oqs, Uint8List? Function(Uint8List)? keyFields) {
     if (inside.length < _insideHeaderTagged) {
       throw EnvelopeBroken('inside too short: ${inside.length} B');
     }
@@ -238,9 +294,12 @@ class Envelope {
     }
     final dsaSigLength = ByteData.sublistView(inside).getUint16(p, Endian.big);
     p += 2;
-    if (dsaSigLength == kEnvelopeTagMark) {
+    if (dsaSigLength == kEnvelopeTagMark || dsaSigLength == kKeySignatureMark) {
       final tag = _cut(inside, p, p += kEnvelopeTagLength);
-      final plaintext = _cut(inside, p, inside.length);
+      final keySig = dsaSigLength == kKeySignatureMark
+          ? keySignatureRead(inside, p)
+          : null;
+      final plaintext = _cut(inside, keySig?.end ?? p, inside.length);
       final pairs = envelopePairsOf(recipient);
       final keys = pairs?.tagKeysOf(sender) ?? const <Uint8List>[];
       if (pairs == null || keys.isEmpty) {
@@ -248,13 +307,26 @@ class Envelope {
       }
       final bound = _charsData(
           sender: sender, recipient: recipient.address, plaintext: plaintext);
-      final held =
+      final under =
           keys.where((kAB) => envelopeTagHolds(kAB, bound, tag)).firstOrNull;
-      if (held == null) throw EnvelopeBroken('pair tag does not hold');
-      final accepted = senderAccept(recipient.book, sender);
+      if (under == null) throw EnvelopeBroken('pair tag does not hold');
+      // §4.4.3 "The tag proves the message, never a key" (D-161): from a
+      // sender that has shown the bit for signed key changes not even a
+      // chain adopts keys under the tag alone — only under a key signature
+      // that holds; one that does not leaves the keys, not the message.
+      final keySigned = keySig != null &&
+          keySignatureHolds(keySig, sender, recipient.address.identifier,
+              keyFieldsIn(keyFields, plaintext));
+      final signs = switch (pairs) {
+        final EnvelopeKeyChanges k => k.keyChangesSigned(sender),
+        _ => false,
+      };
+      final accepted =
+          senderAccept(recipient.book, sender, adopt: !signs || keySigned);
+      held?.call(accepted);
       pairs.tagShown(accepted);
-      if (pairs case final EnvelopeTagHeld h) h.tagHeld(accepted, held); // D-131
-      return (plaintext: plaintext, sender: accepted, tagged: true);
+      if (pairs case final EnvelopeTagHeld h) h.tagHeld(accepted, under); // D-131
+      return (plaintext: plaintext, sender: accepted, tagged: true, keySigned: keySigned);
     }
     if (p + _edSigLength > inside.length) {
       throw EnvelopeBroken('inside too short: ${inside.length} B');
@@ -280,11 +352,10 @@ class Envelope {
       throw EnvelopeBroken('ML-DSA signature does not verify');
     }
 
-    return (
-      plaintext: plaintext,
-      sender: senderAccept(recipient.book, sender),
-      tagged: false
-    );
+    final accepted = senderAccept(recipient.book, sender);
+    held?.call(accepted);
+    if (envelopePairsOf(recipient) case final EnvelopeSignedHeld h) h.signedHeld(accepted); // D-131
+    return (plaintext: plaintext, sender: accepted, tagged: false, keySigned: false);
   }
 
   /// What is signed: header code, the complete sender address, the
@@ -312,7 +383,7 @@ class Envelope {
   }) {
     final b = Uint8List(4 + Address.length + 32 + plaintext.length);
     var i = 0;
-    b.setRange(i, i += 4, _headerCode);
+    b.setRange(i, i += 4, headerCode);
     b.setRange(i, i += Address.length, sender.toBytes());
     b.setRange(i, i += 32, recipient.identifier);
     b.setRange(i, i += plaintext.length, plaintext);

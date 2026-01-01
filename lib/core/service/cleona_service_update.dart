@@ -1,4 +1,5 @@
-// AP-1c step 3 (docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6) — CLASS B.
+// AP-1c step 3 (deleted plan docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6, git
+// `e5ce37ece`) — CLASS B.
 //
 // In-network update: the orchestration of the signed update manifest —
 // checking, triggering, progress, fragment GC — together with the two
@@ -42,6 +43,12 @@ final Expando<int> _heldObjectBytesField = Expando<int>('heldObjectBytes');
 /// (S407-UPDATEFRAGMENTE W9, `installed_binary.dart`). Null on a desktop.
 final Expando<String> _installedBinaryPathField =
     Expando<String>('installedBinaryPath');
+
+/// The write step of a running self-seed (`_selfSeedCurrentBinary`,
+/// `seedBinaryFromFile`), awaited by `stop()` (S449 P-UPD-NACH-LOESCHUNG).
+/// Completes normally, never with an error.
+final Expando<Future<void>> _selfSeedWriteField =
+    Expando<Future<void>>('selfSeedWrite');
 
 extension InNetworkUpdateOps on CleonaService {
 
@@ -532,15 +539,26 @@ extension InNetworkUpdateOps on CleonaService {
   }
 
 
+  /// Whether this service's update store may no longer be written: the
+  /// service was stopped or the identity wiped (`_leaveEveryEdge` sets
+  /// `_disposed`, `retireStore` closes the store for good — S427-NT-2).
+  bool get _updateStoreRetired => _disposed || identity.storeRetired;
+
   /// Update-store housekeeping: drops the versions superseded by the newest
   /// known manifest (or, without one, [CleonaService.kCurrentAppVersion]),
   /// removes fragment files of the 3.x layout next to a checked complete
   /// object, and enforces a platform-dependent storage budget on what's
   /// left. Invoked once at startup and then hourly via [_binaryGcTimer].
+  ///
+  /// A run over a wiped identity or a stopped service does nothing (S449
+  /// P-UPD-NACH-LOESCHUNG G-1): asked at the start, after each `await` here
+  /// and between the steps of [BinaryUpdateManager.gc]. Until S449 the run
+  /// begun at start went on after the wipe and logged `garbageCollect
+  /// failed: PathNotFoundException` for the profile just deleted.
   Future<void> _runBinaryFragmentGc() async {
     final updater = _binaryUpdateManager;
     final store = _updateBinaryStore;
-    if (updater == null || store == null) return;
+    if (updater == null || store == null || _updateStoreRetired) return;
 
     // §19.6.4: drop on-demand foreign binaries past their TTL first, so the
     // budget decision below sees the post-eviction state.
@@ -551,6 +569,7 @@ extension InNetworkUpdateOps on CleonaService {
     } catch (e) {
       _log.debug('[update] on-demand eviction failed: $e');
     }
+    if (_updateStoreRetired) return;
 
     // The store is part of the bulk-cache class (S407-UPDATEFRAGMENTE,
     // `update_store_budget.dart`): the objects a desktop holds for others
@@ -576,7 +595,8 @@ extension InNetworkUpdateOps on CleonaService {
           manifestVersion: manifest?.version,
           manifestHashes: manifest?.binaryHashes,
           hold: hold,
-          phonePlatform: desktop ? null : Platform.operatingSystem);
+          phonePlatform: desktop ? null : Platform.operatingSystem,
+          retired: () => _updateStoreRetired);
     } catch (e) {
       _log.debug('[update] Fragment GC failed: $e');
     }
@@ -707,14 +727,15 @@ extension InNetworkUpdateOps on CleonaService {
   Future<void> _storedCheck(
       UpdateManifest manifest, UpdateTarget target, String complete) async {
     final updater = _binaryUpdateManager;
-    final signature = _binarySignatureOf(manifest, target.platform);
+    final signature = manifest.binarySignatureFor(target.platform);
     final hash = manifest.binaryHashes?[target.platform];
     if (updater == null || signature == null || hash == null) return;
     final ok = await updater.verifyFile(complete,
         platform: target.platform,
         version: target.version,
         expectedHash: hash,
-        maintainerSignature: signature);
+        maintainerSignature: signature.ed25519,
+        maintainerSignaturePq: signature.mlDsa);
     if (_updateSuperseded(target)) return;
     if (ok) {
       _updateReady(target);
@@ -746,7 +767,7 @@ extension InNetworkUpdateOps on CleonaService {
     final updater = _binaryUpdateManager;
     final store = _updateBinaryStore;
     final carrier = _updateCarrierField[this];
-    final signature = _binarySignatureOf(manifest, target.platform);
+    final signature = manifest.binarySignatureFor(target.platform);
     final hash = manifest.binaryHashes?[target.platform];
     if (updater == null || store == null || signature == null || hash == null) {
       _log.warn('startInNetworkUpdate: $target has no binary hash/signature '
@@ -765,7 +786,8 @@ extension InNetworkUpdateOps on CleonaService {
             platform: target.platform,
             version: target.version,
             expectedHash: hash,
-            maintainerSignature: signature);
+            maintainerSignature: signature.ed25519,
+            maintainerSignaturePq: signature.mlDsa);
     if (_updateSuperseded(target)) return false;
     if (!ok) {
       _log.error('startInNetworkUpdate: verification FAILED for $target — '
@@ -826,16 +848,6 @@ extension InNetworkUpdateOps on CleonaService {
     _log.info('startInNetworkUpdate: $target verified and ready');
     final carrier = _updateCarrierField[this];
     if (carrier != null) _ownObjectsHold(carrier);
-  }
-
-  static Uint8List? _binarySignatureOf(UpdateManifest m, String platform) {
-    final b64 = m.binarySignatures?[platform];
-    if (b64 == null) return null;
-    try {
-      return base64Decode(b64);
-    } on FormatException {
-      return null;
-    }
   }
 
   static void _deleteQuietly(String path) {

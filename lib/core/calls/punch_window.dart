@@ -127,6 +127,12 @@ final class PunchOutcome {
   /// In which round the path was confirmed (−1 if never).
   final int roundCarried;
 
+  /// Datagrams that carried the session's cookie but did not open under
+  /// `call_key` while the window ran (`DSession.framesNotOpened`, S442 V-1).
+  /// Not zero on a window that carried nothing means: the other side's
+  /// frames ARRIVED — the two `call_key`s differ, the path does not.
+  final int framesNotOpened;
+
   const PunchOutcome({
     this.address,
     this.port,
@@ -135,6 +141,7 @@ final class PunchOutcome {
     required this.packetsSent,
     required this.bytesSent,
     required this.roundCarried,
+    this.framesNotOpened = 0,
   });
 
   bool get carried => address != null;
@@ -144,7 +151,8 @@ final class PunchOutcome {
       ? 'PunchOutcome(carries ${address!.address}:$port, round $roundCarried, '
           '$packetsSent packets / $bytesSent B)'
       : 'PunchOutcome(does not carry: $refusal, '
-          '$packetsSent packets / $bytesSent B)';
+          '$packetsSent packets / $bytesSent B, '
+          '$framesNotOpened frames not opened)';
 }
 
 /// Runs ONE punch window against the other side's candidates (§17.3).
@@ -264,6 +272,7 @@ final class PunchWindow {
         packetsSent: _packets,
         bytesSent: _bytes,
         roundCarried: _roundConfirmed,
+        framesNotOpened: session.framesNotOpened,
       );
     }
     return _cancellation(_aborted
@@ -282,6 +291,7 @@ final class PunchWindow {
       packetsSent: _packets,
       bytesSent: _bytes,
       roundCarried: -1,
+      framesNotOpened: session.framesNotOpened,
     );
   }
 

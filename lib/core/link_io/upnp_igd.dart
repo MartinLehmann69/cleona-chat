@@ -35,8 +35,15 @@
 /// [UpnpIgdClient.kMaxCandidates] = 8 candidates, i.e. **at most 24
 /// datagrams**, plus — where a tool exists — up to 9 TTL-limited
 /// probes that reach no host. Per device found after that: 1
-/// HTTP GET (rootDesc) and 2 SOAP POSTs (`AddPortMapping`,
-/// `GetExternalIPAddress`). No polling, no retry without cause.
+/// HTTP GET (rootDesc) and, for IPv4, 3 SOAP POSTs in the normal case:
+/// UDP `AddPortMapping` + `GetExternalIPAddress`, then the TCP half
+/// `AddPortMapping` (no second address query). At most 7: per protocol an
+/// error 718 costs `DeletePortMapping` + a second `AddPortMapping`
+/// (3 instead of 1), error 725 one more `AddPortMapping`, and a refusal
+/// one `GetSpecificPortMappingEntry` (+ `GetExternalIPAddress` for UDP);
+/// the worst case is 4 (UDP) + 3 (TCP) = 7, as v4_2 §8.1/§11 state. The
+/// IPv6 pinhole path is separate (at most 2). No polling, no retry
+/// without cause.
 library;
 
 import 'dart:async';
@@ -109,6 +116,15 @@ const int upnpFwErrorWildCardNotPermittedInSrcIp = 708;
 const int upnpErrorConflict = 718;
 const int upnpErrorOnlyPermanentLease = 725;
 const int upnpErrorNoSuchEntry = 714;
+
+/// The lifetime of a mapping made of two halves (UDP and TCP): the one that
+/// lapses first. 0 means permanent and never lapses, so it only wins when
+/// both halves are permanent.
+int earlierLapse(int a, int b) {
+  if (a <= 0) return b <= 0 ? 0 : b;
+  if (b <= 0) return a;
+  return a < b ? a : b;
+}
 
 // ── Data Classes ────────────────────────────────────────────────────
 
@@ -966,7 +982,11 @@ class UpnpIgdClient {
     }
 
     // Detect own IP if not provided
-    final myIp = internalClient ?? await detectOwnPrivateIpv4();
+    // The address in the network of THIS router (S447, as B-5): the IGD's
+    // host is its LAN address.
+    final myIp = internalClient ??
+        await detectOwnPrivateIpv4(
+            router: Uri.tryParse(devices.first.baseUrl)?.host);
     if (myIp == null) {
       log?.call('Own private address cannot be determined');
       return null;
@@ -1034,7 +1054,12 @@ class UpnpIgdClient {
       return PortMappingResult(
         externalIp: result.externalIp,
         externalPort: result.externalPort,
-        lifetimeSeconds: result.lifetimeSeconds,
+        // The half that lapses first sets the renewal. 0 is permanent
+        // (`PortMapper._scheduleRenewal` then schedules none, S437), so a
+        // permanent UDP half next to a leased TCP half must not hide the
+        // TCP lease — and the reverse.
+        lifetimeSeconds:
+            earlierLapse(result.lifetimeSeconds, tcp.lifetimeSeconds),
         tcpMapped: true,
         acquiredAt: result.acquiredAt,
       );

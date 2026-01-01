@@ -2,28 +2,34 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:cleona/core/crypto/sodium_ffi.dart';
-import 'package:mycelium/bundle.dart'
-    show lineBundleAddress, lineBundleFits;
+import 'package:mycelium/bundle.dart' show lineBundleAddress;
+import 'package:mycelium/first_contact_pair.dart' show acceptanceParts;
+import 'package:mycelium/mailbox_invitation_card.dart';
+import 'package:mycelium/mailbox_distress_return.dart' show distressGivenParts;
+import 'package:mycelium/mailbox_pair_renewal_restore.dart';
 import 'package:mycelium/first_contact.dart'
     show Join, ContactRequest, Introduction;
 import 'package:mycelium/proof_of_work.dart' show ProofOfWork;
 import 'package:mycelium/publisher_lookup.dart' show cardFromPublisher;
 import 'package:mycelium/memory.dart' show Contact;
 import 'package:mycelium/card.dart';
-import 'package:mycelium/card_text.dart';
+import 'package:mycelium/card_text_key.dart' show cardReadsPrekeys;
 import 'package:mycelium/node_outside.dart';
 import 'package:mycelium/node_join.dart';
 import 'package:mycelium/node_join_plea.dart';
 import 'package:mycelium/node_invitation.dart';
-import 'package:mycelium/node_helpers.dart' show outTheSegment, cardChannel;
+import 'package:mycelium/node_helpers.dart' show outTheSegment;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_outbound.dart';
+import 'package:mycelium/mailbox_crossing.dart';
 import 'package:mycelium/mailbox_first_contact.dart';
 import 'package:mycelium/invitation_way_in.dart' show MailboxWayIn;
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/host_contact_seats.dart' show HostContactSeats;
 import 'package:mycelium/trace_first_contact.dart' show traceCardIssued, traceCardRead;
+
+// The contacts that come back after a distress call (§13.4.3): line budget.
+export 'package:mycelium/mailbox_distress_return.dart';
 
 /// How a contact comes about: issue an invitation, join
 /// one, decide a request — always AS the identity of this
@@ -112,8 +118,10 @@ extension MailboxInvitation on Mailbox {
         // S394-11: the own introduction goes into the answer (3), so the
         // requester holds the name at once instead of a placeholder.
         if (self != null) a.invitation.introduction = self;
+        final given = accept ? distressGivenParts(a) : null; // D-161, §13.4.3
         final decided = a.invitation
             .decide(a, accept: accept, recontact: recontact);
+        if (decided && given != null) pairPartsGiven(a.who, given);
         // Since S389 the buffer stands inside the invitation (§15.4, E-1) —
         // so the DECISION must be saved too. Without that a
         // declined request would stand there as a question again after the next start;
@@ -157,7 +165,7 @@ extension MailboxInvitation on Mailbox {
       {Introduction? introduction,
       void Function(Address counterpart)? onSent,
       void Function(Address counterpart)? onResting}) async {
-    final line = _cardRead(text);
+    final line = invitationCardRead(text); // `mailbox_invitation_card.dart`
     final card = line.card;
     // The relay list of the read card is remembered (§11.9 "learned from
     // the relay lists of cards it has read") — it has been read here, no matter
@@ -268,37 +276,6 @@ extension MailboxInvitation on Mailbox {
     return null;
   }
 
-  /// Reads the card in the own channel ([cardChannel]). The text reader
-  /// deliberately wraps a channel error as `wrongVersion`
-  /// (`card_text.dart`, "Deliberately NO sixth error kind"). Only on this
-  /// error path is it therefore re-read in the foreign channel: if that succeeds, it is
-  /// a card of the other network, and [CardChannelError] says so by
-  /// name — without evaluating the message text.
-  CardLine _cardRead(String text) {
-    try {
-      final line = outInvitationLine(text,
-          expectedChannel: cardChannel, verify: SodiumFFI().verifyEd25519);
-      if (!lineBundleFits(line)) {
-        throw CardTextError(CardTextErrorKind.badSignature,
-            'the bundle of the line neither founds the fingerprint nor is '
-            'connected to it by its chain — the line was altered (§15.6)');
-      }
-      return line;
-    } on CardTextError catch (error) {
-      if (error.kind != CardTextErrorKind.wrongVersion) rethrow;
-      final foreign =
-          cardChannel == Card.channelLive ? Card.channelBeta : Card.channelLive;
-      final Card inForeign;
-      try {
-        inForeign = outInvitationText(text, expectedChannel: foreign);
-      } on CardTextError {
-        // Not readable in the foreign channel either: a really foreign version.
-        throw error;
-      }
-      throw CardChannelError(inForeign.channel, cardChannel);
-    }
-  }
-
   /// The answer (3) to [b] is there — accepted or declined. Public for the
   /// joins restored after a restart (`mailbox_first_contact.dart`).
   Future<void> joinComplete(
@@ -306,6 +283,7 @@ extension MailboxInvitation on Mailbox {
     joinForget(b); // it is answered: nothing more to restore (proposal E)
     final counterpart = b.counterpart;
     if (b.declined || !b.done || counterpart == null) {
+      if (counterpart != null) crossingDrop(counterpart); // §15.5
       if (!result.isCompleted) {
         result.completeError(MailboxError('Join refused'));
       }
@@ -331,6 +309,15 @@ extension MailboxInvitation on Mailbox {
     // 12 `memory.dart` keeps the evidence typed (§6.3).
     final proof = b.provenRoute;
     final named = b.counterpartNeighbours;
+    // §13.5.5: another s_AB than the held one — the pair starts without the
+    // renewal parts held (as on the accepting side, `mailbox_pair.dart`);
+    // otherwise both sides would form different K_AB.
+    final keptRandom = crossingAnswered(counterpart, b.pairRandom!);
+    pairStartsAnew(counterpart, keptRandom);
+    // S452 N-3: the marks the contact takes from its card (§8.1) — once per join.
+    report?.call('TRACE contact ${identifierFrom(counterpart).substring(0, 8)} '
+        'from its card: keys ${card.readsKeys}, stamps ${card.readsStamps}, '
+        'prekeys ${cardReadsPrekeys(card)}');
     contactRemember(counterpart,
         ip: proof?.address,
         port: proof?.port,
@@ -344,13 +331,19 @@ extension MailboxInvitation on Mailbox {
         dayKey: b.counterpartDayKeys,
         dayKeySent: DateTime.fromMillisecondsSinceEpoch(
             b.requestWindow! * ProofOfWork.windowSeconds * 1000),
-        pairRandom: b.pairRandom, // proposal M: s_AB from the acceptance
+        // Proposal M: s_AB from the acceptance — or, after simultaneous
+        // mutual requests, the one value the pair keeps (§15.5, D-154).
+        pairRandom: keptRandom,
         readsKeys: card.readsKeys ? true : null, // S407: behind its line
+        readsStamps: card.readsStamps ? true : null, // F10: `.s` behind it
         // S394-11: the name from the introduction in answer (3) — until then
         // the requester showed a placeholder until a later profile message.
         displayName: (b.counterpartIntroduction?.name ?? '').isEmpty
             ? null
             : b.counterpartIntroduction!.name);
+    // D-161 (§4.3, §13.5.5): a re-contact's acceptance handed back the
+    // renewal parts with s_AB — this side forms the same K_AB.
+    pairPartsReturned(counterpart, acceptanceParts[b]);
     // EDGE (§8.1): the same reason as in `mailbox_pair.dart` — the code
     // contact→me exists only now, and the answer comes immediately.
     node.codeRoute.codesChanged();

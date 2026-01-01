@@ -108,6 +108,19 @@ Cleona.
    ukendte kilder (Android spørger dig automatisk).
 3. Tryk på "Installér", og vent, indtil installationen er færdig.
 
+**Samsung-telefoner: "Automatisk blokering" (Auto Blocker).** Hvis din Samsung
+melder, at en ukendt app blev blokeret, selv om du tillod installationen, er
+Automatisk blokering slået til. Den blokerer enhver app, der ikke kommer fra
+Play Store eller Galaxy Store -- også opdateringer af Cleona. Sådan gør du:
+1. Åbn Indstillinger, derefter "Sikkerhed og privatliv" (Security and
+   privacy), derefter "Automatisk blokering" (Auto Blocker); i nogle
+   versioner findes den under "Flere sikkerhedsindstillinger" (More security
+   settings).
+2. Slå Automatisk blokering fra.
+3. Installér Cleona eller opdateringen.
+4. Bagefter kan du slå Automatisk blokering til igen. For hver senere
+   opdatering skal du slå den fra igen kort.
+
 **iOS:**
 1. Åbn TestFlight-invitationslinket på din iPhone.
 2. Tryk på "Installér". TestFlight er Apples officielle måde at udlevere
@@ -177,6 +190,136 @@ bekræfter du det med din skærmlås.
 
 For at chatte med nogen skal du først tilføje personen som kontakt. Til det
 er der flere veje -- alle forklares i næste afsnit.
+
+**Opsæt port-frigivelse**
+
+Efter den første start er det et kig værd på din router. På en computer
+og på en telefon i Wi-Fi derhjemme bør du ikke springe dette trin over.
+
+*Hvorfor?* Dine beskeder kommer også frem uden port-frigivelse: Cleona
+bygger hver forbindelse op fra din enhed, og beskeder til dig løber over
+dine faste naboer. Uden frigivelse kan ingen dog nå dig direkte udefra.
+Det har konsekvenser:
+
+- **Indgående opkald** når kun en enhed, der er nåelig udefra.
+- **Dine kontakter mister en betroet nabo.** Som faste naboer vælger
+  Cleona først og fremmest enheder fra dine kontakter -- men kun
+  sådanne, der er nåelige udefra (se kapitel 14). Er din ikke det,
+  løber dine kontakters beskeder over andre enheder i netværket.
+- **Store grupper:** I grupper med mere end 16 medlemmer gemmer
+  computerne hos ejeren, administratorerne og medlemmerne beskederne
+  til alle -- men kun computere, der er nåelige udefra.
+- **Store filer:** Dele af andres store filer gemmer kun en enhed, der
+  er nåelig udefra (se "Cache til andres medier" i kapitel 13).
+- **Batteri og datamængde:** Uden frigivelse skal din enhed holde vejen
+  til sine naboer åben med små pakker -- i begyndelsen hvert 30.
+  sekund (IPv4) og hvert 60. sekund (IPv6), indtil Cleona har målt,
+  hvor længe din router selv holder vejen åben. Er din port åben
+  udefra, falder disse pakker væk.
+
+*Hvem rammes især:*
+
+- **Computere** gælder i Cleona som enheder, der kører døgnet rundt.
+  Netværket støtter sig mest til dem: som naboer for dine kontakter, i
+  store grupper og ved store filer. En computer uden frigivelse kan
+  ikke overtage noget af det.
+- **Telefoner i Wi-Fi derhjemme** sidder bag den samme router som din
+  computer. Uden frigivelse kan de ikke nås ved indgående opkald og
+  sender pakkerne, der holder vejen åben.
+- **Telefoner på mobildata:** Her kan du ikke give noget fri. På
+  mobildata deler mange kunder som regel én IPv4-adresse (CGNAT);
+  derover kan ingen ringe dig op udefra. Har dit mobilabonnement
+  IPv6, tjekker Cleona selv, om din telefon kan nås udefra over det.
+  På mobildata tilbyder Cleona ikke router-assistenten af sig selv.
+
+*Hvad Cleona selv gør.* Kontakten "Portmapping på routeren
+(UPnP/NAT-PMP)" i indstillingerne under "Netværk" er slået til fra
+starten. Med den beder Cleona ved hver start og ved hver
+netværksskift din router om en frigivelse: for IPv4 en videresending,
+for IPv6 en undtagelse i routerens firewall. Først tjekker Cleona over
+en nabo, om din port allerede er åben udefra -- så spørger den slet
+ikke routeren. Afviser routeren, spørger Cleona først igen ved næste
+start eller netværksskift.
+
+Får din enhed så ingen frigivelse, og har ingen andre heller nået dig
+udefra, åbner Cleona efter starten én gang vinduet "Bliv tilgængelig
+udefra" -- højst én gang pr. start, aldrig på mobildata, og ikke,
+så længe du har valgt "Mind mig senere" (7 dage) eller "Vis ikke
+igen". Det viser dig "Porten" og "Lokal IP" på din enhed, på
+computeren desuden en QR-kode. Med "Vis vejledning" vælger du din
+routermodel (for eksempel FRITZ!Box, Speedport, TP-Link, Netgear,
+ASUS, Linksys, Deutsche Glasfaser eller "Anden model") og trykker på
+"Fortsæt". Derefter får du trinnene for netop den router, værdierne at
+indtaste og et eget afsnit, "Med IPv6 (f.eks. DS-Lite)".
+
+Assistenten åbner du selv når som helst via "Opsæt router":
+
+- i **Netværksstatistikken** (søjle-ikonet med tallet øverst på
+  linjen), under linjen om, hvorvidt nogen har nået dig udefra, eller
+- i **indstillingerne** under "Netværk", lige under kontakten
+  "Portmapping på routeren".
+
+Åbner du den selv, gælder et tidligere "Mind mig senere" eller "Vis
+ikke igen" ikke længere.
+
+**Under Windows** kommer Windows' firewall til. Opsætningen spørger
+derfor én gang om administratorrettigheder. Mangler reglen, eller
+spærrer en regel Cleona, viser appen bemærkningen "Windows-firewallen
+blokerer indgående forbindelser til Cleona." med knappen "Tillad i
+firewall"; Windows spørger derefter én gang om dit samtykke.
+
+*Afviser routeren,* har du to veje:
+
+1. **Lade routeren selv uddele frigivelser (UPnP).** Mange routere
+   tillader det kun for enheder, du giver fri. På en FRITZ!Box:
+   "Internet" -> "Permit Access" -> "Port Sharing", klikke på Rediger
+   ved din enhed (står den ikke på listen: "Add Device for Port
+   Sharing") og sætte fluebenet ved "Allow separate port sharing for
+   this device". Derefter trykker du i assistenten på "Tjek nu" --
+   eller slår "Portmapping på routeren" fra og til igen. Begge dele
+   spørger routeren om igen med det samme.
+2. **Oprette en fast frigivelse i hånden.** Det indtaster du i
+   routeren:
+   - **Protokol:** UDP.
+   - **Port:** tallet i indstillingerne under "Netværk" -> "Port"
+     (assistenten viser det samme). Ydre og indre port er ens.
+     Ændrer du porten senere, så tilpas frigivelsen.
+   - **Enhed:** din computer eller telefon. Assistenten viser dens
+     lokale IP under "Lokal IP"; alle adresser finder du i
+     indstillingerne under "Info" -> "IP-adresser".
+   - **Fast IP-adresse:** Giv enheden i routeren altid den samme
+     IPv4-adresse (på en FRITZ!Box: "Home Network" -> "Network",
+     redigere enheden, "Always assign this network device the same
+     IPv4 address"). Det er især vigtigt ved telefoner -- ellers
+     peger frigivelsen muligvis på en anden enhed efter en genstart af
+     routeren eller telefonen.
+   - **IPv6:** Har din forbindelse ikke sin egen offentlige
+     IPv4-adresse (for eksempel DS-Lite), hjælper en videresending
+     ikke. Tillad da indgående UDP på denne port til denne enhed i
+     din routers IPv6-firewall. På en FRITZ!Box er det den samme
+     port-frigivelse med fluebenet ved "IPv6", hvis det tilbydes.
+     IPv6-adressen på din enhed viser assistenten under "IPv6-adresse
+     for denne enhed".
+   - **Egen firewall på computeren:** Kører der en egen firewall på
+     din computer, så tillad også der indgående UDP på denne port.
+
+*Tjekke om det lykkedes:*
+
+- I assistenten trykker du på **"Tjek nu"**. Cleona spørger routeren
+  på ny og venter op til 30 sekunder. Derefter står der "Tilgængelig
+  udefra" eller "Endnu ikke tilgængelig udefra — tjek reglen".
+- Har du oprettet frigivelsen i hånden, kan din router ofte ikke give
+  Cleona oplysning om den. Derfor spørger "Tjek nu" desuden en nabo
+  om, hvorvidt din port er åben udefra. Står der bagefter stadig
+  "Endnu ikke tilgængelig udefra — tjek reglen", passer frigivelsen i
+  routeren stadig ikke. Inden for et minut efter det sidste tjek
+  spørger Cleona ikke naboen igen -- vent da lidt og tryk på ny.
+- I **Netværksstatistikken** tæller "Adresser udefra, indgående", hvor
+  mange enheder der af sig selv har nået dig udefra. Derunder står
+  "Kan nås af andre", så snart der er mindst én, ellers "Indtil nu har
+  ingen nået dig udefra". Dette tal vokser først, når der faktisk er
+  nogen, der henvender sig til dig -- efter opsætningen kan det tage
+  lidt tid.
 
 ---
 
@@ -752,29 +895,47 @@ ikke fortrydes.
 
 ## 11. Flere enheder
 
-### Én identitet, én enhed -- indtil videre
+### Opret en yderligere enhed
 
-En identitet kører i dag på én enhed. En anden enhed til samme identitet
-kommer med en senere version; i indstillingerne under "Enheder" ->
-"Administrer enheder" står "Par flere enheder" derfor endnu som "Endnu
-ikke tilgængeligt".
+Installér Cleona på den nye enhed og indtast der dine 24 ord. Det er alt:
+Så snart én af dine hidtidige enheder er tilgængelig, bliver den nye
+optaget -- dér skal du ikke bekræfte noget. I samme Wi-Fi-netværk går det
+med det samme, ellers ved næste afhentning hos din anden enhed. Den nye
+enhed får alle dine identiteter, kontakter, grupper og kanaler og fra din
+anden enhed de 10 nyeste beskeder i hver chat; den ældre historik henter
+du i chatten med "Hent hele historikken".
 
-Når det kommer, gælder: Alle enheder er ligestillede, der er ingen
-hovedenhed. En yderligere enhed opretter du med dine 24 ord, og én af dine
-hidtidige enheder skal give samtykke. Højst 5 enheder.
+På hver af dine enheder vises derefter "Ny enhed ‹Navn› er tilsluttet"
+med "Lås ude". Var det ikke dig, så lås den straks ude.
 
-Indtaster du i dag dine 24 ord på en ny enhed, flytter du: Identiteten
-gendannes på den nye enhed, og din hidtidige enhed fjerner den efterfølgende
-hos sig selv (se kapitel 12).
+Alle enheder er ligestillede, der er ingen hovedenhed. Højst 5 enheder.
+Din hidtidige enhed kører altid videre -- de 24 ord på en ny enhed
+afslutter ingen anden.
 
-På flere enheder kan du i dag bruge forskellige identiteter (kapitel 10).
+Kører din anden enhed stadig med en ældre version, fortæller den nye
+enhed dig det: Opdatér først den anden enhed. Opret altid en ny enhed med
+den aktuelle version.
+
+### Lås en enhed ude
+
+Under "Administrer enheder" kan du lukke enhver enhed ude. Har du to
+enheder, rækker én til det -- også den nye: Sådan lukker du en mistet
+telefon ude fra den nye, eller omvendt en ny enhed, som du kun har
+oprettet for at prøve den af, fra den gamle. Fra tre enheder skal flere
+give samtykke. Den udelukkede enhed fjerner dine identiteter hos sig
+selv, så snart den erfarer det.
+
+Vigtigt: Den, der har dine 24 ord, kan selv oprette en enhed med dem --
+og læser så med. Du ser det ved "Ny enhed er tilsluttet". Udlukning
+hjælper dog kun kort, for ordene åbner også din næste gendannelsespakke;
+så hjælper kun en ny identitet.
 
 ### Roter nøgler for identiteten
 
 Formoder du, at nogen er kommet til dine nøgler, kan du under "Administrer
 enheder" -> "Roter nøgler" skabe nye nøgler. Dine kontakter bliver
 underrettet, dine åbne invitationer bliver tilbagekaldt. Vigtigt: Derefter
-gendanner de 24 ord alene kun de gamle nøgler. Opret derfor direkte efter
+gendanner de 24 ord alene kun de gamle nøgler. Opret derfor direkte derefter
 en ny gendannelsespakke; gendanne kan du derefter kun sammen med denne
 pakke.
 
@@ -787,10 +948,15 @@ pakke.
 Når du mister din enhed eller indstiller en ny:
 
 1. Installér Cleona på den nye enhed.
-2. Vælg "Gendan" ved start.
+2. Vælg "Jeg har allerede 24 ord" ved start.
 3. Indtast dine 24 ord.
 4. Cleona genskaber derfra alle dine identiteter -- med samme
    nøgler som før. For dine kontakter er du det samme menneske.
+
+Lever én af dine hidtidige enheder, bliver den nye en yderligere enhed
+(kapitel 11). Er din gamle enhed mistet, viser den nye "Venter på din
+anden enhed" og tilbyder "Lås andre enheder ude". Dermed overtager den din
+identitet fra gendannelsespakken og lukker de gamle enheder ude.
 
 ### Hvad kommer tilbage -- og hvad der ikke gør
 
@@ -801,7 +967,13 @@ finde og åbne den. I den står, hvad din nye enhed har brug for, for at nå
 dine kontakter igen, og hvad der i mellemtiden lå til dig i netværket.
 Til det behøver ingen kontakt at være online.
 
-Den hidtidige chathistorik bringer en gendannelse ikke tilbage.
+Din tidligere chathistorik får du tilbage fra dine kontakter: Så snart en
+kontakt er tilgængelig igen, sender den dig de 10 nyeste beskeder i hver
+fælles samtale, og dine egne beskeder vises igen som dine. Den ældre
+historik henter du i den pågældende chat med "Hent hele historikken" —
+Cleona viser dig på forhånd, hvor meget det er. Det, en kontakt ikke
+længere selv har, kan den ikke give tilbage til dig. Lever stadig én af
+dine enheder, får du historikken fra den i stedet for fra dine kontakter.
 
 Gendannelsespakken lever i 7 dage og fornyes af din enhed, så længe den
 kører; i indstillingerne ser du, indtil hvornår den gælder. Har ingen af
@@ -809,13 +981,16 @@ dine enheder kørt i mere end 7 dage, er den udløbet. Så gendanner de 24
 ord din identitet stadig, men dine kontakter må du invitere på ny; hvad
 der i mellemtiden lå til dig i netværket, er tabt.
 
-### Gendannelse betyder at flytte
+### Ingen enhed lukkes stille ned
 
-Finder din hidtidige enhed senere ud af, at identiteten er gendannet et
-andet sted, fjerner den den hos sig -- med dens historik. Derfor: Den, der
-har dine 24 ord, kan på denne måde hente din identitet fra din enhed.
-Indtil alle kontakter er der igen, påmindes du af appen; med "Fuldfør og
-forny nøgler" afslutter du selv gendannelsen.
+De 24 ord afslutter aldrig en anden enhed. En gammel enhed holder først
+op, når du lukker den ude -- fra én af dine enheder eller, hvis der ikke
+længere kører nogen anden, fra den nye ("Lås andre enheder ude"). Så får
+din nye enhed nye nøgler, dine kontakter får det at vide, og den gamle enhed
+fjerner dine identiteter hos sig selv, så snart den er online igen.
+
+En kontakt, der ikke har været online i de 7 dage efter, ser ikke et
+leveret-tegn ved sine beskeder fra den tid og kan sende dem igen.
 
 ### Hvad ingen kan gendanne
 
@@ -927,7 +1102,8 @@ tre netværkskontakter:
 - **Port-frigivelse på routeren** (standard: til). Cleona beder din egen
   router om at åbne en dør for Cleona. Lykkes det, er din enhed bedre
   nåelig for andre og hjælper netværket. Cleona taler her kun med din
-  router, ikke med internettet.
+  router, ikke med internettet. Afviser din router, står der i kapitel 2
+  under "Opsæt port-frigivelse", hvad du kan gøre.
 - **Offentlige adresse-indgange** (standard: til). Har din enhed stadig
   for få naboer, slår den op i et offentligt register (Nostr) efter
   yderligere indgangspunkter, og er den selv godt nåelig, indtager den sig
@@ -1172,6 +1348,7 @@ eller blokeres:
 3. Trykker du på "Installér", starter installationen uden yderligere
    forespørgsel. På Android viser derudover systemet sin
    installationsdialog.
+   På Samsung-telefoner blokerer "Automatisk blokering" (Auto Blocker) installationen, mens den er slået til -- se "Installér appen" i kapitel 2.
 
 Ældre versioner tilbydes ikke -- en opdatering går altid kun
 fremad. Er en version så gammel, at den ikke længere kan

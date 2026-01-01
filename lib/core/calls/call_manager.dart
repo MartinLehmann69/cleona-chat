@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:typed_data';
 
 
-import 'package:cleona/core/crypto/oqs_ffi.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/util/hex.dart';
 import 'package:cleona/core/calls/call_arbitration.dart';
+import 'package:cleona/core/calls/call_kem.dart';
 import 'package:cleona/core/calls/call_transport.dart';
 import 'package:cleona/core/calls/media_format_version.dart';
 import 'package:cleona/core/calls/punch_window.dart' show PunchOutcome;
@@ -356,6 +356,9 @@ class CallManager {
   // Temporarily holds caller's ephemeral PK until we accept
   Uint8List? _callerEphPk;
   Uint8List? _callerKemCt; // KEM ciphertext from caller
+  // Which of our ML-KEM keys the caller sealed `_callerKemCt` to (S442 V-1);
+  // empty when the caller did not name it (4.2.8/4.2.9).
+  List<int> _callerKemKeyId = const <int>[];
 
   CallManager({
     required this.identity,
@@ -402,13 +405,11 @@ class CallManager {
     session.ephX25519Sk = ephKp.secretKey;
 
     // ML-KEM-768 encapsulation for post-quantum security
-    Uint8List? kemCt;
+    CallKemShare? kem;
     final contact = contacts[peerNodeIdHex];
     if (contact?.mlKemPk != null) {
       try {
-        final oqs = OqsFFI();
-        final kem = oqs.mlKemEncapsulate(contact!.mlKemPk!);
-        kemCt = kem.ciphertext;
+        kem = encapsulateCallKem(contact!.mlKemPk!);
         session.kemSharedSecret = kem.sharedSecret;
       } catch (e) {
         _log.warn('KEM encapsulation failed: $e');
@@ -436,8 +437,10 @@ class CallManager {
       ..callerAudioFormatMax = MediaFormatVersion.audio.max
       ..callerVideoFormatMin = MediaFormatVersion.video.min
       ..callerVideoFormatMax = MediaFormatVersion.video.max;
-    if (kemCt != null) {
-      invite.callerKemCiphertext = kemCt;
+    if (kem != null) {
+      invite
+        ..callerKemCiphertext = kem.ciphertext
+        ..callerKemKeyId = kem.keyId;
     }
 
     // ── PLANE D: COOKIE AND CANDIDATES (§17.3/§17.4) ─────────────────
@@ -617,26 +620,29 @@ class CallManager {
     }
 
     // ML-KEM-768 encapsulation (callee → caller's ML-KEM PK)
-    Uint8List? kemCt;
-    Uint8List? kemSecret;
+    CallKemShare? kem;
     final contact = contacts[call.peerNodeIdHex];
     if (contact?.mlKemPk != null) {
       try {
-        final oqs = OqsFFI();
-        final kem = oqs.mlKemEncapsulate(contact!.mlKemPk!);
-        kemCt = kem.ciphertext;
-        kemSecret = kem.sharedSecret;
+        kem = encapsulateCallKem(contact!.mlKemPk!);
       } catch (e) {
         _log.warn('KEM encapsulation failed: $e');
       }
     }
+    final kemSecret = kem?.sharedSecret;
 
-    // Decapsulate caller's KEM ciphertext
+    // Decapsulate caller's KEM ciphertext — with the key it names (S442 V-1).
     Uint8List? callerKemSecret;
     if (_callerKemCt != null && _callerKemCt!.isNotEmpty) {
       try {
-        final oqs = OqsFFI();
-        callerKemSecret = oqs.mlKemDecapsulate(_callerKemCt!, identity.mlKemSecretKey);
+        callerKemSecret = decapsulateCallKem(
+          identity: identity,
+          ciphertext: _callerKemCt!,
+          keyId: _callerKemKeyId,
+          peer: call.peerNodeIdHex.substring(0, 8),
+          info: _log.info,
+          warn: _log.warn,
+        ).secret;
       } catch (e) {
         _log.warn('KEM decapsulation failed: $e');
       }
@@ -659,6 +665,7 @@ class CallManager {
       );
       _callerEphPk = null;
       _callerKemCt = null;
+      _callerKemKeyId = const <int>[];
     }
 
     call.state = CallState.inCall;
@@ -677,8 +684,10 @@ class CallManager {
     if (videoDecision != null) {
       answer.selectedVideoFormat = videoDecision.selected;
     }
-    if (kemCt != null) {
-      answer.calleeKemCiphertext = kemCt;
+    if (kem != null) {
+      answer
+        ..calleeKemCiphertext = kem.ciphertext
+        ..calleeKemKeyId = kem.keyId;
     }
 
     // ── LEVEL D: THE SECOND HALF OF THE EXCHANGE (§17.3/§17.4) ───────
@@ -766,7 +775,9 @@ class CallManager {
     call.mediaPathNoCommonFamily = out.noCommonFamily;
     _log.error('Layer D does not carry for '
         '${call.peerNodeIdHex.substring(0, 8)}: ${out.refusal} '
-        '(${out.packetsSent} probes / ${out.bytesSent} B)');
+        '(${out.packetsSent} probes / ${out.bytesSent} B, '
+        '${out.framesNotOpened} frames with our cookie did not open under '
+        'call_key)');
     onMediaPathUnavailable?.call(call, out.refusal ?? 'unbekannt');
   }
 
@@ -952,6 +963,7 @@ class CallManager {
     }
     if (invite.callerKemCiphertext.isNotEmpty) {
       _callerKemCt = Uint8List.fromList(invite.callerKemCiphertext);
+      _callerKemKeyId = List<int>.of(invite.callerKemKeyId);
     }
 
     final session = CallSession(
@@ -1027,7 +1039,7 @@ class CallManager {
 
     onIncomingCall?.call(session);
     _log.info(
-        'V3 incoming ${invite.isVideo ? "video" : "audio"} call from ${senderHex.substring(0, 8)}');
+        'Incoming ${invite.isVideo ? "video" : "audio"} call from ${senderHex.substring(0, 8)}');
     return true;
   }
 
@@ -1133,11 +1145,15 @@ class CallManager {
       Uint8List? calleeKemSecret;
       if (answer.calleeKemCiphertext.isNotEmpty) {
         try {
-          final oqs = OqsFFI();
-          calleeKemSecret = oqs.mlKemDecapsulate(
-            Uint8List.fromList(answer.calleeKemCiphertext),
-            identity.mlKemSecretKey,
-          );
+          // With the key the callee names (S442 V-1, §4.5.4).
+          calleeKemSecret = decapsulateCallKem(
+            identity: identity,
+            ciphertext: Uint8List.fromList(answer.calleeKemCiphertext),
+            keyId: answer.calleeKemKeyId,
+            peer: call.peerNodeIdHex.substring(0, 8),
+            info: _log.info,
+            warn: _log.warn,
+          ).secret;
         } catch (e) {
           _log.warn('KEM decapsulation failed: $e');
         }
@@ -1221,7 +1237,7 @@ class CallManager {
     }
 
     onCallAccepted?.call(call);
-    _log.info('V3 call answered by ${call.peerNodeIdHex.substring(0, 8)}');
+    _log.info('Call answered by ${call.peerNodeIdHex.substring(0, 8)}');
 
     unawaited(_sendCancelOthers(call));
     // §17.3: both sides start at the same time — the callee with
@@ -1473,7 +1489,7 @@ class CallManager {
     onCallRejected?.call(call, reject.reason);
     _currentCall = null;
     _unregisterLiveMediaPeer(call);
-    _log.info('V3 call rejected: ${reject.reason}');
+    _log.info('Call rejected: ${reject.reason}');
 
     // The rejection came from ONE device of the callee — the others
     // keep ringing. They only learn of it via us: the rejection went to
@@ -1589,7 +1605,7 @@ class CallManager {
     onCallEnded?.call(call);
     _currentCall = null;
     _unregisterLiveMediaPeer(call);
-    _log.info('V3 call hung up by remote');
+    _log.info('Call hung up by remote');
   }
 
   /// Notes [call] as ended (§17.2, 24 h) — for an outgoing call together

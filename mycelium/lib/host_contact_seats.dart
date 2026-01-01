@@ -71,8 +71,15 @@ extension HostContactSeats on Host {
         '${holder.key} says reachability not evidenced — it stays; the one '
         'hand-over of this start or network change went already, not to '
         '${to.key} (§5.2, D-115)');
-    node.codeRoute.registration.onEvidence = (id, by, said) {
-      if (!node.evidenceHeard(id, said)) return;
+    node.codeRoute.registration.onEvidence = (id, by, said, keeper) {
+      final keeperBefore = node.keeperShown(id);
+      final changed = node.evidenceHeard(id, said, keeper: keeper);
+      if (keeperBefore != node.keeperShown(id)) {
+        report?.call('fixed neighbour $by: its 0x25 '
+            '${keeperBefore ? "no longer shows" : "shows"} the keeper '
+            'capability (§16.2.5, R-1 a)');
+      }
+      if (!changed) return;
       final x = n.all.where((m) => m.id == id).firstOrNull;
       report?.call('fixed neighbour $by: its 0x25 says reachability '
           '${switch (said) {
@@ -123,19 +130,33 @@ extension HostContactSeats on Host {
   /// under an address [to] can use (§9.2, D-92 B, [usableAddress]); one
   /// known under no such address is left out. Without [to] (the `0x23`, the
   /// acceptance, the own devices) as before S412: [Neighbour.asCardAddress].
+  ///
+  /// A list that would name to the reader [to] only [to]'s own device(s)
+  /// names the card's seat besides (§9.2, S450 E-3, D-26): should that
+  /// device be lost, the recovering device's signed bundle request
+  /// (§13.2.1) would otherwise reach only the lost place. At most three.
   List<CardAddress> namedTo(Mailbox p, List<Neighbour> fixed, {Address? to}) {
     bool own(Neighbour n) => p.contacts.any((k) => deviceOfContact(k, n));
-    final inside = to != null && readerInSegment(p.contactOrNull(identifierFrom(to)));
+    final reader = to == null ? null : p.contactOrNull(identifierFrom(to));
+    final inside = to != null && readerInSegment(reader);
     final open = node.neighbourhood.openNetwork; // the ONE classification
+    CardAddress? at(Neighbour n) =>
+        to == null ? n.asCardAddress : usableAddress(n, inside, open);
     List<CardAddress> named(bool Function(Neighbour n) which) => [
           for (final n in fixed)
             if (which(n))
-              if ((to == null ? n.asCardAddress : usableAddress(n, inside, open)) case final a?)
-                node.keyedOf(n, a),
+              if (at(n) case final a?) node.keyedOf(n, a),
         ];
-    final seats = named((n) => n.contactSeat > 0 && own(n));
-    if (seats.isNotEmpty) return seats;
-    return named((n) => n.fixed && (own(n) || !node.neighbourhood.isContactDevice(n)));
+    bool seat(Neighbour n) => n.contactSeat > 0 && own(n);
+    bool card(Neighbour n) => n.fixed && !node.neighbourhood.isContactDevice(n);
+    final seats = named(seat);
+    if (seats.isEmpty) {
+      return named((n) => n.fixed && (own(n) || !node.neighbourhood.isContactDevice(n)));
+    }
+    final onlyReader = reader != null &&
+        fixed.where((n) => seat(n) && at(n) != null).every((n) => deviceOfContact(reader, n));
+    if (!onlyReader) return seats;
+    return [...seats, ...named(card)].take(3).toList();
   }
 }
 

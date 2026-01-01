@@ -107,6 +107,19 @@ kuralıdır, Cleona'nın bir hatası değildir.
    (Android seni otomatik olarak sorar).
 3. "Yükle"ye dokun ve kurulum bitene kadar bekle.
 
+**Samsung telefonlar: "Otomatik engelleme" (Auto Blocker).** Samsung'un,
+kuruluma izin verdiğin halde bilinmeyen bir uygulamanın engellendiğini
+bildiriyorsa, Otomatik engelleme açıktır. Play Store veya Galaxy Store'dan
+gelmeyen her uygulamayı engeller -- Cleona'nın güncellemelerini de. Şöyle
+yap:
+1. Ayarlar'ı aç, sonra "Güvenlik ve gizlilik (Security and privacy)", sonra
+   "Otomatik engelleme (Auto Blocker)" (bazı sürümlerde "Daha fazla
+   güvenlik ayarı (More security settings)" altında).
+2. Otomatik engellemeyi kapat.
+3. Cleona'yı veya güncellemeyi kur.
+4. Sonra Otomatik engellemeyi yeniden açabilirsin. Bundan sonraki her
+   güncelleme için onu yine kısa süreliğine kapatman gerekir.
+
 **iOS:**
 1. iPhone'unda TestFlight davet bağlantısını aç.
 2. "Yükle"ye dokun. TestFlight, Apple'ın beta uygulamalarını dağıtmanın resmi
@@ -175,6 +188,147 @@ onaylarsın.
 
 Biriyle sohbet etmek için o kişiyi önce kişi olarak eklemen gerekir. Bunun için
 birkaç yol vardır -- hepsi bir sonraki bölümde açıklanır.
+
+**Port açmayı ayarlama**
+
+İlk başlangıçtan sonra yönlendiricine bakmaya değer. Bilgisayarda ve
+evdeki Wi-Fi'deki bir telefonda bu adımı atlamamalısın.
+
+*Neden?* Mesajların port açma olmadan da ulaşır: Cleona her bağlantıyı
+cihazından kurar ve sana gelen mesajlar sabit komşularından geçer.
+Ama açma olmadan kimse sana dışarıdan doğrudan ulaşamaz. Bunun
+sonuçları var:
+
+- **Gelen aramalar** yalnızca dışarıdan ulaşılabilir bir cihaza
+  ulaşır.
+- **Kişilerin güvenilir bir komşu kaybediyor.** Sabit komşu olarak
+  Cleona öncelikle kişilerinin cihazlarını seçer -- ama yalnızca
+  dışarıdan ulaşılabilir olanları (bkz. bölüm 14). Seninki değilse,
+  kişilerinin mesajları ağdaki başka cihazlardan geçer.
+- **Büyük gruplar:** 16'dan fazla üyesi olan gruplarda mesajları
+  herkes için saklayan, sahibin, yöneticilerin ve üyelerin
+  bilgisayarlarıdır -- ama yalnızca dışarıdan ulaşılabilir
+  bilgisayarlar.
+- **Büyük dosyalar:** Başkalarının büyük dosyalarının parçalarını
+  yalnızca dışarıdan ulaşılabilir bir cihaz saklar (bkz. bölüm 13
+  "Başkalarının medyası için önbellek").
+- **Batarya ve veri miktarı:** Açma olmadan cihazın komşularına
+  giden yolu küçük paketlerle açık tutmak zorundadır -- başta her 30
+  saniyede bir (IPv4) ve her 60 saniyede bir (IPv6); ta ki Cleona,
+  yönlendiricinin yolu kendi başına ne kadar açık tuttuğunu
+  ölçene kadar. Portun dışarıdan açıksa bu paketler ortadan
+  kalkar.
+
+*Kimi özellikle etkiliyor:*
+
+- **Bilgisayarlar** Cleona'da kesintisiz çalışan cihazlar sayılır.
+  Ağ en çok onlara dayanır: kişilerinin komşuları olarak, büyük
+  gruplarda ve büyük dosyalarda. Açma olmayan bir bilgisayar
+  bunların hiçbirini üstlenemez.
+- **Evdeki Wi-Fi'deki telefonlar**, bilgisayarınla aynı
+  yönlendiricinin arkasındadır. Açma olmadan gelen aramalar için
+  ulaşılabilir değillerdir ve yolu açık tutan paketleri gönderirler.
+- **Mobil verideki telefonlar:** Burada açabileceğin bir şey yok.
+  Mobil veride genellikle çok sayıda müşteri bir IPv4 adresi
+  paylaşır (CGNAT); onun üzerinden kimse sana dışarıdan
+  ulaşamaz. Mobil bağlantının IPv6'sı varsa, Cleona telefonunun
+  onun üzerinden dışarıdan ulaşılabilir olup olmadığını kendisi
+  kontrol eder. Mobil veride Cleona yönlendirici yardımcısını
+  kendiliğinden önermez.
+
+*Cleona'nın kendiliğinden yaptığı.* Ayarlardaki "Ağ" altındaki
+"Yönlendiricide port eşleme (UPnP/NAT-PMP)" düğmesi baştan
+açıktır. Bununla Cleona her başlangıçta ve her ağ değişiminde
+yönlendiricinden bir açma ister: IPv4 için bir yönlendirme, IPv6
+için yönlendiricinin güvenlik duvarında bir istisna. Öncesinde
+Cleona bir komşu üzerinden portunun dışarıdan zaten açık olup
+olmadığını kontrol eder -- o zaman yönlendiriciye hiç sormaz.
+Yönlendirici reddederse, Cleona bir sonraki başlangıca veya ağ
+değişimine kadar ona bir daha sormaz.
+
+Cihazın böyle bir açma alamazsa ve dışarıdan henüz kimse sana
+ulaşmamışsa, Cleona başlangıçtan sonra bir kez "Dışarıdan ulaşılabilir
+ol" penceresini açar -- başlangıç başına en fazla bir kez, asla mobil veride
+değil ve "Daha sonra hatırlat" (7 gün) ya da "Bir daha gösterme"
+seçiliyken değil. Sana cihazının "Port"u ve "Yerel
+IP"sini gösterir; bilgisayarda ayrıca bir QR kodu. "Yönergeleri
+göster" ile yönlendirici modelini seçersin (örneğin FRITZ!Box,
+Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche Glasfaser ya
+da "Başka model") ve "Devam"a dokunursun. Sonra tam bu
+yönlendirici için adımları, girilecek değerleri ve "IPv6 ile (ör.
+DS-Lite)" başlıklı kendi bölümünü alırsın.
+
+Yardımcıyı istediğin zaman kendin "Yönlendiriciyi kur" ile açarsın:
+
+- **ağ istatistiklerinde** (üstteki çubukta sayı olan çubuk simgesi),
+  birinin sana dışarıdan ulaşıp ulaşmadığı satırının altında, ya da
+- **ayarlarda** "Ağ" altında, "Yönlendiricide port eşleme" düğmesinin
+  hemen altında.
+
+Kendin açarsan, önceki bir "Daha sonra hatırlat" ya da "Bir daha
+gösterme" artık geçerli değildir.
+
+**Windows'ta** Windows'un güvenlik duvarı da devreye girer. Bunun
+için kurulum bir kez yönetici hakları ister. Kural eksikse ya da bir
+kural Cleona'yı engelliyorsa, uygulama "Windows güvenlik duvarı
+Cleona'ya gelen bağlantıları engelliyor." bildirimini "Güvenlik
+duvarında izin ver" düğmesiyle gösterir; Windows sonra bir kez
+onayını ister.
+
+*Yönlendirici reddederse* iki yolun var:
+
+1. **Yönlendiriciye açmaları kendisi vermesine izin ver (UPnP).**
+   Çok sayıda yönlendirici bunu yalnızca senin açtığın cihazlara
+   izin verir. FRITZ!Box'ta: "Internet" -> "Permit Access" ->
+   "Port Sharing", cihazının üzerinde düzenlemeye tıklamak (listede
+   yoksa: "Add Device for Port Sharing") ve "Allow separate port
+   sharing for this device" kutusunu işaretlemek. Sonra yardımcıda
+   "Şimdi kontrol et"e dokunursun -- ya da "Yönlendiricide port
+   eşleme" düğmesini kapatıp açarsın. İkisi de yönlendiriciye hemen
+   yeniden sorar.
+2. **Sabit bir açmayı elle oluştur.** Bunu yönlendiriciye
+   girersin:
+   - **Protokol:** UDP.
+   - **Port:** ayarlarda "Ağ" -> "Port" altındaki sayı (aynısını
+     yardımcı da gösterir). Dış ve iç port aynıdır. Portu sonra
+     değiştirirsen açmayı uyarla.
+   - **Cihaz:** bilgisayarın ya da telefonun. Yerel IP'sini yardımcı
+     "Yerel IP" altında gösterir; tüm adresleri ayarlarda "Bilgi" ->
+     "IP adresleri" altında bulursun.
+   - **Sabit IP adresi:** Cihaza yönlendiricide hep aynı IPv4
+     adresini ver (FRITZ!Box'ta: "Home Network" -> "Network",
+     cihazı düzenle, "Always assign this network device the same
+     IPv4 address"). Bu özellikle telefonlarda önemli -- yoksa açma,
+     yönlendirici ya da telefon yeniden başlatıldıktan sonra
+     belki başka bir cihaza işaret eder.
+   - **IPv6:** Bağlantının kendi genel IPv4 adresi yoksa (örneğin
+     DS-Lite) bir yönlendirme yardımı etmez. O zaman
+     yönlendiricinin IPv6 güvenlik duvarında bu porta gelen UDP'ye
+     bu cihaz için izin ver. FRITZ!Box'ta bu, sunuluyorsa "IPv6"
+     kutusunun işaretli olduğu aynı port açmadır. Cihazının IPv6
+     adresini yardımcı "Bu cihazın IPv6 adresi" altında gösterir.
+   - **Bilgisayardaki kendi güvenlik duvarı:** Bilgisayarında kendi
+     bir güvenlik duvarı çalışıyorsa orada da bu porta gelen
+     UDP'ye izin ver.
+
+*İşe yarayıp yaramadığını kontrol etmek:*
+
+- Yardımcıda **"Şimdi kontrol et"**e dokunursun. Cleona
+   yönlendiriciye yeniden sorar ve 30 saniyeye kadar bekler. Orada
+   sonra "Dışarıdan ulaşılabilir" ya da "Henüz dışarıdan ulaşılabilir
+   değil — kuralı kontrol et" yazar.
+- Açmayı elle oluşturduysan, yönlendiricin Cleona'ya onunla ilgili
+   bilgiyi çoğu zaman veremez. "Şimdi kontrol et" bu yüzden ayrıca
+   portunun dışarıdan açık olup olmadığını bir komşuya sorar.
+   Ardından da orada hâlâ "Henüz dışarıdan ulaşılabilir değil —
+   kuralı kontrol et" yazıyorsa, yönlendiricideki açma henüz doğru
+   değildir. Son kontrolden sonraki bir dakika içinde Cleona komşuya
+   bir daha sormaz -- o zaman biraz bekle ve yeniden dokun.
+- **Ağ istatistiklerinde** "Dışarıdan adresler, gelen", kaç cihazın
+   sana dışarıdan kendi kendine ulaştığını sayar. Altında en az
+   biri varsa "Başkaları için erişilebilir", yoksa "Şimdiye kadar
+   kimse sana dışarıdan ulaşmadı" yazar. Bu sayı ancak biri gerçekten
+   sana yazınca büyür -- ayarlamadan sonra bu biraz sürebilir.
 
 ---
 
@@ -726,21 +880,42 @@ veriler cihazından kaldırılır. Bu işlem geri alınamaz.
 
 ## 11. Birden fazla cihaz
 
-### Bir kimlik, bir cihaz -- şimdilik
+### Başka bir cihaz kur
 
-Bir kimlik bugün tek bir cihazda çalışır. Aynı kimlik için ikinci bir cihaz
-sonraki bir sürümde gelecek; ayarlarda "Cihazlar" -> "Cihazları yönet" altında
-"Başka bir cihaz eşleştir" bu yüzden hâlâ "Henüz kullanılamıyor" olarak durur.
+Yeni cihaza Cleona'yı yükle ve orada 24 sözünü gir. Hepsi bu: Şimdiye
+kadarki cihazlarından biri ulaşılabilir olur olmaz, yeniyi yanına alır --
+orada hiçbir şeyi onaylaman gerekmez. Aynı Wi-Fi ağında bu hemen olur,
+değilse, diğer cihazın verilerini bir dahaki sefere aldığında. Yeni
+cihaz tüm kimliklerini, kişilerini, gruplarını ve kanallarını alır ve
+diğer cihazından her sohbetin en yeni 10 mesajını; daha eski geçmişi
+sohbette "Tüm geçmişi al" ile alırsın.
 
-Geldiğinde şunlar geçerli olacak: Tüm cihazlar eşit haklı olacak, bir ana cihaz
-olmayacak. Başka bir cihazı 24 sözünle kuracaksın ve şimdiye kadarki
-cihazlarından biri onaylayacak. En fazla 5 cihaz.
+O zaman cihazlarının her birinde "Yeni cihaz ‹Ad› katıldı" belirir ve
+yanında "Devre dışı bırak" olur. Bu sen değilsen, onu hemen devre dışı
+bırak.
 
-Bugün yeni bir cihazda 24 sözünü girersen taşınmış olursun: Kimlik yeni cihaza
-geri yüklenir ve şimdiye kadarki cihaz onu daha sonra kendinden siler
-(12. bölüme bak).
+Tüm cihazlar eşit haklara sahip, bir ana cihaz yok. En fazla 5 cihaz. Şimdiye
+kadarki cihazın çalışmaya devam eder -- yeni bir cihazdaki 24 söz başka
+hiçbir cihazı kapatmaz.
 
-Birden fazla cihazda bugün farklı kimlikler kullanabilirsin (10. bölüm).
+Diğer cihazın hâlâ eski bir sürümle çalışıyorsa, yeni cihaz bunu sana
+söyler: Önce diğer cihazı güncelle. Yeni bir cihazı her zaman güncel
+sürümle kur.
+
+### Bir cihazı devre dışı bırak
+
+"Cihazları yönet" altında her cihazı devre dışı bırakabilirsin. İki
+cihazın varsa, bunun için biri yeterlidir -- yeni cihaz da: Kaybolan bir
+telefonu yeni cihazdan, ya da tam tersi, sadece denemek için kurduğun yeni bir
+cihazı eskisinden devre dışı bırakırsın. Üç cihazdan itibaren birkaçının
+onaylaması gerekir. Devre dışı bırakılan cihaz, bundan haberdar olur
+olmaz kimliklerini kendinden siler.
+
+Önemli: 24 sözüne sahip olan biri, bunlarla kendi başına bir cihaz
+kurabilir -- ve sonra yazışmalarını okur. Bunu "Yeni cihaz katıldı"
+bildiriminden görürsün. Buna karşı devre dışı bırakmak yalnızca kısa süre
+yardımcı olur, çünkü sözler bir sonraki kurtarma paketini de açar; o
+zaman sadece yeni bir kimlik yardımcı olur.
 
 ### Kimliği yeniden anahtarla
 
@@ -759,10 +934,16 @@ oluştur; geri yüklemeyi ancak bu paketle birlikte yapabilirsin.
 Cihazını kaybedersen ya da yeni bir tane kurarsan:
 
 1. Yeni cihaza Cleona'yı yükle.
-2. Başlangıçta "Geri yükle"yi seç.
+2. Başlangıçta "Elimde zaten 24 kelime var"ı seç.
 3. 24 sözünü gir.
 4. Cleona onlardan tüm kimliklerini yeniden oluşturur -- önceki gibi aynı
    anahtarlarla. Kişilerin için aynı insansın.
+
+Şimdiye kadarki cihazlarından biri hâlâ çalışıyorsa, yeni cihaz bir ek
+cihaz olur (11. bölüm). Eski cihazın kaybolduysa, yeni cihaz "Diğer
+cihazın bekleniyor" der ve "Diğer cihazları devre dışı bırak"ı sunar.
+Böylece kimliğini kurtarma paketinden devralır ve eski cihazları devre
+dışı bırakır.
 
 ### Geri gelen -- ve gelmeyen
 
@@ -772,7 +953,13 @@ Onu yalnızca 24 sözün bulup açabilir. İçinde, yeni cihazının kişilerine
 ulaşmak için neye ihtiyaç duyduğu ve bu arada senin için ağda neyin durduğu
 yazar. Bunun için hiçbir kişinin çevrimiçi olması gerekmez.
 
-Bir geri yükleme, şimdiye kadarki sohbet geçmişini geri getirmez.
+Önceki sohbet geçmişini kişilerinden geri alırsın: bir kişiye yeniden
+ulaşılabildiği anda, ortak olduğunuz her görüşmenin en yeni 10 mesajını
+sana gönderir ve kendi mesajların yeniden senin olarak görünür. Daha eski
+geçmişi her sohbette "Tüm geçmişi al" ile alırsın — Cleona sana önceden
+ne kadar olduğunu gösterir. Bir kişinin kendisinde artık bulunmayanları
+sana geri veremez. Cihazlarından biri hâlâ yaşıyorsa, geçmişi
+kişilerinden değil ondan alırsın.
 
 Kurtarma paketi 7 gün yaşar ve cihazın çalıştığı sürece yenilenir; ayarlarda ne
 zamana kadar geçerli olduğunu görürsün. Cihazlarından hiçbiri 7 günden uzun
@@ -780,13 +967,17 @@ süredir çalışmadıysa, süresi dolmuş demektir. O zaman da 24 söz kimliği
 geri getirir, ama kişilerini yeniden davet etmen gerekir; bu arada senin için
 ağda duran şeyler kaybolmuştur.
 
-### Geri yüklemek taşınmak demektir
+### Hiçbir cihaz sessizce kapatılmaz
 
-Şimdiye kadarki cihazın daha sonra kimliğin başka bir yerde geri yüklendiğini
-fark ederse, onu -- geçmişiyle birlikte -- kendinden siler. Bu yüzden: 24
-sözüne sahip olan biri, kimliğini bu yolla cihazından alabilir. Tüm kişiler
-yeniden gelene kadar uygulama seni hatırlatır; "Tamamla ve anahtarları yenile"
-ile geri yüklemeyi kendin bitirirsin.
+24 söz asla başka bir cihazı kapatmaz. Eski bir cihaz ancak sen onu devre
+dışı bıraktığında durur -- cihazlarından birinden veya, artık başka
+hiçbiri çalışmıyorsa, yeniden ("Diğer cihazları devre dışı bırak"). O
+zaman yeni cihazın yeni anahtarlar alır, kişilerin bundan haberdar olur
+ve eski cihaz, yeniden çevrimiçi olduğunda kimliklerini kendinden siler.
+
+Bundan sonraki 7 gün içinde çevrimiçi olmayan bir kişi, o döneme ait
+mesajlarında teslim edildi işaretini görmez ve bunları yeniden
+gönderebilir.
 
 ### Hiçbir kişinin geri yükleyemeyeceği şey
 
@@ -889,7 +1080,8 @@ Cleona'nın çalışması için ağ ayarlarına gerek yoktur. Üç ağ düğmesi
 - **Yönlendiricide port açma** (varsayılan: açık). Cleona, kendi yönlendiricinden
   Cleona için bir kapı açmasını ister. Bu işlerse, cihazın başkaları için daha iyi
   ulaşılabilir olur ve ağa yardım eder. Cleona bu sırada yalnızca yönlendiricinle
-  konuşur, internetle değil.
+  konuşur, internetle değil. Yönlendiricin reddederse, 2. bölümdeki "Port açmayı
+  ayarlama" kısmında ne yapabileceğin yazar.
 - **Herkese açık adres girdileri** (varsayılan: açık). Cihazının hâlâ çok az
   komşusu varsa, daha fazla giriş noktası için herkese açık bir dizine (Nostr)
   bakar ve kendisi de iyi ulaşılabilirse oraya kendini girer. Girdi bir adres
@@ -1112,6 +1304,7 @@ Cleona çeşitli yollarla güncellenebilir. Amaç, tek tek dağıtım kanalları
    güncelleme sunulmaz.
 3. "Yükle"ye dokunduğunda, kurulum başka soru sorulmadan başlar. Android'de
    ayrıca sistem kendi kurulum iletişim kutusunu gösterir.
+   Samsung telefonlarda "Otomatik engelleme (Auto Blocker)" açık olduğu sürece kurulumu engeller -- 2. bölümdeki "Uygulamayı yükle" başlığına bak.
 
 Eski sürümler sunulmaz -- bir güncelleme her zaman yalnızca ileri gider. Bir
 sürüm ağla artık birlikte çalışamayacak kadar eskiyse, Cleona bunu açıkça gösterir

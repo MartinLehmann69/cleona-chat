@@ -29,7 +29,7 @@ import 'package:mycelium/node.dart';
 import 'package:mycelium/node_post_box.dart';
 import 'package:mycelium/node_invitation.dart';
 import 'package:mycelium/node_call.dart';
-import 'package:mycelium/node_helpers.dart' show shortFrom, interfacesRead;
+import 'package:mycelium/node_helpers.dart' show shortFrom, interfacesRead, startStepAsync;
 import 'package:mycelium/own_former.dart' show ownFormerNote;
 import 'package:mycelium/media.dart';
 import 'package:mycelium/host_media.dart';
@@ -134,7 +134,7 @@ class Host {
     bool Function()? routerMapping,
   }) async {
     final roundsStart = DateTime.now(); // before the first call (source 4)
-    await interfacesRead();
+    await startStepAsync('interfaces read', report, interfacesRead); // S451
     final own = records ?? FileDeviceRecords(directory, key);
     final wg = HostMemory.clearedWithin(own, report: report);
     final (g1, b1) = mailboxPrepare(first, report);
@@ -207,7 +207,7 @@ class Host {
             for (final k in p.contacts) ...[...k.cardsAddresses, ...k.neighbours],
         ];
     w.contactSeatsWireUp(); // §5.2 contact seats; §8.1 what the contacts learn
-    unawaited((w.network.router..allowed = routerMapping).edge()); // edge start
+    unawaited((w.network.router..allowed = routerMapping).atEdge()); // edge start
     w._admit(started.main, g1, first);
     ref = w;
     early.forEach(w._inbound);
@@ -225,6 +225,7 @@ class Host {
     unawaited(w.node.collect());
     // Source 4 when the call series is through (§11.8) — it waits for no holder.
     w.outsideRun = w._outside.afterSources(w.node.callSeriesDone);
+    w.network.routerAfter(w.node.callSeriesDone); // §7.3: unchecked types
     w.network.staleTry(); // §11.8: source 1, once per edge
     w.network.hints.invitationTry(); // §11.8.2 start: source 3 as well
     return w;
@@ -250,7 +251,7 @@ class Host {
   /// LAST mailbox stays (`StateError`) — a node needs an
   /// identity.
   void deregister(Mailbox p) {
-    p.memorySave(); // D-66: what is held in memory only (lastSuccess) first
+    p..stateCheck()..memorySave(); // last receipts (as in [stop]); D-66
     node.deregister(p.identity);
     bulk.release(p.ownIdentifier); // lane 3: its collections end here
     if (_mailboxes.remove(p.ownIdentifier) != null) codesDeregistered();
@@ -263,7 +264,9 @@ class Host {
     network.stop(); // §8.1: the keep-alive clock
     network.save(); // also here: the neighbourhood changes without a NEW neighbour
     for (final p in _mailboxes.values) {
-      p.memorySave(); // D-66: lastSuccess is held in memory until here
+      // The checker's last turn: a receipt of the last 200 ms closes its
+      // entry, else the next start sends it again (§9.3); D-66 lastSuccess.
+      p..stateCheck()..memorySave();
     }
     bulk.stop(); // pieces in intake to disk
     DurableNode.of(node)?.stop(); // system channels (§16.0): no request waits
@@ -334,6 +337,7 @@ class Host {
     await node.networkEnvironmentNewRead();
     network.networkChanged(); // §8.1 measurement anew, §11.8.2 every remembered address
     final row = node.call();
+    network.routerAfter(row); // §7.3: address types no check settled
     unawaited(node.collect());
     outsideRun = _outside.afterSources(row);
   }

@@ -146,6 +146,10 @@ class HostNetwork {
       ..onAsked = echo.asked
       ..onProbe = echo.receive
       ..onOpenCheck = openAnswer.receive;
+    // §7.3/§8.1 (S437 E-7/E-9): the check of the data port decides whether
+    // the router is asked for its family.
+    openAnswer.onOpen = openCheck.openArrived;
+    openCheck.onDataPort = router.checked;
     keepAlive
       ..familyOpen = openCheck.isOpen
       ..ipv4Mapped = (() => router.ipv4Proven) // §8.1: the router holds it
@@ -240,12 +244,22 @@ class HostNetwork {
   /// so no address is asked twice; the removal memory is already cleared
   /// (`Readiness.reset`), so a removed card address is tried again.
   void networkChanged() {
-    unawaited(router.edge()); // §7.3: the router is asked at this edge too
+    unawaited(router.atEdge()); // §7.3: asked per family after the open check
     openCheck.networkChanged(); // first: the keep-alive looks at its result
     measure.networkChanged();
     rememberedTry();
     hints.invitationTry();
   }
+
+  /// §7.3 (S437 E-7/E-9): a family whose data port no check settled by the
+  /// end of [series] — the call series of this edge — and none is under way:
+  /// the router is asked for it then. Without neighbours the series ends at
+  /// once, and the router is asked as before.
+  void routerAfter(Future<void> series) => unawaited(series.then((_) {
+        for (final t in const [InternetAddressType.IPv4, InternetAddressType.IPv6]) {
+          if (!openCheck.running(t)) router.unchecked(t);
+        }
+      }));
 
   /// §25.7: source 4 is on and a record of this node stands at the relays.
   bool get ownRecordPublished => _outside.to && _outside.state.publishedAt(DateTime.now().millisecondsSinceEpoch ~/ 1000);

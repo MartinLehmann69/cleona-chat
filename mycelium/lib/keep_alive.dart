@@ -226,8 +226,8 @@ class KeepAlive {
     }
     if (!_needsV6(ownAddresses()) && !ipv6Mapped()) return false;
     final f = _k.neighbourhood.fixedNeighbour;
-    final a6 = f?.confirmedIn(
-        InternetAddressType.IPv6, now.subtract(Neighbourhood.staleAfter));
+    final a6 = f == null ? null : _k.codeRoute.registration.spoken.of(
+        f, InternetAddressType.IPv6, now.subtract(Neighbourhood.staleAfter));
     return a6 != null && _k.readiness.doubleStack(a6.address, a6.port);
   }
 
@@ -251,7 +251,7 @@ class KeepAlive {
     if (!_needsV6(ownAddresses()) || ipv6Mapped() || familyOpen(t)) {
       return const [];
     }
-    final fixed = fixed_v6.fixedV6Targets(_k.neighbourhood, now);
+    final fixed = fixed_v6.fixedV6Targets(_k.neighbourhood, now, _k.codeRoute.registration.spoken.of);
     if (fixed.isNotEmpty) return fixed;
     final one = _targetV6(_k.neighbourhood.confirmed(now), now);
     return [if (one != null) one];
@@ -360,7 +360,7 @@ class KeepAlive {
     final notBefore = now.subtract(Neighbourhood.staleAfter);
     return [
       for (final n in confirmed)
-        if (n.confirmedIn(t, notBefore) case final a?) (n, a)
+        if (_k.codeRoute.registration.spoken.of(n, t, notBefore) case final a?) (n, a)
     ];
   }
 

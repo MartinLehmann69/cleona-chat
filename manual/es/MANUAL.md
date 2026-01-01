@@ -115,6 +115,19 @@ de Cleona.
    desde fuentes desconocidas (Android te lo pregunta automáticamente).
 3. Toca "Instalar" y espera hasta que la instalación termine.
 
+**Teléfonos Samsung: "Bloqueo automático" (Auto Blocker).** Si tu Samsung
+informa de que se bloqueó una app desconocida aunque permitiste la
+instalación, el Bloqueo automático está activado. Bloquea toda app que no
+venga del Play Store o del Galaxy Store -- también las actualizaciones de
+Cleona. Así se hace:
+1. Abre Ajustes, luego "Seguridad y privacidad" (Security and privacy),
+   luego "Bloqueo automático" (Auto Blocker); en algunas versiones está bajo
+   "Más opciones de seguridad" (More security settings).
+2. Desactiva el Bloqueo automático.
+3. Instala Cleona o la actualización.
+4. Después puedes volver a activar el Bloqueo automático. Para cada
+   actualización posterior tienes que desactivarlo de nuevo un momento.
+
 **iOS:**
 1. Abre el enlace de invitación de TestFlight en tu iPhone.
 2. Toca "Instalar". TestFlight es la forma oficial de Apple de distribuir
@@ -186,6 +199,151 @@ de nuevo. En Android lo confirmas para ello con el bloqueo de pantalla.
 Para chatear con alguien, primero tienes que añadir a esa persona como
 contacto. Para ello hay varios caminos -- todos se explican en la
 siguiente sección.
+
+**Configurar la apertura de puertos**
+
+Después del primer inicio merece la pena echar un vistazo a tu router.
+En un ordenador y en un teléfono en la Wi-Fi de casa no deberías
+saltarte este paso.
+
+*¿Por qué?* Tus mensajes también llegan sin apertura de puertos: Cleona
+establece cada conexión desde tu dispositivo, y los mensajes para ti
+pasan por tus vecinos fijos. Sin apertura, en cambio, nadie puede
+alcanzarte directamente desde fuera. Eso tiene consecuencias:
+
+- **Las llamadas entrantes** solo alcanzan a un dispositivo que sea
+  alcanzable desde fuera.
+- **Tus contactos pierden un vecino de confianza.** Como vecinos
+  fijos, Cleona prefiere dispositivos de tus contactos -- pero solo
+  los que son alcanzables desde fuera (véase el capítulo 14). Si el
+  tuyo no lo es, los mensajes de tus contactos pasan por otros
+  dispositivos de la red.
+- **Grupos grandes:** En grupos con más de 16 miembros, los
+  ordenadores del propietario, de los administradores y de los
+  miembros guardan los mensajes para todos -- pero solo ordenadores
+  que sean alcanzables desde fuera.
+- **Archivos grandes:** Partes de archivos grandes de otras personas
+  solo las guarda un dispositivo que sea alcanzable desde fuera
+  (véase "Caché para medios de otras personas" en el capítulo 13).
+- **Batería y datos:** Sin apertura, tu dispositivo tiene que mantener
+  abierto con paquetes pequeños el camino hacia sus vecinos -- al
+  principio cada 30 segundos (IPv4) y cada 60 segundos (IPv6), hasta
+  que Cleona haya medido cuánto tiempo mantiene tu router el camino
+  abierto por sí solo. Si tu puerto está abierto desde fuera, esos
+  paquetes desaparecen.
+
+*¿A quién afecta especialmente?*
+
+- **Los ordenadores** cuentan en Cleona como dispositivos que
+  funcionan sin interrupción. La red se apoya sobre todo en ellos:
+  como vecinos de tus contactos, en grupos grandes y para archivos
+  grandes. Un ordenador sin apertura no puede asumir nada de eso.
+- **Los teléfonos en la Wi-Fi de casa** están tras el mismo router que
+  tu ordenador. Sin apertura no son alcanzables para llamadas
+  entrantes y envían los paquetes para mantener el camino abierto.
+- **Los teléfonos con datos móviles:** Aquí no puedes abrir nada. En
+  los datos móviles, muchos clientes suelen compartir una dirección
+  IPv4 (CGNAT); a través de ella nadie puede llamarte desde fuera. Si
+  tu conexión móvil tiene IPv6, Cleona comprueba por sí solo si tu
+  teléfono es alcanzable desde fuera a través de ella. Por datos
+  móviles, Cleona no ofrece el asistente del router por sí solo.
+
+*Lo que Cleona hace por sí solo.* El interruptor "Asignación de
+puertos en el router (UPnP/NAT-PMP)" en los ajustes bajo "Red" está
+activado desde el principio. Con él, Cleona pide a tu router una
+apertura en cada inicio y en cada cambio de red: para IPv4 una
+redirección, para IPv6 una excepción en el firewall del router.
+Antes, Cleona comprueba a través de un vecino si tu puerto ya está
+abierto desde fuera -- entonces no le pregunta al router para nada.
+Si el router lo rechaza, Cleona no vuelve a preguntarle hasta el
+siguiente inicio o cambio de red.
+
+Si tu dispositivo no consigue así una apertura y nadie más te ha
+alcanzado desde fuera, Cleona abre una vez tras el inicio la ventana
+"Hazte alcanzable desde fuera" -- como máximo una vez por inicio,
+nunca por datos móviles, y no mientras hayas elegido "Recordar más
+tarde" (7 días) o "No mostrar de nuevo". Te muestra el "Puerto" y la
+"IP local" de tu dispositivo; en el ordenador además un código QR.
+Con "Mostrar instrucciones" eliges tu modelo de router (por ejemplo
+FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche
+Glasfaser u "Otro modelo") y tocas "Continuar". Entonces recibes los
+pasos para exactamente ese router, los valores a introducir y una
+sección propia, "Con IPv6 (p. ej. DS-Lite)".
+
+Puedes abrir el asistente en cualquier momento a través de
+"Configurar el router":
+
+- en las **Estadísticas de red** (el icono de barras con el número en
+  la barra superior), debajo de la línea que indica si alguien te ha
+  alcanzado desde fuera, o
+- en los **ajustes** bajo "Red", justo debajo del interruptor
+  "Asignación de puertos en el router".
+
+Si lo abres tú, un "Recordar más tarde" o un "No mostrar de nuevo"
+anteriores ya no cuentan.
+
+**En Windows** se añade el firewall de Windows. Para ello, la
+instalación pide una vez derechos de administrador. Si falta la regla
+o una regla bloquea a Cleona, la app muestra el aviso "El firewall de
+Windows bloquea las conexiones entrantes a Cleona." con el botón
+"Permitir en el firewall"; Windows entonces te pide una vez tu
+consentimiento.
+
+*Si el router lo rechaza,* tienes dos caminos:
+
+1. **Permitir que el router asigne aperturas por sí solo (UPnP).**
+   Muchos routers solo lo permiten para dispositivos que habilitas.
+   En una FRITZ!Box: "Internet" -> "Permit Access" -> "Port Sharing",
+   hacer clic en editar en tu dispositivo (si no está en la lista:
+   "Add Device for Port Sharing") y marcar la casilla "Allow separate
+   port sharing for this device". Después tocas en el asistente
+   "Comprobar ahora" -- o apagas y enciendes "Asignación de puertos en
+   el router". Ambas cosas vuelven a preguntar al router de inmediato.
+2. **Crear una apertura fija a mano.** Esto lo introduces en el
+   router:
+   - **Protocolo:** UDP.
+   - **Puerto:** el número en los ajustes bajo "Red" -> "Puerto" (el
+     asistente muestra el mismo). El puerto externo y el interno son
+     iguales. Si cambias el puerto más tarde, adapta la apertura.
+   - **Dispositivo:** tu ordenador o teléfono. El asistente muestra
+     su IP local bajo "IP local"; todas las direcciones las
+     encuentras en los ajustes bajo "Info" -> "Direcciones IP".
+   - **Dirección IP fija:** Dale al dispositivo en el router siempre
+     la misma dirección IPv4 (en una FRITZ!Box: "Home Network" ->
+     "Network", editar el dispositivo, "Always assign this network
+     device the same IPv4 address"). Esto es sobre todo importante en
+     los teléfonos -- si no, la apertura puede apuntar tras un
+     reinicio del router o del teléfono a otro dispositivo.
+   - **IPv6:** Si tu conexión no tiene su propia dirección IPv4
+     pública (por ejemplo DS-Lite), una redirección no ayuda.
+     Permite entonces en el firewall IPv6 de tu router el UDP
+     entrante en este puerto hacia este dispositivo. En una FRITZ!Box
+     es la misma apertura de puertos con la casilla "IPv6", si se
+     ofrece. La dirección IPv6 de tu dispositivo la muestra el
+     asistente bajo "Dirección IPv6 de este dispositivo".
+   - **Firewall propio en el ordenador:** Si en tu ordenador
+     funciona un firewall propio, permite allí también el UDP
+     entrante en este puerto.
+
+*Comprobar si ha funcionado:*
+
+- En el asistente tocas **"Comprobar ahora"**. Cleona pregunta al
+  router de nuevo y espera hasta 30 segundos. Entonces aparece
+  "Alcanzable desde fuera" o "Aún no alcanzable desde fuera — revisa
+  la regla".
+- Si creaste la apertura a mano, tu router a menudo no puede darle
+  información de ella a Cleona. Por eso "Comprobar ahora" pregunta
+  además a un vecino si tu puerto está abierto desde fuera. Si
+  después aparece todavía "Aún no alcanzable desde fuera — revisa la
+  regla", la apertura en el router todavía no está bien. En el minuto
+  posterior a la última comprobación, Cleona no vuelve a preguntar al
+  vecino -- espera entonces un momento y toca otra vez.
+- En las **Estadísticas de red**, "Direcciones externas, entrantes"
+  cuenta cuántos dispositivos te han alcanzado desde fuera por sí
+  mismos. Debajo aparece "Alcanzable para otros" en cuanto hay al
+  menos uno, si no, "Hasta ahora nadie te ha alcanzado desde fuera".
+  Ese número solo crece cuando alguien se dirige de verdad a ti --
+  tras la configuración puede tardar un poco.
 
 ---
 
@@ -791,25 +949,45 @@ Este proceso no es reversible.
 
 ## 11. Varios dispositivos
 
-### Una identidad, un dispositivo -- por ahora
+### Configurar otro dispositivo
 
-Una identidad funciona hoy en un dispositivo. Un segundo dispositivo
-para la misma identidad llegará con una versión posterior; en los
-ajustes, bajo "Dispositivos" -> "Gestionar dispositivos",
-"Emparejar otro dispositivo" figura por eso todavía como
-"Aún no disponible".
+Instala Cleona en el dispositivo nuevo e introduce allí tus 24
+palabras. Eso es todo: en cuanto uno de tus dispositivos hasta entonces
+está disponible, toma al nuevo -- allí no tienes que confirmar nada. En
+la misma WLAN ocurre de inmediato; si no, la próxima vez que tu otro
+dispositivo recoja. El dispositivo nuevo recibe todas tus identidades,
+contactos, grupos y canales y de tu otro dispositivo los 10 mensajes
+más recientes de cada chat; el historial más antiguo lo obtienes en el
+chat con "Obtener historial completo".
 
-Cuando llegue, valdrá lo siguiente: Todos los dispositivos tendrán los
-mismos derechos, no habrá ningún dispositivo principal. Un dispositivo
-adicional lo configuras con tus 24 palabras, y uno de tus dispositivos
-hasta entonces debe dar su consentimiento. Como máximo 5 dispositivos.
+En cada uno de tus dispositivos aparece entonces "El dispositivo nuevo
+‹Nombre› se ha unido" con "Expulsar". Si no has sido tú, expúlsalo de
+inmediato.
 
-Si hoy introduces tus 24 palabras en un dispositivo nuevo, te mudas: la
-identidad se restaura en el dispositivo nuevo y tu dispositivo hasta
-entonces la elimina después de sí (véase el capítulo 12).
+Todos los dispositivos tienen los mismos derechos, no hay ningún
+dispositivo principal. Como máximo 5 dispositivos. Tu dispositivo hasta
+entonces sigue funcionando siempre -- las 24 palabras en un dispositivo
+nuevo no terminan ningún otro.
 
-En varios dispositivos puedes usar hoy identidades distintas (capítulo
-10).
+Si tu otro dispositivo todavía funciona con una versión anterior, el
+dispositivo nuevo te lo dice: actualiza primero el otro dispositivo.
+Configura un dispositivo nuevo siempre con la versión actual.
+
+### Expulsar un dispositivo
+
+Bajo "Gestionar dispositivos" puedes expulsar cualquier dispositivo.
+Si tienes dos dispositivos, basta uno para ello -- también el nuevo:
+así expulsas un móvil perdido desde el dispositivo nuevo, o a la
+inversa un dispositivo nuevo que solo configuraste para probarlo, desde
+el viejo. A partir de tres dispositivos tienen que dar su
+consentimiento varios. El dispositivo expulsado elimina tus
+identidades de sí mismo en cuanto se entera.
+
+Importante: quien tenga tus 24 palabras puede configurar con ellas un
+dispositivo él mismo -- y entonces lee tus mensajes. Lo ves en "El
+dispositivo nuevo se ha unido". Expulsar contra eso solo ayuda poco
+tiempo, porque las palabras también abren tu próximo paquete de
+recuperación; entonces solo ayuda una identidad nueva.
 
 ### Rotar claves de identidad
 
@@ -830,11 +1008,17 @@ ese paquete.
 Cuando pierdes tu dispositivo o configuras uno nuevo:
 
 1. Instala Cleona en el dispositivo nuevo.
-2. Elige "Restaurar" al iniciar.
+2. Elige al iniciar "Ya tengo 24 palabras".
 3. Introduce tus 24 palabras.
 4. Cleona genera a partir de ellas todas tus identidades de nuevo -- con
    las mismas claves que antes. Para tus contactos eres la misma
    persona.
+
+Si uno de tus dispositivos hasta entonces sigue con vida, el nuevo pasa
+a ser un dispositivo adicional (capítulo 11). Si tu dispositivo viejo
+está perdido, el nuevo muestra "Esperando a tu otro dispositivo" y
+ofrece "Expulsar otros dispositivos". Con ello asume tu identidad desde
+el paquete de recuperación y expulsa los dispositivos viejos.
 
 ### Qué vuelve -- y qué no
 
@@ -846,7 +1030,14 @@ que tu nuevo dispositivo necesita para volver a alcanzar a tus contactos,
 y lo que mientras tanto estuvo guardado para ti en la red. Para eso no
 hace falta que ningún contacto esté en línea.
 
-El historial de chat anterior no lo devuelve una restauración.
+Recuperas tu historial de chat anterior de tus contactos: en cuanto un
+contacto vuelve a estar disponible, te envía los 10 mensajes más
+recientes de cada conversación compartida y tus propios mensajes vuelven
+a aparecer como tuyos. El historial más antiguo lo obtienes en cada chat
+con "Obtener historial completo" -- Cleona te muestra antes cuánto es.
+Lo que un contacto ya no tiene, no te lo puede devolver. Si aún vive uno
+de tus dispositivos, el historial lo recibes de él en lugar de tus
+contactos.
 
 El paquete de recuperación dura 7 días y tu dispositivo lo renueva
 mientras funciona; en los ajustes ves hasta cuándo vale. Si durante más
@@ -855,14 +1046,18 @@ Entonces las 24 palabras restauran tu identidad igualmente, pero a tus
 contactos tienes que invitarlos de nuevo; lo que mientras tanto estuvo
 guardado para ti en la red está perdido.
 
-### Restaurar significa mudarse
+### Ningún dispositivo se desactiva en silencio
 
-Si tu dispositivo hasta entonces descubre más tarde que la identidad fue
-restaurada en otro lugar, la elimina de sí mismo -- junto con su
-historial. Por eso: quien tenga tus 24 palabras puede llevarse así tu
-identidad desde tu dispositivo. Hasta que todos los contactos hayan
-vuelto, la app te lo recuerda; con "Finalizar y renovar claves" terminas
-tú mismo la restauración.
+Las 24 palabras nunca terminan otro dispositivo. Un dispositivo viejo
+deja de funcionar solo cuando lo expulsas -- desde uno de tus
+dispositivos o, si ya no funciona ningún otro, desde el nuevo ("Expulsar
+otros dispositivos"). Entonces tu dispositivo nuevo recibe claves
+nuevas, tus contactos se enteran, y el dispositivo viejo elimina tus
+identidades de sí mismo en cuanto vuelve a estar en línea.
+
+Un contacto que durante los 7 días posteriores no estuvo en línea no
+ve ninguna marca de entregado en sus mensajes de ese tiempo y puede
+enviarlos de nuevo.
 
 ### Lo que nadie puede restaurar
 
@@ -981,7 +1176,9 @@ de red:
 - **Apertura de puertos en el router** (predeterminado: activado).
   Cleona pide a tu propio router que abra una puerta para Cleona. Si
   funciona, tu dispositivo es mejor alcanzable para otros y ayuda a la
-  red. Cleona solo habla con tu router, no con internet.
+  red. Cleona solo habla con tu router, no con internet. Si tu router
+  lo rechaza, el capítulo 2, en "Configurar la apertura de puertos", te
+  dice qué puedes hacer.
 - **Entradas de dirección públicas** (predeterminado: activado). Si tu
   dispositivo aún tiene pocos vecinos, busca más puntos de entrada en un
   directorio público (Nostr), y si él mismo es bien alcanzable, se
@@ -1242,6 +1439,7 @@ individuales fallen o sean bloqueados:
    actualización a medias o sin verificar.
 3. Al tocar "Instalar", la instalación se inicia sin más consulta. En
    Android, el sistema muestra además su diálogo de instalación.
+   En teléfonos Samsung, el "Bloqueo automático" (Auto Blocker) bloquea la instalación mientras está activado -- ver "Instalar la app" en el capítulo 2.
 
 No se ofrecen versiones más antiguas -- una actualización siempre solo
 va hacia delante. Si una versión es tan antigua que ya no puede cooperar

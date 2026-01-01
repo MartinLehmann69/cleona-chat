@@ -8,17 +8,23 @@
 /// (`bulk_disk.dart`).
 library;
 
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:mycelium/bulk_piece.dart';
 import 'package:mycelium/card.dart' show CardAddress;
-import 'package:mycelium/media.dart' show stripeNumber;
+import 'package:mycelium/media.dart' show kStripeWidth, stripeNumber;
 
 typedef OnBulkObject = void Function(Uint8List tag, Uint8List object);
 typedef OnBulkFailure = void Function(Uint8List tag, String reason);
 
-/// Stripes complete of all stripes — for the transfer phase of the app.
-typedef OnBulkProgress = void Function(Uint8List tag, int complete, int stripes);
+/// How far a collection got, of all stripes — for the transfer phase of the
+/// app. [held] is the pieces kept so far, counted in stripes of seven
+/// ([BulkCollection.usable] ~/ 7, S437 N-05), not the complete stripes
+/// only: pieces of one transfer arrive spread over many stripes, and a count
+/// of complete stripes stood at 32 of 314 while 1775 of 2198 pieces were
+/// there (Android field log, 20.11.2026).
+typedef OnBulkProgress = void Function(Uint8List tag, int held, int stripes);
 
 class BulkCollection {
   /// The identifier `HKDF(K_T, "bulk/tag")` and the key the pieces open
@@ -51,6 +57,10 @@ class BulkCollection {
   final Map<String, int> fromHolder = {};
   final DateTime began = DateTime.now();
   int complete = 0;
+
+  /// Pieces kept that count toward their stripe — at most seven per stripe,
+  /// all stripes. `usable ~/ 7` is what [progress] reports.
+  int usable = 0;
   int roundStart = 0;
   int rounds = 0;
   int received = 0;
@@ -70,4 +80,12 @@ class BulkCollection {
         stripes = stripeNumber(length);
 
   String get short => tagHex(tag).substring(0, 8);
+
+  /// Counts [usable] anew from [per] (after pieces were taken from disk or
+  /// a seed); `true` if it grew.
+  bool recount() {
+    final before = usable;
+    usable = per.values.fold(0, (a, m) => a + min(m.length, kStripeWidth));
+    return usable > before;
+  }
 }

@@ -1,6 +1,12 @@
+import 'dart:typed_data';
+
+import 'package:mycelium/envelope.dart' show Address;
+import 'package:mycelium/envelope_key_signature.dart' show envelopeStateArrived;
 import 'package:mycelium/message.dart' show Inbound, Outbound;
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_envelope_tag.dart' show MailboxEnvelopeTag;
 import 'package:mycelium/mailbox_pair.dart' show MailboxPair;
+import 'package:mycelium/mailbox_pair_renewal.dart' show MailboxPairRenewal;
 import 'package:mycelium/mailbox_group_pair.dart' show MailboxGroupPair;
 import 'package:mycelium/day_key_notice.dart' show DayKeyNotice;
 
@@ -120,10 +126,68 @@ extension MailboxInbound on Mailbox {
   /// forwarder's or holder's) and leaves it. A second copy never gets here
   /// ([inboundAccept] returns first): a replayed packet from a stranger's
   /// address cannot move the route.
+  ///
+  /// THE TAG PROVES THE MESSAGE, NEVER A KEY (V4.2 §4.4.3, §4.5.4, D-161): a
+  /// TAGGED delivery leaves the held address as it is — its KEM part and
+  /// `state` are covered by no signature, and whoever holds `K_AB` could name
+  /// keys of its own (RCA S447 N-2). What a tagged envelope may still change
+  /// has already happened or happens by name: a chain from a peer without the
+  /// bit, adopted when the envelope opened (`anchor_book.dart`, exception b),
+  /// and a routine rotation the application vouches for ([keyChangeVouched],
+  /// exception a). A tagged delivery with a key signature that held
+  /// ([Inbound.keySigned], G-B) is covered: its address goes to the adoption rule.
   void inboundMark(Inbound e) {
     final o = e.origin;
-    contactRemember(e.from, ip: o?.address, port: o?.port);
+    final held = e.tagged && !e.keySigned
+        ? contactOrNull(identifierFrom(e.from))?.address
+        : null;
+    contactRemember(held ?? e.from, ip: o?.address, port: o?.port);
     histories.store.incomingKeep(e.identifier);
+  }
+
+  /// Whether [identifier] (hex; a contact or a group pair) has shown the bit
+  /// for signed key changes in a signed capability notice (§16.2.5).
+  bool keyChangesSigned(String identifier) =>
+      keyChangesSignedBy.contains(identifier);
+
+  /// [identifier] showed the bit for signed key changes in a SIGNED
+  /// capability notice (§16.2.5) — the application's word, after it read the
+  /// notice of a delivery with [Inbound.tagged] false — or the recovery
+  /// bundle's word: a renewal part held for [identifier] proves the bit (§4.3,
+  /// `pairRenewalRestore`). Never cleared: from now
+  /// on the exceptions of §4.5.4 "Within 4.2" no longer apply to it.
+  void keyChangesSignedShown(String identifier) {
+    if (!keyChangesSignedBy.add(identifier)) return;
+    memorySave();
+    report?.call('${identifier.substring(0, 8)} signs its key changes '
+        '(§16.2.5) — keys only under a signature from now on');
+    pairBitShown(identifier); // §4.3 "Within 4.2": a waiting own part takes effect
+  }
+
+  /// A tagged delivery without a key signature that held, from a sender that
+  /// has shown the bit: the keys it carries are passed over (§4.4.3). A peer
+  /// without the bit keeps the exceptions of §4.5.4 "Within 4.2".
+  bool keysPassedOver(Inbound e) =>
+      e.tagged && !e.keySigned && keyChangesSigned(identifierFrom(e.from));
+
+  /// §4.5.4 "Within 4.2", exception (a): the application checked that the
+  /// routine-rotation notice of a tagged delivery verifies under the Ed25519
+  /// key it holds for the contact and names [x25519Pk] and [mlKemPk] (4.2.8
+  /// and 4.2.9 sign that body with Ed25519 alone). [from] is that delivery's
+  /// sender address; it is taken only from a contact that has NOT shown the
+  /// bit, with the held signing part and exactly that KEM part — then by the
+  /// adoption rule ([Address.adoptStored]). `true` if the address changed.
+  bool keyChangeVouched(Address from, Uint8List x25519Pk, Uint8List mlKemPk) {
+    final id = identifierFrom(from);
+    final k = contactOrNull(id);
+    if (k == null ||
+        keyChangesSigned(id) ||
+        !k.address.sameKeys(from) ||
+        !_same(from.x25519Pk, x25519Pk) ||
+        !_same(from.mlKemPk, mlKemPk)) {
+      return false;
+    }
+    return contactRemember(from);
   }
 
   /// A receipt of THIS identity (`Messages.onReceiptToMailbox`; only for an
@@ -131,8 +195,12 @@ extension MailboxInbound on Mailbox {
   /// is the record's second edge (§6.3 "and on every acknowledgement"):
   /// `lastSuccess` becomes the time of the receipt, and a receipt that came
   /// DIRECTLY ([Outbound.acknowledgedFrom]) also sets `lastSeen`. Then the
-  /// day-key count of contacts and group pairs (`day_key_notice.dart`).
+  /// day-key count of contacts and group pairs (`day_key_notice.dart`), and
+  /// the own KEM generation the peer now holds (§4.5.4, key signature G-B).
   void receiptArrived(Outbound out) {
+    envelopeStateArrived(identity.postBox, out, out.to);
+    keyStateKeep(out.to); // kept across a start (G-B point 2)
+    pairReceiptArrived(out); // §4.3: an envelope with the own part is acknowledged
     final k = contactOrNull(identifierFrom(out.to));
     if (k != null) {
       final o = out.acknowledgedFrom;
@@ -148,4 +216,13 @@ extension MailboxInbound on Mailbox {
     }
     dayKeyNoticeAcked(out);
   }
+}
+
+bool _same(Uint8List a, Uint8List b) {
+  if (a.length != b.length) return false;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) {
+    d |= a[i] ^ b[i];
+  }
+  return d == 0;
 }

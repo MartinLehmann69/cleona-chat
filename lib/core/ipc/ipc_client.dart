@@ -27,6 +27,7 @@ import 'package:cleona/core/archive/share_identity.dart'
 import 'package:cleona/core/stats/network_stats.dart';
 import 'package:cleona/core/service/notification_sound_service.dart';
 import 'package:cleona/core/media/link_preview_fetcher.dart';
+import 'package:cleona/core/calendar/calendar_copy.dart' show PeerFreeBusy;
 import 'package:cleona/core/calendar/calendar_manager.dart';
 import 'package:cleona/core/polls/poll_manager.dart';
 import 'package:cleona/core/identity/identity_context.dart';
@@ -283,12 +284,82 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   /// The last `media_transfer_progress` per message (§22.5.1). Bounded: an
   /// entry leaves at 100 % of `available`/`collecting`, the oldest gives way
   /// beyond [_kTransferProgressAtMost].
-  final Map<String, ({TransferPhase phase, int percent})> _transferProgress = {};
+  final Map<String, TransferProgress> _transferProgress = {};
   static const int _kTransferProgressAtMost = 256;
 
+  /// The identity each entry of [_transferProgress] belongs to (S435 D-1):
+  /// a state snapshot is one identity's whole list, so only that identity's
+  /// entries may be dropped when the snapshot no longer names them.
+  final Map<String, String?> _transferProgressOwner = {};
+
+  /// Records one progress value of [messageId] and hands it to the surface —
+  /// the one place for the event and for the state snapshot.
+  ///
+  /// [done]/[total]: the parts count (S436 F2), 0/0 from a daemon that
+  /// sends none — the surface then shows the percent.
+  void _noteTransferProgress(String? identityId, String conversationId,
+      String messageId, TransferPhase phase, int percent,
+      {int done = 0, int total = 0}) {
+    // `seeding 100` / `streaming 100` are followed by `available`.
+    if (percent >= 100 &&
+        phase != TransferPhase.seeding &&
+        phase != TransferPhase.streaming) {
+      _transferProgress.remove(messageId);
+      _transferProgressOwner.remove(messageId);
+    } else {
+      final t = total < 0 ? 0 : total;
+      _transferProgress[messageId] = (
+        phase: phase,
+        percent: percent,
+        done: done.clamp(0, t),
+        total: t,
+      );
+      _transferProgressOwner[messageId] = identityId;
+      while (_transferProgress.length > _kTransferProgressAtMost) {
+        final oldest = _transferProgress.keys.first;
+        _transferProgress.remove(oldest);
+        _transferProgressOwner.remove(oldest);
+      }
+    }
+    onMediaTransferProgress?.call(conversationId, messageId, phase, percent);
+  }
+
+  /// §22.5.1 (S435 D-1): the running transfers of the snapshot's identity
+  /// ([identityId]). A GUI that connects, switches identity or reconnects
+  /// has seen no event for them; this hands them to the surface at once.
+  /// An entry of this identity the snapshot no longer names has ended
+  /// while no event reached us (connection gone, or a failure, which ends
+  /// the record without an event): it leaves, and the surface is told so
+  /// with `available 100`, the value it treats as "ended" for every phase
+  /// (`TransferProgressState.report`). A daemon without the key sends no
+  /// list — then nothing changes.
+  void _applyTransferProgress(Object? list, String? identityId) {
+    if (list is! List) return;
+    final named = <String>{};
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final id = raw['messageId'] as String? ?? '';
+      final phase = TransferPhase.fromWire(raw['phase']);
+      final percent = (raw['percent'] as num?)?.toInt() ?? 0;
+      if (id.isEmpty || phase == null) continue;
+      named.add(id);
+      _noteTransferProgress(identityId, '', id, phase, percent,
+          done: (raw['done'] as num?)?.toInt() ?? 0,
+          total: (raw['total'] as num?)?.toInt() ?? 0);
+    }
+    final ended = [
+      for (final e in _transferProgressOwner.entries)
+        if (e.value == identityId && !named.contains(e.key)) e.key,
+    ];
+    for (final id in ended) {
+      _transferProgress.remove(id);
+      _transferProgressOwner.remove(id);
+      onMediaTransferProgress?.call('', id, TransferPhase.available, 100);
+    }
+  }
+
   @override
-  ({TransferPhase phase, int percent})? mediaTransferProgressOf(
-          String messageId) =>
+  TransferProgress? mediaTransferProgressOf(String messageId) =>
       _transferProgress[messageId];
   @override
   void Function(String nodeIdHex, String displayName)? onContactRequestReceived;
@@ -530,7 +601,11 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   void _handleEvent(IpcEvent event) {
     // Binary updates live on the primary identity's service — never filter.
     final isGlobalEvent = event.event == 'update_state_changed' ||
-        event.event == 'update_available';
+        event.event == 'update_available' ||
+        // §22.5.1 (S435 D-1): keyed by message id, so another identity's
+        // transfer cannot land in the displayed bubbles; dropping it left
+        // that identity's bubbles without progress after a switch.
+        event.event == 'media_transfer_progress';
     // A call of another identity is that identity's: its events are handled
     // below like the active identity's (S417 C-3b).
     final isForeignCallEvent = event.identityId != null &&
@@ -640,18 +715,10 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         final tpPhase = TransferPhase.fromWire(event.data['phase']);
         final tpPercent = (event.data['percent'] as num?)?.toInt() ?? 0;
         if (tpPhase == null || tpMsgId.isEmpty) break;
-        // `seeding 100` / `streaming 100` are followed by `available`.
-        if (tpPercent >= 100 &&
-            tpPhase != TransferPhase.seeding &&
-            tpPhase != TransferPhase.streaming) {
-          _transferProgress.remove(tpMsgId);
-        } else {
-          _transferProgress[tpMsgId] = (phase: tpPhase, percent: tpPercent);
-          while (_transferProgress.length > _kTransferProgressAtMost) {
-            _transferProgress.remove(_transferProgress.keys.first);
-          }
-        }
-        onMediaTransferProgress?.call(tpConvId, tpMsgId, tpPhase, tpPercent);
+        _noteTransferProgress(
+            event.identityId, tpConvId, tpMsgId, tpPhase, tpPercent,
+            done: (event.data['done'] as num?)?.toInt() ?? 0,
+            total: (event.data['total'] as num?)?.toInt() ?? 0);
         break;
       case 'archive_retrieve_progress':
         final arId = event.data['messageId'] as String? ?? '';
@@ -898,8 +965,8 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         onStateChanged?.call();
         break;
       case 'nat_wizard_triggered':
-        // §27.9: daemon detected sustained relay-only state. GUI decides
-        // whether to show the dialog (home_screen listens).
+        // §25.9: the daemon holds an offer of the assistant; home_screen
+        // takes it (`takeNatWizardOffer`) and shows the dialog.
         onNatWizardTriggered?.call();
         break;
       case 'nat_wizard_user_requested':
@@ -1004,6 +1071,8 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     _isRunning = state['isRunning'] as bool? ?? _isRunning;
     final ev = state['enrolment'] as Map<String, dynamic>?;
     if (ev != null) _enrolmentView = EnrolmentView.fromJson(ev);
+    final dv = state['distress'] as Map<String, dynamic>?;
+    _distressView = dv == null ? const DistressView() : DistressView.fromJson(dv);
     final ud = state['userDevices'] as Map<String, dynamic>?;
     if (ud != null) _userDevices = UserDevicesView.fromJson(ud);
     _profilePictureBase64 = state['profilePicture'] as String?;
@@ -1083,12 +1152,17 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     final rec = state['reconcile'];
     _reconcile = rec is Map
         ? Map<String, dynamic>.from(rec)
-        : const {'running': false, 'offers': []};
+        : const {'running': false, 'olderHistory': []};
 
     // Update active identity
     if (state['activeIdentityId'] != null) {
       activeIdentityId = state['activeIdentityId'] as String;
     }
+
+    // §22.5.1 (S435 D-1): after the active identity — the snapshot is that
+    // identity's (`get_state` answers for it, `switch_active` and
+    // `create_identity` set it before applying).
+    _applyTransferProgress(state['transferProgress'], activeIdentityId);
 
     // Update identities list
     final idList = state['identities'] as List<dynamic>?;
@@ -1187,6 +1261,13 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
         ..clear()
         ..addAll(noAnonymous.cast<String>());
     }
+    // §16.3, §8.1 (S446 K8a): the public channels that cannot be collected.
+    final cannotCollect = state['channelsCannotCollect'] as List<dynamic>?;
+    if (cannotCollect != null) {
+      _channelsCannotCollect
+        ..clear()
+        ..addAll(cannotCollect.cast<String>());
+    }
 
     // Update channels
     final channelsData = state['channels'] as Map<String, dynamic>?;
@@ -1204,6 +1285,10 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
       final callData = state['currentCall'] as Map<String, dynamic>?;
       _currentCall = callData != null ? CallInfo.fromJson(callData) : null;
       _callIdentityId = _currentCall != null ? activeIdentityId : null;
+      // The speaker button follows the route the daemon's voice session
+      // reports (S438), not a value the GUI assumed.
+      final speaker = state['isSpeakerEnabled'];
+      if (speaker is bool) _isSpeakerEnabled = speaker;
     }
 
     if (_groupCallIdentityId == null ||
@@ -1389,6 +1474,8 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
       activeIdentityId = identityId;
       identityUnreadCounts.remove(identityId); // Clear badge for now-active identity
       _applyStateSnapshot(resp.data);
+      // The release marks belonged to the previous identity (§18.1.5).
+      _freeBusyReleased.clear();
       onStateChanged?.call();
       // The mirror held the previous identity's events.
       unawaited(_refreshCalendarMirror());
@@ -1518,8 +1605,8 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   //
   // NUMBER RANGE, added in S361. This "G-3" is NOT the gap G-3
   // (§13 recovery) from the gap bookkeeping. It is the peer gate G-3 from
-  // the gate inventory in `docs/MIGRATION_V3_TO_V4_0_MYZEL.md`
-  // (line 8639: `contact_seed.dart isReady`) — a different number range
+  // the gate inventory in the deleted plan `docs/MIGRATION_V3_TO_V4_0_MYZEL.md`
+  // (git `e5ce37ece`, line 8639: `contact_seed.dart isReady`) — a different number range
   // that uses the same digits. Distinguishing mark: the gap bookkeeping
   // always writes the word "Luecke" (gap) in front. This peer gate has
   // meanwhile been done: `contact_seed.dart:970` today reads
@@ -1551,18 +1638,11 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   @override
   UserDevicesView get userDevices => _userDevices;
 
+  /// §14.6.1 step 4: dismisses the joined-device notice of [deviceIdHex].
   @override
-  Future<bool> enrolmentWindowOpen() async =>
-      (await _sendRequest('enrolment_window_open')).success;
-
-  @override
-  Future<bool> enrolmentWindowCancel() async =>
-      (await _sendRequest('enrolment_window_cancel')).success;
-
-  @override
-  Future<bool> enrolmentDecide(String requestIdHex, bool accept) async =>
-      (await _sendRequest('enrolment_decide',
-              params: {'requestId': requestIdHex, 'accept': accept}))
+  Future<bool> enrolmentJoinedSeen(String deviceIdHex) async =>
+      (await _sendRequest('enrolment_joined_seen',
+              params: {'deviceId': deviceIdHex}))
           .success;
 
   @override
@@ -1570,12 +1650,37 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
       (await _sendRequest('enrolment_recover_now')).success;
 
   @override
-  Future<bool> enrolmentRecoveryFinish() async =>
-      (await _sendRequest('enrolment_recovery_finish')).success;
-
-  @override
   Future<bool> enrolmentRetiredSeen() async =>
       (await _sendRequest('enrolment_retired_seen')).success;
+
+  // §13.4 (D-160, S448 Notruf P5): the distress call, from the snapshot.
+  DistressView _distressView = const DistressView();
+
+  @override
+  DistressView get distressView => _distressView;
+
+  @override
+  Future<bool> distressTakeBack(List<String>? contactHexes) async =>
+      (await _sendRequest('distress_take_back',
+              params: {'contacts': ?contactHexes}))
+          .success;
+
+  @override
+  Future<bool> distressAnswer(String callHex, bool confirm) async =>
+      (await _sendRequest('distress_answer',
+              params: {'call': callHex, 'confirm': confirm}))
+          .success;
+
+  @override
+  Future<bool> distressOwnWarningSeen() async =>
+      (await _sendRequest('distress_own_seen')).success;
+
+  @override
+  Future<bool> distressAddBack(
+          String groupHex, String contactHex, bool send) async =>
+      (await _sendRequest('distress_add_back',
+              params: {'group': groupHex, 'contact': contactHex, 'send': send}))
+          .success;
 
   @override
   Future<bool> identityRunNameIndex(int index) async =>
@@ -2041,6 +2146,13 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   bool anonymousPollPossible(String conversationId) =>
       !_anonymousPollsImpossible.contains(conversationId);
 
+  // §16.3, §8.1 (S446 K8a): taken from the state snapshot.
+  final Set<String> _channelsCannotCollect = {};
+
+  @override
+  bool channelCannotCollect(String channelIdHex) =>
+      _channelsCannotCollect.contains(channelIdHex);
+
   @override
   Map<String, ChannelInfo> get channels => _channels;
 
@@ -2377,25 +2489,14 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   }
 
   @override
-  Future<bool> reportPost(String channelIdHex, String postId, int category, {String? description}) async {
+  Future<ChannelReportOutcome> reportPost(String channelIdHex, String postId, int category, {String? description}) async {
     final resp = await _sendRequest('report_post', params: {
       'channelIdHex': channelIdHex,
       'postId': postId,
       'category': category,
       'description': ?description,
     });
-    return resp.success;
-  }
-
-  @override
-  Future<bool> submitJuryVote(String juryId, String reportId, int vote, {String? reason}) async {
-    final resp = await _sendRequest('submit_jury_vote', params: {
-      'juryId': juryId,
-      'reportId': reportId,
-      'vote': vote,
-      'reason': ?reason,
-    });
-    return resp.success;
+    return ChannelReportOutcome.fromWire(resp.data['outcome']);
   }
 
   @override
@@ -2405,6 +2506,83 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   @override
   List<JuryRequest> get pendingJuryRequests =>
       List.unmodifiable(_pendingJuryRequests);
+
+  /// The requests tab opened (§16.0 edge of the moderation channel): the
+  /// daemon is told with `get_jury_requests` (`opened`), the list it
+  /// answers replaces the held one; until then the held list answers.
+  @override
+  List<JuryRequest> openJuryRequests() {
+    unawaited(_sendRequest('get_jury_requests', params: {'opened': true})
+        .then((resp) {
+      final list = resp.data['requests'];
+      if (!resp.success || list is! List) return;
+      _pendingJuryRequests = List<JuryRequest>.unmodifiable([
+        for (final j in list)
+          if (j is Map) JuryRequest.fromJson(Map<String, dynamic>.from(j)),
+      ]);
+      // The tab shows what the edge brought (S444 K7).
+      onStateChanged?.call();
+    }));
+    return pendingJuryRequests;
+  }
+
+  @override
+  Future<JuryVoteOutcome> castJuryVote(
+      String juryId, int round, JuryVoteResult choice) async {
+    final resp = await _sendRequest('cast_jury_vote', params: {
+      'juryId': juryId,
+      'round': round,
+      'vote': choice.name,
+    });
+    final outcome = JuryVoteOutcome.fromWire(resp.data['outcome']);
+    if (outcome == JuryVoteOutcome.cast) await refreshState();
+    return outcome;
+  }
+
+  @override
+  Future<List<JuryEvidencePost>> juryEvidence(String juryId, int round) async {
+    final resp = await _sendRequest('jury_evidence',
+        params: {'juryId': juryId, 'round': round});
+    final list = resp.data['posts'];
+    if (!resp.success || list is! List) return const [];
+    return [
+      for (final p in list)
+        if (p is Map) JuryEvidencePost.fromJson(Map<String, dynamic>.from(p)),
+    ];
+  }
+
+  @override
+  Future<List<int>?> channelPostingFrequency(String channelIdHex) async {
+    final resp = await _sendRequest('channel_posting_frequency',
+        params: {'channelIdHex': channelIdHex});
+    final days = resp.data['days'];
+    if (!resp.success || days is! List) return null;
+    return [for (final d in days) d is int ? d : 0];
+  }
+
+  @override
+  Future<ObjectionOutcome> fileObjection(String channelIdHex) async {
+    final resp = await _sendRequest('file_objection',
+        params: {'channelIdHex': channelIdHex});
+    return ObjectionOutcome.fromWire(resp.data['outcome']);
+  }
+
+  @override
+  Future<String?> publicChannelRefusal(String name, String language) async {
+    final resp = await _sendRequest('public_channel_refusal',
+        params: {'name': name, 'language': language});
+    if (!resp.success) return 'unavailable';
+    final r = resp.data['refusal'];
+    return r is String ? r : null;
+  }
+
+  @override
+  Future<ModerationRegistrationInfo> moderationRegistrationInfo() async {
+    final resp = await _sendRequest('get_moderation_registration');
+    if (!resp.success) return ModerationRegistrationInfo.none;
+    return ModerationRegistrationInfo.fromJson(
+        Map<String, dynamic>.from(resp.data));
+  }
 
   @override
   Future<Map<String, dynamic>> getChannelModerationInfo(
@@ -2813,13 +2991,26 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   @override
   int? get publicPort => _publicPort;
 
+  /// §15.3 (S449 G-4): the contacts whose acceptance the daemon reported as
+  /// held in its answer to `accept_contact` (`held: true`).
+  final Set<String> _contactAcceptHeld = {};
+
   @override
   Future<bool> acceptContactRequest(String nodeIdHex) async {
     final resp = await _sendRequest('accept_contact', params: {
       'nodeIdHex': nodeIdHex,
     });
+    if (resp.data['held'] == true) {
+      _contactAcceptHeld.add(nodeIdHex);
+    } else {
+      _contactAcceptHeld.remove(nodeIdHex);
+    }
     return resp.success;
   }
+
+  @override
+  bool contactAcceptHeld(String nodeIdHex) =>
+      _contactAcceptHeld.contains(nodeIdHex);
 
   @override
   void deleteContact(String nodeIdHex, {required String source}) {
@@ -3158,13 +3349,20 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
 
   @override
   bool get isSpeakerEnabled => _isSpeakerEnabled;
-  bool _isSpeakerEnabled = true;
+
+  /// The daemon's value from the state snapshot and the toggle answer — the
+  /// daemon reads it from the route its voice session reports (S438). Until
+  /// one arrives nothing claims the speaker is on.
+  bool _isSpeakerEnabled = false;
 
   @override
   void toggleSpeaker() {
+    // Shown at once; the daemon's answer corrects it to the route it applied.
+    _isSpeakerEnabled = !_isSpeakerEnabled;
     _sendRequest('toggle_speaker', identityId: _mediaIdentityId).then((resp) {
       if (resp.success) {
-        _isSpeakerEnabled = resp.data['isSpeakerEnabled'] as bool? ?? true;
+        final value = resp.data['isSpeakerEnabled'];
+        if (value is bool) _isSpeakerEnabled = value;
       }
     });
   }
@@ -3277,6 +3475,13 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
   }
 
   @override
+  Future<bool> takeNatWizardOffer() async {
+    // §25.9 (S440 F13): the daemon holds the offer until a GUI takes it.
+    final resp = await _sendRequest('take_nat_wizard_offer');
+    return resp.success && (resp.data['offer'] as bool? ?? false);
+  }
+
+  @override
   Future<bool> recheckNatWizard() async {
     final resp = await _sendRequest('nat_wizard_recheck');
     return resp.success && (resp.data['hasDirect'] as bool? ?? false);
@@ -3375,7 +3580,7 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     return resp.success ? (resp.data['cancelled'] as int? ?? 0) : 0;
   }
 
-  Map<String, dynamic> _reconcile = const {'running': false, 'offers': []};
+  Map<String, dynamic> _reconcile = const {'running': false, 'olderHistory': []};
 
   @override
   Map<String, dynamic> get reconcileView => _reconcile;
@@ -3761,14 +3966,75 @@ class IpcClient implements ICleonaService, ContactSeedDataSource {
     _calendarManager.events.remove(eventIdHex);
   }
 
+  // §18.1.5: the Free/Busy release per contact. The daemon holds it; this
+  // map mirrors what a fetch or a set returned so the synchronous getter
+  // can answer while a switch is drawn. A contact not yet in the map is
+  // fetched once and the surface redrawn when the answer differs.
+  final Map<String, bool> _freeBusyReleased = {};
+  final Set<String> _freeBusyReleaseFetching = {};
+
   @override
-  Future<String> sendFreeBusyRequest(String contactNodeIdHex, int queryStart, int queryEnd) async {
-    final resp = await _sendRequest('calendar_query_free_busy', params: {
-      'contactNodeIdHex': contactNodeIdHex,
-      'queryStart': queryStart,
-      'queryEnd': queryEnd,
+  bool isFreeBusyReleased(String contactNodeIdHex) {
+    final cached = _freeBusyReleased[contactNodeIdHex];
+    if (cached != null) return cached;
+    if (_freeBusyReleaseFetching.add(contactNodeIdHex)) {
+      unawaited(_fetchFreeBusyRelease(contactNodeIdHex));
+    }
+    return false;
+  }
+
+  Future<void> _fetchFreeBusyRelease(String contactNodeIdHex) async {
+    try {
+      final resp = await _sendRequest('calendar_get_free_busy_release',
+          params: {'contactId': contactNodeIdHex});
+      if (!resp.success) return;
+      final released = resp.data['released'] as bool? ?? false;
+      final before = _freeBusyReleased[contactNodeIdHex];
+      _freeBusyReleased[contactNodeIdHex] = released;
+      if (before != released) onStateChanged?.call();
+    } finally {
+      _freeBusyReleaseFetching.remove(contactNodeIdHex);
+    }
+  }
+
+  @override
+  Future<void> setFreeBusyRelease(String contactNodeIdHex, bool released) async {
+    // Cached value first so the switch follows at once; the daemon is
+    // authoritative and writes or deletes the copy at the contact.
+    _freeBusyReleased[contactNodeIdHex] = released;
+    onStateChanged?.call();
+    final resp = await _sendRequest('calendar_set_free_busy_release', params: {
+      'contactId': contactNodeIdHex,
+      'released': released,
     });
-    return resp.data['requestId'] as String? ?? '';
+    if (!resp.success) {
+      CLogger.get('ipc-client', profileDir: profileDir)
+          .warn('calendar_set_free_busy_release failed: ${resp.error}');
+      _freeBusyReleased.remove(contactNodeIdHex);
+      onStateChanged?.call();
+    }
+  }
+
+  @override
+  Future<PeerFreeBusy?> peerFreeBusy(
+      String contactNodeIdHex, int rangeStart, int rangeEnd) async {
+    final resp = await _sendRequest('calendar_get_peer_free_busy', params: {
+      'contactId': contactNodeIdHex,
+      'start': rangeStart,
+      'end': rangeEnd,
+    });
+    if (!resp.success || resp.data['none'] == true) return null;
+    return PeerFreeBusy.fromJson(resp.data);
+  }
+
+  @override
+  Future<void> setFreeBusySettings(FreeBusySettings settings) async {
+    final resp = await _sendRequest('calendar_set_free_busy_settings',
+        params: {'settings': settings.toJson()});
+    if (!resp.success) {
+      CLogger.get('ipc-client', profileDir: profileDir)
+          .warn('calendar_set_free_busy_settings failed: ${resp.error}');
+    }
   }
 
   /// Refills the calendar mirror, THEN tells the surface. The event card in

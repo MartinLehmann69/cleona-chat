@@ -35,7 +35,6 @@ class AudioMixer {
 
   bool _running = false;
   bool _muted = false;
-  bool _speakerEnabled = true;
   int _captureSeqNum = 0;
 
   Map<String, double> get peerAudioLevels => Map.unmodifiable(_peerAudioLevels);
@@ -303,9 +302,20 @@ class AudioMixer {
     _log.info('Microphone ${value ? "muted" : "unmuted"}');
   }
 
-  bool get isSpeakerEnabled => _speakerEnabled;
+  /// Read from the route the voice session reports, not from a flag of our
+  /// own — the flag started at "on" while Android played through the
+  /// earpiece (S438, as in `CallService.isSpeakerEnabled`).
+  bool get isSpeakerEnabled {
+    final session = _voiceSession;
+    if (session == null) return false;
+    try {
+      return session.getReport().outputIsSpeaker;
+    } on VoiceSessionException {
+      return false;
+    }
+  }
+
   set speakerEnabled(bool value) {
-    _speakerEnabled = value;
     onSpeakerToggle?.call(value);
     if (_voiceSession != null) {
       final route = value ? VoiceRoute.speaker : VoiceRoute.earpiece;

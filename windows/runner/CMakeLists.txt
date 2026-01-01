@@ -76,7 +76,8 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
 )
 
 # === cleona_link shim (cleona_link.dll) ===
-# V4 Elligator2 link-handshake shim — docs/MIGRATION_V3_TO_V4.md §4d, V4-Doc
+# V4 Elligator2 link-handshake shim — architecture v4_2 §27.4.1 (build history:
+# deleted plan docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4d, git e5ce37ece), V4-Doc
 # §20.4.1. Monocypher 4.0.3 is vendored inside native/cleona_link/vendor/, so
 # unlike cleona_pow this subdirectory resolves no external package. Built from
 # native/cleona_link/ and copied next to cleona.exe — same OUTPUT pattern as
@@ -317,6 +318,52 @@ if(MSVC)
   set(_cr_wrapper_c "${CMAKE_SOURCE_DIR}/../native/whisper_wrapper.c")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_cr_wrapper_c}")
   file(SHA256 "${_cr_wrapper_c}" _cr_wrapper_sha)
+  # S453 NT-2: the same for the cmake switches of the whisper.cpp build. They
+  # stand in provision-whisper.ps1 between the lines
+  # "# whisper-build-flags-begin" and "# whisper-build-flags-end"; the
+  # package records their SHA-256 in pkg/whisper_build_flags.sha256. Hash
+  # computed exactly as Get-BuildFlagsSha does it: each line trimmed, empty
+  # lines dropped, joined with "\n". A package built with other switches
+  # (before S453: with the AVX2/BMI2 baseline that killed the daemon on a
+  # CPU without AVX2) is stale and gets rebuilt by the provisioning below.
+  set(_cr_prov_whisper "${CMAKE_CURRENT_SOURCE_DIR}/../provision-whisper.ps1")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_cr_prov_whisper}")
+  set(_cr_flags_sha "")
+  if(EXISTS "${_cr_prov_whisper}")
+    file(READ "${_cr_prov_whisper}" _cr_prov_txt)
+    string(REPLACE "\r" "" _cr_prov_txt "${_cr_prov_txt}")
+    set(_cr_fb "# whisper-build-flags-begin")
+    set(_cr_fe "# whisper-build-flags-end")
+    string(FIND "${_cr_prov_txt}" "${_cr_fb}" _cr_fb_at)
+    string(FIND "${_cr_prov_txt}" "${_cr_fe}" _cr_fe_at)
+    string(LENGTH "${_cr_fb}" _cr_fb_len)
+    math(EXPR _cr_fl_at "${_cr_fb_at} + ${_cr_fb_len}")
+    if(_cr_fb_at GREATER -1 AND _cr_fe_at GREATER _cr_fl_at)
+      math(EXPR _cr_fl_len "${_cr_fe_at} - ${_cr_fl_at}")
+      string(SUBSTRING "${_cr_prov_txt}" ${_cr_fl_at} ${_cr_fl_len} _cr_fl_block)
+      # Only switch lines stand in the block: no ';' or brackets, so the
+      # newline-to-list split is safe here (it would not be for the file).
+      string(REPLACE "\n" ";" _cr_fl_lines "${_cr_fl_block}")
+      set(_cr_fl_kept "")
+      foreach(_cr_fl ${_cr_fl_lines})
+        string(STRIP "${_cr_fl}" _cr_fl)
+        if(NOT _cr_fl STREQUAL "")
+          list(APPEND _cr_fl_kept "${_cr_fl}")
+        endif()
+      endforeach()
+      if(_cr_fl_kept)
+        string(JOIN "\n" _cr_fl_joined ${_cr_fl_kept})
+        string(SHA256 _cr_flags_sha "${_cr_fl_joined}")
+      endif()
+    endif()
+    if(NOT _cr_flags_sha)
+      message(FATAL_ERROR
+        "runner: no build-flags block in ${_cr_prov_whisper}\n"
+        "(markers \"${_cr_fb}\" / \"${_cr_fe}\" missing or empty).\n"
+        "Without it a whisper package built with other switches cannot be\n"
+        "told apart (S453 NT-2) — refusing instead of shipping it.")
+    endif()
+  endif()
   macro(_cr_find_whisper_bin)
     set(CLEONA_WHISPER_BIN "")
     file(GLOB _cr_whits "${_cr_libs_dir}/whisper-*/pkg/bin/whisper.dll")
@@ -342,6 +389,16 @@ if(MSVC)
       else()
         set(_cr_whisper_complete FALSE)
       endif()
+      set(_cr_fstamp "${CLEONA_WHISPER_BIN}/../whisper_build_flags.sha256")
+      if(EXISTS "${_cr_fstamp}")
+        file(READ "${_cr_fstamp}" _cr_fstamp_sha)
+        string(STRIP "${_cr_fstamp_sha}" _cr_fstamp_sha)
+        if(NOT _cr_fstamp_sha STREQUAL _cr_flags_sha)
+          set(_cr_whisper_complete FALSE)
+        endif()
+      else()
+        set(_cr_whisper_complete FALSE)
+      endif()
     endif()
   endmacro()
   _cr_find_whisper_bin()
@@ -361,6 +418,27 @@ if(MSVC)
   endif()
   if(NOT _cr_whisper_complete)
     set(CLEONA_WHISPER_BIN "")
+  endif()
+  # S453 NT-2, fail closed: the package's own CMakeCache.txt must not show an
+  # AVX2/BMI2 baseline — ggml-cpu.dll built that way dies with 0xC000001D on a
+  # CPU without AVX2 and takes the daemon with it. No cache = baseline not
+  # provable = refused. Layout <libs>/whisper-<v>/{pkg/bin,build}.
+  if(CLEONA_WHISPER_BIN)
+    get_filename_component(_cr_wcache "${CLEONA_WHISPER_BIN}/../../build/CMakeCache.txt" ABSOLUTE)
+    if(NOT EXISTS "${_cr_wcache}")
+      message(FATAL_ERROR
+        "runner: no ${_cr_wcache} — the instruction-set baseline of the\n"
+        "whisper package ${CLEONA_WHISPER_BIN} cannot be checked (S453 NT-2).\n"
+        "Rebuild it: windows/provision-whisper.ps1 -Force.")
+    endif()
+    file(STRINGS "${_cr_wcache}" _cr_wbad
+         REGEX "^GGML_(AVX2|BMI2):BOOL=(ON|TRUE|YES|1)[ \t]*$")
+    if(_cr_wbad)
+      message(FATAL_ERROR
+        "runner: whisper package built with an AVX2/BMI2 baseline\n"
+        "(${_cr_wcache}: ${_cr_wbad}). ggml-cpu.dll would crash on a CPU\n"
+        "without AVX2 (0xC000001D, S453 NT-2). Refusing to bundle it.")
+    endif()
   endif()
 endif()
 

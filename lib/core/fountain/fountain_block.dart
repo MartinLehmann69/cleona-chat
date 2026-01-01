@@ -3,7 +3,8 @@ import 'dart:typed_data';
 /// Reference size from AP-3a stage 1: the content share of a
 /// signature-free single-cell spore.
 ///
-/// Derivation (frozen, `docs/MIGRATION_V3_TO_V4_0_MYZEL.md` l. 3276):
+/// Derivation (frozen, deleted plan `docs/MIGRATION_V3_TO_V4_0_MYZEL.md`
+/// l. 3276, git `e5ce37ece`; block size in force: architecture v4_2 §5.6):
 /// cell 1200 B, of which 12 B nonce + 16 B GCM tag = 1172 B interior;
 /// largest single entry 1172 - 3 (type + length) = 1169 B; minus
 /// 128 B spore overhead = **1041 B**.

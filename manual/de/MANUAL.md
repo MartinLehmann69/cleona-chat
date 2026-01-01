@@ -113,6 +113,19 @@ Regel von Apple, kein Fehler in Cleona.
    aus unbekannten Quellen (Android fragt dich automatisch).
 3. Tippe auf "Installieren" und warte, bis die Installation abgeschlossen ist.
 
+**Samsung-Handys: "Automatische Sperre" (Auto Blocker).** Meldet dein
+Samsung "Unbekannte App gesperrt", obwohl du die Installation erlaubt hast,
+ist die Automatische Sperre eingeschaltet. Sie blockiert jede App, die nicht
+aus dem Play Store oder dem Galaxy Store kommt -- auch Updates von Cleona.
+So geht es:
+1. Oeffne Einstellungen, dann "Sicherheit und Datenschutz", dann
+   "Automatische Sperre" (bei manchen Versionen unter "Weitere
+   Sicherheitseinstellungen").
+2. Schalte die Automatische Sperre aus.
+3. Installiere Cleona bzw. das Update.
+4. Danach kannst du die Automatische Sperre wieder einschalten. Fuer jedes
+   spaetere Update musst du sie erneut kurz ausschalten.
+
 **iOS:**
 1. Oeffne den TestFlight-Einladungslink auf deinem iPhone.
 2. Tippe auf "Installieren". TestFlight ist Apples offizieller Weg, um
@@ -184,6 +197,139 @@ Android bestaetigst du dazu mit deiner Bildschirmsperre.
 Um mit jemandem zu chatten, musst du die Person zuerst als Kontakt hinzufuegen.
 Dafuer gibt es mehrere Wege -- alle davon werden im naechsten Abschnitt
 erklaert.
+
+**Portfreigabe einrichten**
+
+Nach dem ersten Start lohnt sich ein Blick auf deinen Router. An einem
+Computer und an einem Handy im WLAN zu Hause solltest du diesen Schritt
+nicht auslassen.
+
+*Warum?* Deine Nachrichten kommen auch ohne Portfreigabe an: Cleona baut
+jede Verbindung von deinem Geraet aus auf, und Nachrichten an dich laufen
+ueber deine festen Nachbarn. Ohne Freigabe kann dich aber niemand von aussen
+direkt erreichen. Das hat Folgen:
+
+- **Eingehende Anrufe** erreichen nur ein Geraet, das von aussen erreichbar
+  ist.
+- **Deine Kontakte verlieren einen vertrauten Nachbarn.** Als feste Nachbarn
+  nimmt Cleona bevorzugt Geraete deiner Kontakte -- aber nur solche, die von
+  aussen erreichbar sind (siehe Kapitel 14). Ist deines das nicht, laufen die
+  Nachrichten deiner Kontakte ueber andere Geraete im Netz.
+- **Grosse Gruppen:** In Gruppen mit mehr als 16 Mitgliedern bewahren
+  Computer des Eigentuemers, der Admins und der Mitglieder die Beitraege fuer
+  alle auf -- aber nur Computer, die von aussen erreichbar sind.
+- **Grosse Dateien:** Teile grosser Dateien anderer bewahrt nur ein Geraet
+  auf, das von aussen erreichbar ist (siehe "Zwischenspeicher fuer Medien
+  anderer" in Kapitel 13).
+- **Akku und Datenvolumen:** Ohne Freigabe muss dein Geraet den Weg zu seinen
+  Nachbarn mit kleinen Paketen offen halten -- anfangs alle 30 Sekunden
+  (IPv4) bzw. alle 60 Sekunden (IPv6), bis Cleona gemessen hat, wie lange
+  dein Router den Weg von selbst offen haelt. Ist dein Port von aussen offen,
+  fallen diese Pakete weg.
+
+*Wen es besonders trifft:*
+
+- **Computer** gelten in Cleona als Geraete, die durchgehend laufen. Auf sie
+  baut das Netz am meisten: als Nachbarn deiner Kontakte, in grossen Gruppen
+  und fuer grosse Dateien. Ein Computer ohne Freigabe kann nichts davon
+  uebernehmen.
+- **Handys im WLAN zu Hause** sitzen hinter demselben Router wie dein
+  Computer. Ohne Freigabe sind sie fuer eingehende Anrufe nicht erreichbar
+  und senden die Pakete zum Offenhalten.
+- **Handys im Mobilfunk:** Hier kannst du nichts freigeben. Im Mobilfunk
+  teilen sich meist viele Kunden eine IPv4-Adresse (CGNAT); darueber kann
+  dich niemand von aussen anwaehlen. Hat dein Mobilfunkanschluss IPv6, prueft
+  Cleona selbst, ob dein Handy darueber von aussen erreichbar ist. Ueber
+  Mobilfunk bietet Cleona den Router-Assistenten nicht von selbst an.
+
+*Was Cleona selbst tut.* Der Schalter "Portfreigabe am Router
+(UPnP/NAT-PMP)" in den Einstellungen unter "Netzwerk" ist von Anfang an
+eingeschaltet. Damit bittet Cleona beim Start und bei jedem Wechsel des
+Netzes deinen Router um eine Freigabe: fuer IPv4 eine Weiterleitung, fuer
+IPv6 eine Ausnahme in der Firewall des Routers. Vorher prueft Cleona ueber
+einen Nachbarn, ob dein Port von aussen schon offen ist -- dann fragt es den
+Router gar nicht erst. Lehnt der Router ab, fragt Cleona ihn bis zum
+naechsten Start oder Netzwechsel nicht noch einmal.
+
+Bekommt dein Geraet so keine Freigabe und hat dich auch sonst noch
+niemand von aussen erreicht, oeffnet Cleona nach dem Start einmal das
+Fenster "Von aussen erreichbar werden" -- hoechstens einmal pro Start, nie
+ueber Mobilfunk, und nicht, solange du "Spaeter erinnern" (7 Tage) oder
+"Nicht mehr zeigen" gewaehlt hast. Es zeigt dir den "Port" und die "Lokale
+IP" deines Geraets, am Computer zusaetzlich einen QR-Code. Mit "Anleitung
+anzeigen" waehlst du dein Router-Modell (zum Beispiel FRITZ!Box, Speedport,
+TP-Link, Netgear, ASUS, Linksys, Deutsche Glasfaser oder "Anderes Modell")
+und tippst auf "Weiter". Dann bekommst du die Schritte fuer genau diesen
+Router, die Werte zum Eintragen und einen eigenen Teil "Bei IPv6 (z. B.
+DS-Lite)".
+
+Den Assistenten oeffnest du jederzeit selbst ueber "Router einrichten":
+
+- in der **Netzwerkstatistik** (das Balken-Symbol mit der Zahl oben in der
+  Leiste), unter der Zeile, ob dich jemand von aussen erreicht hat, oder
+- in den **Einstellungen** unter "Netzwerk", direkt unter dem Schalter
+  "Portfreigabe am Router".
+
+Oeffnest du ihn selbst, gilt ein frueheres "Spaeter erinnern" oder "Nicht
+mehr zeigen" nicht mehr.
+
+**Unter Windows** kommt die Firewall von Windows dazu. Das Setup fragt dafuer
+einmal nach Administratorrechten. Fehlt die Regel oder sperrt eine Regel
+Cleona, zeigt die App den Hinweis "Die Windows-Firewall sperrt eingehende
+Verbindungen zu Cleona" mit der Schaltflaeche "In der Firewall erlauben";
+Windows fragt dann einmal nach deiner Zustimmung.
+
+*Wenn der Router ablehnt,* hast du zwei Wege:
+
+1. **Dem Router erlauben, Freigaben selbst zu vergeben (UPnP).** Viele
+   Router erlauben das nur fuer Geraete, die du freigibst. Bei einer
+   FRITZ!Box: "Internet" -> "Freigaben" -> "Portfreigaben", bei deinem
+   Geraet auf Bearbeiten klicken (steht es nicht in der Liste: "Geraet fuer
+   Freigaben hinzufuegen") und den Haken bei "Selbststaendige Portfreigaben
+   fuer dieses Geraet erlauben" setzen. Danach tippst du im Assistenten auf
+   "Jetzt pruefen" -- oder schaltest "Portfreigabe am Router" aus und wieder
+   ein. Beides fragt den Router sofort neu.
+2. **Eine feste Freigabe von Hand anlegen.** Das traegst du im Router ein:
+   - **Protokoll:** UDP.
+   - **Port:** die Zahl in den Einstellungen unter "Netzwerk" -> "Port"
+     (dieselbe zeigt der Assistent). Aeusserer und innerer Port sind
+     gleich. Aenderst du den Port spaeter, passe die Freigabe an.
+   - **Geraet:** dein Computer oder Handy. Seine lokale IP zeigt der
+     Assistent unter "Lokale IP"; alle Adressen findest du in den
+     Einstellungen unter "Info" -> "IP-Adressen".
+   - **Feste IP-Adresse:** Gib dem Geraet im Router immer dieselbe
+     IPv4-Adresse (bei einer FRITZ!Box: "Heimnetz" -> "Netzwerk", Geraet
+     bearbeiten, "Diesem Netzwerkgeraet immer die gleiche IPv4-Adresse
+     zuweisen"). Das ist vor allem bei Handys wichtig -- sonst zeigt die
+     Freigabe nach einem Neustart des Routers oder des Handys womoeglich auf
+     ein anderes Geraet.
+   - **IPv6:** Hat dein Anschluss keine eigene oeffentliche IPv4-Adresse
+     (zum Beispiel DS-Lite), hilft eine Weiterleitung nicht. Erlaube dann in
+     der IPv6-Firewall deines Routers eingehendes UDP auf diesem Port an
+     dieses Geraet. Bei einer FRITZ!Box ist das dieselbe Portfreigabe mit
+     dem Haken bei "IPv6", falls angeboten. Die IPv6-Adresse deines Geraets
+     zeigt der Assistent unter "IPv6-Adresse dieses Geraets".
+   - **Eigene Firewall am Computer:** Laeuft auf deinem Computer eine
+     eigene Firewall, erlaube dort ebenfalls eingehendes UDP auf diesem
+     Port.
+
+*Pruefen, ob es geklappt hat:*
+
+- Im Assistenten tippst du auf **"Jetzt pruefen"**. Cleona fragt den Router
+  neu und wartet bis zu 30 Sekunden. Dann steht dort "Von aussen
+  erreichbar" oder "Noch nicht von aussen erreichbar -- Regel pruefen".
+- Hast du die Freigabe von Hand angelegt, kann dein Router Cleona darueber
+  oft keine Auskunft geben. "Jetzt pruefen" fragt deshalb zusaetzlich einen
+  Nachbarn, ob dein Port von aussen offen ist. Steht danach noch "Noch nicht
+  von aussen erreichbar -- Regel pruefen", stimmt die Freigabe im Router
+  noch nicht. Innerhalb einer Minute nach der letzten Pruefung fragt Cleona
+  den Nachbarn nicht noch einmal -- warte dann kurz und tippe erneut.
+- In der **Netzwerkstatistik** zaehlt "Adressen von aussen, eingehend", wie
+  viele Geraete dich von aussen von sich aus erreicht haben. Darunter steht
+  "Fuer andere erreichbar", sobald es mindestens eines ist, sonst "Bisher
+  hat dich niemand von aussen erreicht". Diese Zahl waechst erst, wenn dich
+  tatsaechlich jemand anspricht -- das kann nach dem Einrichten etwas
+  dauern.
 
 ---
 
@@ -789,23 +935,40 @@ Geraet entfernt. Dieser Vorgang ist nicht umkehrbar.
 
 ## 11. Mehrere Geraete
 
-### Eine Identitaet, ein Geraet -- vorerst
+### Ein weiteres Geraet einrichten
 
-Eine Identitaet laeuft heute auf einem Geraet. Ein zweites Geraet fuer
-dieselbe Identitaet kommt mit einer spaeteren Version; in den Einstellungen
-unter "Geraete" -> "Geraete verwalten" steht "Weiteres Geraet koppeln"
-deshalb noch als "Noch nicht verfuegbar".
+Installiere Cleona auf dem neuen Geraet und gib dort deine 24 Woerter ein.
+Das ist alles: Sobald eines deiner bisherigen Geraete erreichbar ist, nimmt
+es das neue auf -- du musst dort nichts bestaetigen. Im selben WLAN geht das
+sofort, sonst beim naechsten Abholen deines anderen Geraets. Das neue Geraet
+bekommt alle deine Identitaeten, Kontakte, Gruppen und Kanaele und von
+deinem anderen Geraet die neuesten 10 Nachrichten jedes Chats; den aelteren
+Verlauf holst du im Chat mit "Ganzen Verlauf holen".
 
-Wenn es kommt, gilt: Alle Geraete sind gleichberechtigt, es gibt kein
-Hauptgeraet. Ein weiteres Geraet richtest du mit deinen 24 Woertern ein, und
-eines deiner bisherigen Geraete stimmt zu. Hoechstens 5 Geraete.
+Auf jedem deiner Geraete erscheint dann "Neues Geraet ‹Name› ist
+beigetreten" mit "Aussperren". Warst du das nicht, sperr es sofort aus.
 
-Gibst du heute auf einem neuen Geraet deine 24 Woerter ein, ziehst du um: Die
-Identitaet wird auf das neue Geraet wiederhergestellt, und dein bisheriges
-Geraet entfernt sie danach bei sich (siehe Kapitel 12).
+Alle Geraete sind gleichberechtigt, es gibt kein Hauptgeraet. Hoechstens 5
+Geraete. Dein bisheriges Geraet laeuft immer weiter -- die 24 Woerter auf
+einem neuen Geraet beenden kein anderes.
 
-Auf mehreren Geraeten kannst du heute verschiedene Identitaeten nutzen
-(Kapitel 10).
+Laeuft dein anderes Geraet noch mit einer aelteren Version, sagt dir das
+neue Geraet das: Aktualisiere zuerst das andere Geraet. Richte ein neues
+Geraet immer mit der aktuellen Version ein.
+
+### Ein Geraet aussperren
+
+Unter "Geraete verwalten" kannst du jedes Geraet aussperren. Hast du zwei
+Geraete, genuegt eines dazu -- auch das neue: So sperrst du ein verlorenes
+Handy vom neuen aus, oder umgekehrt ein neues Geraet, das du nur zum
+Ausprobieren eingerichtet hast, vom alten aus. Ab drei Geraeten muessen
+mehrere zustimmen. Das ausgesperrte Geraet entfernt deine Identitaeten bei
+sich, sobald es davon erfaehrt.
+
+Wichtig: Wer deine 24 Woerter hat, kann damit selbst ein Geraet einrichten
+-- und liest dann mit. Du siehst es an "Neues Geraet ist beigetreten".
+Aussperren hilft dagegen nur kurz, denn die Woerter oeffnen auch dein
+naechstes Recovery-Paket; dann hilft nur eine neue Identitaet.
 
 ### Identitaet neu schluesseln
 
@@ -825,10 +988,16 @@ wiederherstellen kannst du dann nur noch zusammen mit diesem Paket.
 Wenn du dein Geraet verlierst oder ein neues einrichtest:
 
 1. Installiere Cleona auf dem neuen Geraet.
-2. Waehle beim Start "Wiederherstellen".
+2. Waehle beim Start "Ich habe schon 24 Woerter".
 3. Gib deine 24 Woerter ein.
 4. Cleona erzeugt daraus alle deine Identitaeten wieder -- mit denselben
    Schluesseln wie vorher. Fuer deine Kontakte bist du derselbe Mensch.
+
+Lebt eines deiner bisherigen Geraete, wird das neue ein weiteres Geraet
+(Kapitel 11). Ist dein altes Geraet verloren, zeigt das neue "Warte auf
+dein anderes Geraet" und bietet "Andere Geraete aussperren" an. Damit
+uebernimmt es deine Identitaet aus dem Recovery-Paket und sperrt die alten
+Geraete aus.
 
 ### Was zurueckkommt -- und was nicht
 
@@ -839,7 +1008,14 @@ Woerter koennen es finden und oeffnen. Darin steht, was dein neues Geraet
 braucht, um deine Kontakte wieder zu erreichen, und was in der Zwischenzeit
 fuer dich im Netz lag. Dafuer muss kein Kontakt online sein.
 
-Den bisherigen Chatverlauf bringt eine Wiederherstellung nicht zurueck.
+Deinen bisherigen Chatverlauf bekommst du von deinen Kontakten zurueck:
+Sobald ein Kontakt wieder erreichbar ist, schickt er dir zu jedem
+gemeinsamen Gespraech die neuesten 10 Nachrichten, deine eigenen
+erscheinen dabei wieder als deine. Den aelteren Verlauf holst du im
+jeweiligen Chat mit "Ganzen Verlauf holen" -- Cleona zeigt dir vorher,
+wie viel es ist. Was ein Kontakt selbst nicht mehr hat, kann er dir
+nicht zurueckgeben. Lebt noch eines deiner Geraete, bekommst du den
+Verlauf von ihm statt von deinen Kontakten.
 
 Das Recovery-Paket lebt 7 Tage und wird von deinem Geraet erneuert, solange
 es laeuft; in den Einstellungen siehst du, bis wann es gilt. Lief mehr als
@@ -847,14 +1023,18 @@ es laeuft; in den Einstellungen siehst du, bis wann es gilt. Lief mehr als
 Woerter deine Identitaet trotzdem her, aber deine Kontakte musst du neu
 einladen; was in der Zwischenzeit fuer dich im Netz lag, ist verloren.
 
-### Wiederherstellen heisst umziehen
+### Kein Geraet wird still gelegt
 
-Findet dein bisheriges Geraet spaeter, dass die Identitaet woanders
-wiederhergestellt wurde, entfernt es sie bei sich -- mit ihrem Verlauf.
-Deshalb: Wer deine 24 Woerter hat, kann deine Identitaet auf diese Weise von
-deinem Geraet holen. Bis alle Kontakte wieder da sind, erinnert dich die App;
-mit "Abschliessen und Schluessel erneuern" beendest du die Wiederherstellung
-selbst.
+Die 24 Woerter beenden nie ein anderes Geraet. Ein altes Geraet hoert erst
+auf, wenn du es aussperrst -- von einem deiner Geraete aus oder, wenn kein
+anderes mehr laeuft, vom neuen aus ("Andere Geraete aussperren"). Dann
+bekommt dein neues Geraet neue Schluessel, deine Kontakte erfahren es, und
+das alte Geraet entfernt deine Identitaeten bei sich, sobald es wieder
+online ist.
+
+Ein Kontakt, der in den 7 Tagen danach nicht online war, sieht bei seinen
+Nachrichten aus dieser Zeit kein Zugestellt-Zeichen und kann sie erneut
+senden.
 
 ### Was niemand wiederherstellen kann
 
@@ -970,7 +1150,8 @@ drei Netzschalter:
 - **Portfreigabe am Router** (Vorgabe: an). Cleona bittet deinen eigenen
   Router, eine Tuer fuer Cleona zu oeffnen. Klappt das, ist dein Geraet fuer
   andere besser erreichbar und hilft dem Netz. Cleona spricht dabei nur mit
-  deinem Router, nicht mit dem Internet.
+  deinem Router, nicht mit dem Internet. Lehnt dein Router ab, steht in
+  Kapitel 2 unter "Portfreigabe einrichten", was du tun kannst.
 - **Oeffentliche Adresseintraege** (Vorgabe: an). Hat dein Geraet noch zu
   wenige Nachbarn, schaut es in einem oeffentlichen Verzeichnis (Nostr) nach
   weiteren Einstiegspunkten, und ist es selbst gut erreichbar, traegt es sich
@@ -1214,7 +1395,9 @@ oder gesperrt werden:
    ungeprueftes Update angeboten.
 3. Tippst du auf "Installieren", startet die Installation ohne weitere
    Rueckfrage. Auf Android zeigt zusaetzlich das System seinen
-   Installationsdialog.
+   Installationsdialog. Auf Samsung-Handys blockiert die "Automatische
+   Sperre" die Installation, solange sie eingeschaltet ist -- siehe
+   "App installieren" in Kapitel 2.
 
 Aeltere Versionen werden nicht angeboten -- ein Update geht immer nur
 vorwaerts. Ist eine Version so alt, dass sie mit dem Netz nicht mehr

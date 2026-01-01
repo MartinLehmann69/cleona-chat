@@ -35,9 +35,69 @@ import 'package:cleona/core/channels/system_object_stock.dart';
 import 'package:cleona/core/channels/system_object_store.dart';
 import 'package:cleona/core/util/hex.dart' show bytesToHex, hexToBytes;
 import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/core/moderation/moderation_desk.dart';
+import 'package:cleona/core/moderation/moderation_store.dart';
+import 'package:cleona/core/service/gui_device_setting.dart'
+    show guiDeviceSettingsRead, kGuiFieldLocale;
 import 'package:cleona/core/storage/device_store.dart';
+import 'package:cleona/core/tray/tray_status.dart'
+    show isTrayLanguage, trayLocaleCode;
 import 'package:cleona/core/storage/encrypted_store.dart';
+import 'package:mycelium/durable_attestation.dart' show DurableAttestation;
+import 'package:cleona/core/recovery/distress_store.dart';
+import 'package:mycelium/distress_call.dart' show kDistressLifetimeMinutes;
+import 'package:mycelium/durable_id.dart'
+    show kChannelModeration, kChannelRecovery, objectHash;
 import 'package:mycelium/durable_stock.dart';
+
+/// The hub's stock: the [SystemObjectStock] of SK-2/K1, which tells the
+/// device's moderation desk (plan S444 K3) what happens in the moderation
+/// channel — an object held or carried (fetched or deposited: [offer]; taken
+/// from the cover stream: [attest] with `fromCover`), and attestations met or
+/// written ([meet], [attest]: a registration may have its age now). The
+/// system channels pass through unchanged.
+class _HubStock extends SystemObjectStock {
+  final void Function(Uint8List frame, String? fromNode) arrived;
+  final void Function(DurableId id) attested;
+
+  _HubStock(super.store,
+      {required super.isContact,
+      super.moderation,
+      super.recovery,
+      super.onLearned,
+      super.onKept,
+      super.readCapable,
+      super.writeCapable,
+      required this.arrived,
+      required this.attested});
+
+  @override
+  DurableVerdict offer(int channel, Uint8List object,
+      {required String fromNode}) {
+    final v = super.offer(channel, object, fromNode: fromNode);
+    if (channel == kChannelModeration && v == DurableVerdict.kept) {
+      arrived(object, fromNode);
+    }
+    return v;
+  }
+
+  @override
+  void meet(DurableId id, List<DurableAttestation> attestations) {
+    super.meet(id, attestations);
+    if (id.channel == kChannelModeration) attested(id);
+  }
+
+  @override
+  DurableAttestation? attest(DurableId id, {bool fromCover = false}) {
+    final mine = super.attest(id, fromCover: fromCover);
+    if (id.channel == kChannelModeration) {
+      final frame = fromCover ? moderation?.objectOf(id.hash) : null;
+      if (frame != null) arrived(frame, null);
+      attested(id);
+    }
+    return mine;
+  }
+}
 
 /// One own object on its way out.
 class _Own {
@@ -96,12 +156,32 @@ class SystemChannelHub {
   /// identity on this device — set by the seam from the mailboxes.
   bool Function(String node) isContact = (_) => false;
 
-  late final SystemObjectStock stock = SystemObjectStock(store,
+  /// The moderation channel's holdings (S442 B1, owner E-9), held in the
+  /// same transport stock as the system channels; `null` in a hub built
+  /// without it (the probes of the system channels).
+  final ModerationStore? moderation;
+
+  /// The recovery channel's holdings (S448 P2/P2b/P3, D-160): whole calls on
+  /// a desktop, open parts on a phone and the sealed part only of a call
+  /// whose tag matches (`DistressStore.tagMatches`, set per identity by
+  /// `cleona_service_distress.dart`); `null` in a hub built without it —
+  /// then the device does not hold channel 4.
+  final DistressStore? recovery;
+
+  late final SystemObjectStock stock = _HubStock(store,
+      moderation: moderation,
+      recovery: recovery,
       isContact: (n) => isContact(n),
       onLearned: _learnedIds,
       onKept: (_) => _keptFromNetwork(),
       readCapable: _readCapable,
-      writeCapable: _writeCapable);
+      writeCapable: _writeCapable,
+      arrived: (frame, fromNode) => desk?.arrived(frame, fromNode: fromNode),
+      attested: (id) => desk?.attested(id));
+
+  /// The device's moderation desk (plan S444 K3), built by [forDevice];
+  /// `null` in a hub without the moderation channel or built directly.
+  ModerationDesk? get desk => ModerationDesk.of(this);
 
   DurableTransport? _transport;
   final StreamController<void> _changes = StreamController<void>.broadcast();
@@ -112,6 +192,8 @@ class SystemChannelHub {
   SystemChannelHub(
       {required this.store,
       this.db,
+      this.moderation,
+      this.recovery,
       DateTime Function()? clock,
       String? profileDir})
       : _now = clock ?? DateTime.now,
@@ -127,14 +209,53 @@ class SystemChannelHub {
   static SystemChannelHub forDevice(DeviceStore? db,
       {required bool phone, String? profileDir}) {
     if (db == null) {
-      return _memory ??= SystemChannelHub(
-          store: SystemObjectStore(phone: phone, profileDir: profileDir));
+      return _memory ??= _withDesk(
+          SystemChannelHub(
+              store: SystemObjectStore(phone: phone, profileDir: profileDir),
+              moderation: ModerationStore(
+                  phone: phone,
+                  profileDir: profileDir,
+                  appLanguage: () => appLanguageOf(null)),
+              recovery: DistressStore(profileDir: profileDir, phone: phone)),
+          profileDir);
     }
-    return _byDb[db] ??= SystemChannelHub(
-        store: SystemObjectStore(store: db, phone: phone, profileDir: profileDir)
-          ..load(),
-        db: db,
-        profileDir: profileDir);
+    return _byDb[db] ??= _withDesk(
+        SystemChannelHub(
+            store: SystemObjectStore(
+                store: db, phone: phone, profileDir: profileDir)
+              ..load(),
+            db: db,
+            moderation: ModerationStore(
+                store: db,
+                phone: phone,
+                profileDir: profileDir,
+                appLanguage: () => appLanguageOf(db))
+              ..load(),
+            recovery:
+                DistressStore(store: db, profileDir: profileDir, phone: phone)
+                  ..load(),
+            profileDir: profileDir),
+        profileDir);
+  }
+
+  /// The device's hub with its moderation desk (plan S444 K3, step S4): the
+  /// checks of every kind, the candidate view, the juror pull and the own
+  /// objects of the moderation channel.
+  static SystemChannelHub _withDesk(SystemChannelHub hub, String? profileDir) {
+    ModerationDesk.attach(hub, profileDir: profileDir);
+    return hub;
+  }
+
+  /// The language the app shows on this device — the moderation channel's
+  /// stand-in for "his languages" while there is no registration (owner
+  /// S442 E-15 O-11 a). The same source the service's own notification
+  /// words fall back on (`CleonaService.notificationWord`): the language the
+  /// user chose, stored device-wide by the GUI (`gui_device_setting.dart`),
+  /// else the operating system's (`trayLocaleCode`). Read when asked, so a
+  /// change of the language takes effect without a restart.
+  static String appLanguageOf(DeviceStore? db) {
+    final stored = guiDeviceSettingsRead(db)[kGuiFieldLocale];
+    return stored is String && isTrayLanguage(stored) ? stored : trayLocaleCode();
   }
 
   /// Fires whenever a list, a state or a tally may have changed.
@@ -161,12 +282,16 @@ class SystemChannelHub {
   void edge() {
     _transport?.edge();
     _depositResting();
+    desk?.edge();
   }
 
-  /// The user opened [channel]: a phone fetches what it lacks.
+  /// The user opened [channel]: a phone fetches what it lacks. For the
+  /// moderation channel (the channel search or the requests tab, §16.0) the
+  /// desk sends its own objects again and asks the procedure.
   void channelOpened(int channel) {
     _transport?.channelOpened(channel);
     _depositResting();
+    if (channel == kChannelModeration) desk?.opened();
   }
 
   /// The holders a deposit would ask now (`address:port`).
@@ -189,6 +314,27 @@ class SystemChannelHub {
     _changed();
     return r;
   }
+
+  /// Deposits an own distress call (v4_2 §13.4.3 "When"): kept in the own
+  /// recovery store where the device holds channel 4, then deposited as a
+  /// report is — with nodes that showed channel 4, held until two
+  /// acknowledged, resting and deposited again at every edge while the call
+  /// lives (31 days, not 14). Returns its hash (hex).
+  String submitDistress(Uint8List call) {
+    recovery?.offer(call);
+    final key = bytesToHex(objectHash(call));
+    _own.putIfAbsent(key,
+        () => _Own(call, kChannelRecovery, _now().millisecondsSinceEpoch, {}));
+    _persist(key);
+    _deposit(key);
+    _changed();
+    return key;
+  }
+
+  /// Whether this device holds the object [hash] of [channel].
+  bool _holds(int channel, Uint8List hash) => channel == kChannelRecovery
+      ? recovery?.isHeld(hash) ?? false
+      : store.isHeld(channel, hash);
 
   /// The state of an own object, or `null` when this device did not write
   /// it (it came from another device of the same identity).
@@ -219,7 +365,10 @@ class SystemChannelHub {
     if (o == null || o.published || o.failure != null) return;
     if (_depositing.contains(key)) return;
     final age = _now().millisecondsSinceEpoch - o.savedMs;
-    if (age > kFailAfter.inMilliseconds) {
+    final limit = o.channel == kChannelRecovery
+        ? const Duration(minutes: kDistressLifetimeMinutes) // §13.4.6
+        : kFailAfter;
+    if (age > limit.inMilliseconds) {
       _fail(key, o);
       return;
     }
@@ -265,7 +414,7 @@ class SystemChannelHub {
   void _depositResting() {
     for (final key in List.of(_own.keys)) {
       final o = _own[key]!;
-      if (o.published && !store.isHeld(o.channel, hexToBytes(key))) {
+      if (o.published && !_holds(o.channel, hexToBytes(key))) {
         _forget(key);
         continue;
       }

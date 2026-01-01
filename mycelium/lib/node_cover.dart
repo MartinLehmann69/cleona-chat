@@ -15,11 +15,16 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:mycelium/cover_moderation.dart';
 import 'package:mycelium/node.dart';
 
 final Expando<Future<bool> Function()> _networkKind =
     Expando<Future<bool> Function()>('netzartLesen');
+
+final Expando<CoverModeration> _moderation =
+    Expando<CoverModeration>('coverModeration');
 
 extension NodeCover on Node {
   /// Who reads the network kind — `true` means metered.
@@ -44,4 +49,24 @@ extension NodeCover on Node {
     networkKindRead = read;
     unawaited(networkKindNewRead());
   }
+
+  /// Whole moderation objects in this node's cover stream (§5.5 `0x06`,
+  /// §16.5 "Feed-in", `cover_moderation.dart`) — attached once by the
+  /// application; a second call returns the first carrier.
+  CoverModeration moderationCarry({
+    required List<WholeObject> Function() carried,
+    required bool Function(Uint8List object) take,
+    required void Function(Uint8List object) release,
+    required Duration longestWait,
+  }) =>
+      _moderation[this] ??= (CoverModeration(coverStream,
+          carried: carried,
+          take: take,
+          release: release,
+          longestWait: longestWait)
+        ..report = report
+        ..attach());
+
+  /// The attached carrier, or `null`.
+  CoverModeration? get moderationCarrier => _moderation[this];
 }

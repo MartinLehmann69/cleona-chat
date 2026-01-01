@@ -60,10 +60,26 @@ typedef BroadcastRelease = void Function(RawDatagramSocket socket);
 /// tolerance of which nobody can show that it takes effect is none.
 typedef ListenerBinding = Future<RawDatagramSocket> Function(int port);
 
+/// Whether the neighbour-search sockets on the call port ask for `reusePort`
+/// on the operating system [os] (a value of `Platform.operatingSystem`).
+///
+/// Not on Windows and Android (S437 N-01 way B, owner E-9): the Dart VM does
+/// not set the option there — `runtime/bin/socket_win.cc:187-193` ignores it,
+/// `runtime/bin/socket_linux.cc:138` sets `SO_REUSEPORT` only when
+/// `!defined(DART_HOST_OS_ANDROID)` — and instead prints one line
+/// "Dart Socket ERROR … `reusePort` not supported" per bind, three per start.
+/// The socket is the same with and without the flag there. On Linux, macOS
+/// and iOS nothing changes. One of the named platform checks of
+/// `mycelium/lib` (§22.6; rule 5 of `scripts/check-mycelium-rules.sh`).
+bool reusePortAsked(String os) => os != 'windows' && os != 'android';
+
+/// [reusePortAsked] for the platform this process runs on.
+final bool searchReusePort = reusePortAsked(Platform.operatingSystem);
+
 /// The real listener. Default value.
 Future<RawDatagramSocket> realListenerBinding(int port) =>
     RawDatagramSocket.bind(InternetAddress.anyIPv4, port,
-        reuseAddress: true, reusePort: true);
+        reuseAddress: true, reusePort: searchReusePort);
 
 /// The real group join. Default value.
 void realGroupJoin(RawDatagramSocket socket, InternetAddress group) =>

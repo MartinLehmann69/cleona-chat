@@ -23,10 +23,17 @@ extension CleonaServiceKeyPackage on CleonaService {
   /// Places [pkg] for every other device of the set it names as remaining.
   /// Returns `(placed, missing)` — a device whose KEM keys the set does not
   /// name gets nothing and is counted as missing (named in the log).
-  Future<(int, int)> _keyPackagesPlace(DeviceKeyPackage pkg) async {
+  /// [prekeyRound] (§14.3 "At lock-out", §14.7 Type 16, U-39): rides only in
+  /// the packet to a device that has sent a Type 15; every other packet is
+  /// byte for byte what 4.2.8/4.2.9 read.
+  Future<(int, int)> _keyPackagesPlace(DeviceKeyPackage pkg,
+      {int? prekeyRound}) async {
     var placed = 0, missing = 0;
     for (final r in _devices.values.toList()) {
       if (r.isThisDevice || !pkg.remaining.contains(r.deviceId)) continue;
+      final pkgTo = prekeyRound != null && _prekeyStockSentBy(r)
+          ? pkg.withPrekeyRound(prekeyRound)
+          : pkg;
       final to = _ownLineDeviceId(r.deviceId);
       final x = r.deviceKemHex, kem = r.deviceMlKemHex;
       if (to == null || x == null || kem == null) {
@@ -36,7 +43,7 @@ extension CleonaServiceKeyPackage on CleonaService {
             'the identity at this rotation and must be enrolled again');
         continue;
       }
-      final sealed = sealDeviceKeyPackage(pkg,
+      final sealed = sealDeviceKeyPackage(pkgTo,
           x25519Pk: hexToBytes(x), mlKemPk: hexToBytes(kem));
       final envelope = buildTwinSyncEnvelope(
         syncId: SodiumFFI().randomBytes(16),
@@ -52,7 +59,8 @@ extension CleonaServiceKeyPackage on CleonaService {
           targetDeviceId: to);
       if (ok) placed++;
       _log.info('Type 16: key package for ${r.deviceId.substring(0, 8)} '
-          '(${sealed.length} B sealed, envelope ${envelope.length} B) '
+          '(${sealed.length} B sealed, envelope ${envelope.length} B'
+          '${pkgTo.prekeyRound == null ? '' : ', prekey round ${pkgTo.prekeyRound}'}) '
           '${ok ? "placed" : "NOT placed"} in the old line (§14.4)');
     }
     return (placed, missing);
@@ -101,11 +109,19 @@ extension CleonaServiceKeyPackage on CleonaService {
       _log.warn('Type 16: keys NOT taken — $e');
       return;
     }
+    // §14.7 Type 16, §4.3 (D-161): the rotating device's renewal root — this
+    // device forms the same own parts from it.
+    final root = pkg.renewalRoot;
+    if (root != null) {
+      identity.renewalRootKeep(root, number: pkg.renewalNumber);
+    }
     final p = myceliumMailbox;
     if (p != null) {
       try {
-        mycelium.MailboxRotation(p)
-            .identityRotate(postBoxFrom(identity), fromSibling: true);
+        // §14.3 "At lock-out" (U-39): the round the rotating device drew —
+        // carried only to a device that has sent a Type 15.
+        mycelium.MailboxRotation(p).identityRotate(postBoxFrom(identity),
+            fromSibling: true, renewalRoot: root, prekeyRound: pkg.prekeyRound);
       } catch (e) {
         _log.error('Type 16: the running mailbox did not take the keys over '
             '($e) — it takes them at the next start');

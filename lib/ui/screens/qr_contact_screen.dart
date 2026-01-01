@@ -327,7 +327,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
               // §15.3: „reading the card warns … rather than proceeding
               // without comment".
               const SizedBox(height: 8),
-              Text(invitationExpiryWarning(locale, r.daysLeft!),
+              Text(invitationExpiryWarning(locale, r.hoursLeft!),
                   textAlign: TextAlign.center),
             ],
             const SizedBox(height: 24),

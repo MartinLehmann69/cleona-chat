@@ -51,36 +51,15 @@ import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/forward_build.dart';
 import 'package:mycelium/forward_detour.dart';
+import 'package:mycelium/forward_types.dart';
 import 'package:mycelium/pair.dart' show kCodeLength;
 import 'package:mycelium/kinds.dart' as kinds;
 
-/// Where a packet goes — fits directly onto `Splitter.send`.
-typedef Send = void Function(Uint8List packet, InternetAddress target, int targetPort);
-
-/// Network address of a neighbour or device.
-typedef NeighbourTarget = ({InternetAddress address, int port});
-
-/// Where the inner packet of a `0x22` goes: to [target] as it is, or —
-/// [detour] — wrapped again as a `0x22` with hop count − 1 (§8.1, V5).
-typedef NextStep = ({NeighbourTarget target, bool detour});
-
-/// Start value of the hop count for `0x20` and `0x22`.
-const int kStartHopCount = 3;
-
-/// Start value of the hop count for `0x23` — reaches every node in two
-/// hops (§8.1, around 1,000 packets at 32 neighbours).
-const int kStartHopCountSearch = 2;
+export 'package:mycelium/forward_types.dart';
 
 const int _kPacketIdentifierLength = 8;
 const int _kHeaderCode = 1 + 1 + kCodeLength; // 18
 const int _kHeaderUnknownCode = 1 + kCodeLength; // 17
-
-class ForwardError implements Exception {
-  final String reason;
-  ForwardError(this.reason);
-  @override
-  String toString() => 'WeiterreichenFehler: $reason';
-}
 
 /// Receives, checks, passes on or delivers — sender, forwarder and target.
 class Forwarder {
@@ -113,6 +92,7 @@ class Forwarder {
   /// A code of this device: the content, still sealed.
   final void Function(Uint8List content, InternetAddress from, int fromPort)?
       onTarget;
+  Uint8List? arriving; // the own code while [onTarget] runs (synchronous; D-131, mailbox_group_pair_heard.dart)
 
   /// The same for a `0x23` — with the code, without the origin address. A
   /// SEPARATE DOOR: its content is no message (§8.1 "one part, **no message
@@ -221,9 +201,9 @@ class Forwarder {
     // Delivering is not forwarding — hop count and loop guard
     // do not apply to it.
     if (isOwnCode(code)) {
-      report?.call('0x20: own code ${_short(code)} arrived '
-          '(${content.length} B)');
-      onTarget?.call(content, from, fromPort);
+      report?.call('0x20: own code ${_short(code)} arrived (${content.length} B)');
+      arriving = code;
+      try { onTarget?.call(content, from, fromPort); } finally { arriving = null; }
       return;
     }
     if (hopCount == 0) return;
@@ -365,6 +345,7 @@ class Forwarder {
     // to the one who gave it — once.
     final origin = _detourFrom.remove(_hex(code));
     if (origin != null) {
+      report?.call('0x21: code ${_short(code)} back to ${origin.from.address.address}:${origin.from.port}, who gave the 0x22'); // S449 M-2
       send(packet, origin.from.address, origin.from.port);
       return;
     }

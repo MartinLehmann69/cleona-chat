@@ -95,10 +95,17 @@ const Set<proto.MessageType> kGroupPairTypes = {
   // (`GroupCallManager._signal`, `_sendReject`); they never carry Plane D
   // material to a member that is no contact with call consent (§17.3,
   // `GroupCallManager._callPairAdmissible`). The seam sends them as call
-  // signals, steps 1 and 3 only ([_groupPairFrameSend]). CALL_MEDIA_STATE
-  // and CALL_KEYFRAME_REQUEST are not sent in the group path and are not
-  // here. RING_ACK is, since S407-GAMUTE (H-1): the ringing member tells the
-  // initiator, which may be no contact (§17.2).
+  // signals, steps 1 and 3 only ([_groupPairFrameSend]). RING_ACK is, since
+  // S407-GAMUTE (H-1): the ringing member tells the initiator, which may be
+  // no contact (§17.2). CALL_MEDIA_STATE and CALL_KEYFRAME_REQUEST are, since
+  // S442 (owner E-24, "GV-1 a"): the group video tells its state to every
+  // joined participant and asks the sender of a broken keyframe for a new
+  // one, contact or not (`CallService._groupVideoStateRecipients`,
+  // `sendGroupKeyframeRequest`). Neither names a call by its group alone, so
+  // both pass only from a participant of the running call of that group
+  // ([_kGroupPairRunningCallSignals], [_groupPairRunningCallAdmits]).
+  proto.MessageType.MT_CALL_MEDIA_STATE,
+  proto.MessageType.MT_CALL_KEYFRAME_REQUEST,
   proto.MessageType.MT_CALL_RING_ACK,
   proto.MessageType.MT_CALL_INVITE,
   proto.MessageType.MT_CALL_ANSWER,
@@ -108,6 +115,20 @@ const Set<proto.MessageType> kGroupPairTypes = {
   proto.MessageType.MT_CALL_GROUP_LEAVE,
   proto.MessageType.MT_CALL_REJOIN,
   proto.MessageType.MT_CALL_GROUP_SENDER_KEY,
+};
+
+/// The group-pair call signals that belong to a RUNNING call (§17.2 "a
+/// signal of a running call"; S442, owner E-24): admitted over a group pair
+/// only from a participant of this device's running call in the group the
+/// frame names ([_groupPairRunningCallAdmits]). The other call signals are
+/// checked the same way by their handlers (`callId`, group of the call,
+/// participant — `GroupCallManager.handleGroupCallSenderKey` and others);
+/// these two have no group-call handler that does it: the state is filed
+/// under any `callId` (`CleonaService.handleCallMediaState`), and the
+/// keyframe request carries no `callId` at all.
+const Set<proto.MessageType> _kGroupPairRunningCallSignals = {
+  proto.MessageType.MT_CALL_MEDIA_STATE,
+  proto.MessageType.MT_CALL_KEYFRAME_REQUEST,
 };
 
 /// The kinds whose leg without a way is NAMED in the group (stage 0) — what
@@ -138,8 +159,10 @@ extension CleonaServiceGroupPairs on CleonaService {
     final gid = bytesToHex(Uint8List.fromList(frame.groupId));
     final c = _channels[gid];
     if (c != null) {
-      // A private channel both belong to (§4.3, §16.2).
-      if (c.isPublic ||
+      // A private channel both belong to (§4.3, §16.2). A channel holds no
+      // call (§17.7 is a group call).
+      if (_kGroupPairRunningCallSignals.contains(frame.messageType) ||
+          c.isPublic ||
           !c.members.containsKey(senderHex) ||
           !c.members.containsKey(identity.userIdHex)) {
         return false;
@@ -153,7 +176,59 @@ extension CleonaServiceGroupPairs on CleonaService {
         !g.members.containsKey(identity.userIdHex)) {
       return false;
     }
+    if (_kGroupPairRunningCallSignals.contains(frame.messageType) &&
+        !_groupPairRunningCallAdmits(frame, senderHex, gid)) {
+      return false;
+    }
     return p.groupPairOrNull(senderHex)?.groups.contains(gid) ?? false;
+  }
+
+  /// Whether [senderHex] is a participant of this device's RUNNING group
+  /// call in group [gid] — for the signals of [_kGroupPairRunningCallSignals]
+  /// (S442, owner E-24). The same bar the handlers of the other signals of a
+  /// running call set (`handleGroupCallLeave`: the `callId` and the group of
+  /// the call; `handleGroupCallSenderKey`: a participant; `handleCallRejoin`:
+  /// a running call): a call of this group runs here and the sender is among
+  /// its participants and has not left or crashed. Then per signal:
+  ///  * `CALL_MEDIA_STATE` names its `callId`, and it must be this call's.
+  ///    The `callId` reaches only the members the initiator invited
+  ///    (`GroupCallManager.startGroupCall`), so it is the proof of taking
+  ///    part, as for the leave; a participant this device does not know as
+  ///    joined yet passes with it — its state may overtake its own sender
+  ///    key, because `GroupCallManager` tells a newly known participant the
+  ///    state before it reciprocates the key.
+  ///  * `CALL_KEYFRAME_REQUEST` carries no `callId`: the sender must be a
+  ///    JOINED participant here, the bar `CallService.handleKeyframeRequest`
+  ///    sets anyway — only a joined participant receives our picture.
+  bool _groupPairRunningCallAdmits(
+      proto.ApplicationFrame frame, String senderHex, String gid) {
+    if (!_callsReady) return false;
+    final session = _calls.groupCallManager.currentGroupCall;
+    // Running HERE: this device is in the call — `inCall`, or, as its
+    // initiator, `inviting` until the first answer (a participant's state
+    // may overtake its answer). A call that only rings here is not joined.
+    if (session == null ||
+        !(session.state == GroupCallState.inCall ||
+            session.state == GroupCallState.inviting) ||
+        session.groupIdHex != gid) {
+      return false;
+    }
+    final state = session.participants[senderHex]?.state;
+    if (state == null ||
+        state == ParticipantState.left ||
+        state == ParticipantState.crashed) {
+      return false;
+    }
+    if (frame.messageType == proto.MessageType.MT_CALL_MEDIA_STATE) {
+      try {
+        final callId =
+            proto.CallMediaState.fromBuffer(frame.payload).callId;
+        return bytesToHex(Uint8List.fromList(callId)) == session.callIdHex;
+      } catch (_) {
+        return false;
+      }
+    }
+    return state == ParticipantState.joined;
   }
 
   // ── Sending (§22.5.1: found by the UserID, no key overrides) ─────────

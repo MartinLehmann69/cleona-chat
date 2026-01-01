@@ -114,6 +114,17 @@ This is a rule of Apple, not a fault in Cleona.
    unknown sources (Android asks you automatically).
 3. Tap "Install" and wait until the installation is complete.
 
+**Samsung phones: "Auto Blocker".** If your Samsung reports that an unknown
+app was blocked although you allowed the installation, Auto Blocker is
+switched on. It blocks every app that does not come from the Play Store or
+the Galaxy Store -- updates of Cleona too. Here is how:
+1. Open Settings, then "Security and privacy", then "Auto Blocker" (on some
+   versions under "More security settings").
+2. Switch Auto Blocker off.
+3. Install Cleona or the update.
+4. Afterwards you can switch Auto Blocker on again. For every later update
+   you have to switch it off briefly once more.
+
 **iOS:**
 1. Open the TestFlight invitation link on your iPhone.
 2. Tap "Install". TestFlight is Apple's official way of distributing
@@ -185,6 +196,142 @@ Android you confirm this with your screen lock.
 To chat with someone, you first have to add that person as a contact.
 There are several ways to do this -- all of them are explained in the
 next section.
+
+**Set up port forwarding**
+
+After the first start it is worth taking a look at your router. On a
+computer and on a phone in your Wi-Fi at home, you should not skip
+this step.
+
+*Why?* Your messages also arrive without port forwarding: Cleona sets
+up every connection from your device, and messages to you run over
+your fixed neighbors. Without a forwarding, however, nobody can reach
+you directly from outside. That has consequences:
+
+- **Incoming calls** only reach a device that is reachable from
+  outside.
+- **Your contacts lose a trusted neighbor.** As fixed neighbors, Cleona
+  prefers devices of your contacts -- but only those that are
+  reachable from outside (see chapter 14). If yours is not, your
+  contacts' messages run over other devices in the network.
+- **Large groups:** In groups with more than 16 members, the
+  computers of the owner, the admins, and the members keep the posts
+  for everyone -- but only computers that are reachable from outside.
+- **Large files:** Parts of other people's large files are only kept
+  by a device that is reachable from outside (see "Cache for other
+  people’s media" in chapter 13).
+- **Battery and data volume:** Without a forwarding, your device has
+  to keep the way to its neighbors open with small packets -- at first
+  every 30 seconds (IPv4) and every 60 seconds (IPv6), until Cleona
+  has measured how long your router keeps the way open on its own. If
+  your port is open from outside, these packets are no longer sent.
+
+*Who is particularly affected:*
+
+- **Computers** count in Cleona as devices that run continuously. The
+  network relies on them the most: as neighbors of your contacts, in
+  large groups, and for large files. A computer without a forwarding
+  can take over none of that.
+- **Phones in the Wi-Fi at home** sit behind the same router as your
+  computer. Without a forwarding they are not reachable for incoming
+  calls and send the packets that keep the way open.
+- **Phones on mobile data:** Here you cannot forward anything. On
+  mobile data, many customers usually share one IPv4 address (CGNAT);
+  nobody can reach you from outside over it. If your mobile contract
+  has IPv6, Cleona checks by itself whether your phone is reachable
+  from outside over it. On mobile data, Cleona does not offer the
+  router assistant by itself.
+
+*What Cleona does by itself.* The switch "Port mapping on the router
+(UPnP/NAT-PMP)" in the settings under "Network" is switched on from the
+start. With it, Cleona asks your router for a forwarding at every start
+and at every change of the network: for IPv4 a forwarding, for IPv6 an
+exception in the router's firewall. Before that, Cleona checks via a
+neighbor whether your port is already open from outside -- then it does
+not ask the router at all. If the router refuses, Cleona does not ask it
+again until the next start or network change.
+
+If your device does not get a forwarding this way and nobody else has
+reached you from outside either, Cleona opens the window "Become
+reachable from outside" once after the start -- at most once per start,
+never on mobile data, and not as long as you have chosen "Remind me
+later" (7 days) or "Don't show again". It shows you the "Port" and the
+"Local IP" of your device; on a computer additionally a QR code. With
+"Show instructions" you choose your router model (for example FRITZ!Box,
+Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche Glasfaser, or
+"Other model") and tap "Continue". Then you get the steps for exactly
+this router, the values to enter, and a section of its own, "With IPv6
+(e.g. DS-Lite)".
+
+You can open the assistant yourself at any time via "Set up router":
+
+- in the **Network Statistics** (the bar icon with the number in the
+  bar at the top), below the line whether someone has reached you from
+  outside, or
+- in the **settings** under "Network", directly below the switch
+  "Port mapping on the router".
+
+If you open it yourself, an earlier "Remind me later" or "Don't show
+again" no longer applies.
+
+**On Windows**, the Windows firewall comes into play as well. For
+this, the setup asks once for administrator rights. If the rule is
+missing or a rule blocks Cleona, the app shows the notice "The Windows
+firewall blocks incoming connections to Cleona." with the button
+"Allow in firewall"; Windows then asks once for your consent.
+
+*If the router refuses,* you have two ways:
+
+1. **Allow the router to grant forwardings by itself (UPnP).** Many
+   routers allow that only for devices that you forward. On a
+   FRITZ!Box: "Internet" -> "Permit Access" -> "Port Sharing", click
+   edit on your device (if it is not in the list: "Add Device for
+   Port Sharing") and tick "Allow separate port sharing for this
+   device". After that, tap "Check now" in the assistant -- or switch
+   "Port mapping on the router" off and on again. Both ask the router
+   again immediately.
+2. **Create a fixed forwarding by hand.** You enter this in the
+   router:
+   - **Protocol:** UDP.
+   - **Port:** the number in the settings under "Network" -> "Port"
+     (the assistant shows the same one). The outer and inner port are
+     the same. If you change the port later, adjust the forwarding.
+   - **Device:** your computer or phone. The assistant shows its local
+     IP under "Local IP"; you find all addresses in the settings under
+     "Info" -> "IP addresses".
+   - **Fixed IP address:** Give the device in the router always the
+     same IPv4 address (on a FRITZ!Box: "Home Network" -> "Network",
+     edit the device, "Always assign this network device the same
+     IPv4 address"). That is especially important for phones --
+     otherwise the forwarding may point to a different device after a
+     restart of the router or the phone.
+   - **IPv6:** If your connection has no public IPv4 address of its
+     own (for example DS-Lite), a forwarding does not help. Then
+     allow incoming UDP on this port to this device in the IPv6
+     firewall of your router. On a FRITZ!Box, that is the same port
+     sharing with the tick at "IPv6", if offered. The assistant shows
+     your device's IPv6 address under "IPv6 address of this device".
+   - **Your own firewall on the computer:** If your own firewall runs
+     on your computer, allow incoming UDP on this port there as well.
+
+*Check whether it worked:*
+
+- In the assistant, tap **"Check now"**. Cleona asks the router again
+  and waits up to 30 seconds. It then says "Reachable from outside" or
+  "Not reachable from outside yet — check the rule".
+- If you created the forwarding by hand, your router often cannot tell
+  Cleona anything about it. That is why "Check now" additionally asks
+  a neighbor whether your port is open from outside. If it afterwards
+  still says "Not reachable from outside yet — check the rule", the
+  forwarding in the router is not right yet. Within one minute of the
+  last check, Cleona does not ask the neighbor again -- then wait a
+  moment and tap again.
+- In the **Network Statistics**, "Addresses from outside, inbound"
+  counts how many devices have reached you from outside on their own.
+  Below it stands "Reachable for others" as soon as there is at least
+  one, otherwise "Nobody has reached you from outside so far". This
+  number only grows when someone actually contacts you -- that can
+  take a while after setting up.
 
 ---
 
@@ -774,22 +921,41 @@ process is not reversible.
 
 ## 11. Several devices
 
-### One identity, one device -- for now
+### Setting up another device
 
-Today, an identity runs on one device. A second device for the same
-identity comes with a later version; in the settings under "Devices" ->
-"Manage devices", "Pair another device" therefore still says "Not
-available yet".
+Install Cleona on the new device and enter your 24 words there. That is
+all: as soon as one of your existing devices is reachable, it takes the
+new one on -- you do not have to confirm anything there. In the same WLAN
+this happens immediately, otherwise the next time your other device
+fetches. The new device gets all your identities, contacts, groups and
+channels and from your other device the newest 10 messages of every chat;
+you fetch the older history in the chat with "Fetch full history".
 
-When it comes, this applies: all devices are equal, there is no main
-device. You set up a further device with your 24 words, and one of your
-existing devices agrees. At most 5 devices.
+On each of your devices "New device ‹Name› has joined" then appears with
+"Lock out". If that was not you, lock it out immediately.
 
-If you enter your 24 words on a new device today, you move: the
-identity is restored to the new device, and your previous device then
-removes it from itself (see chapter 12).
+All devices are equal, there is no main device. At most 5 devices. Your
+previous device keeps running -- the 24 words on a new device never end
+another one.
 
-On several devices you can today use different identities (chapter 10).
+If your other device still runs an older version, the new device tells
+you so: update the other device first. Always set up a new device with
+the current version.
+
+### Locking out a device
+
+Under "Manage devices" you can lock out any device. If you have two
+devices, one is enough for this -- the new one too: this is how you lock
+out a lost phone from the new device, or the other way round a new
+device that you only set up to try it out, from the old one. From three
+devices onwards, several have to agree. The locked-out device removes
+your identities from itself as soon as it learns of it.
+
+Important: whoever has your 24 words can set up a device themselves
+with them -- and then reads along. You see it in "New device has
+joined". Locking out only helps against this for a short time, because
+the words also open your next recovery package; only a new identity
+helps then.
 
 ### Rotate identity keys
 
@@ -809,10 +975,16 @@ together with this package.
 When you lose your device or set up a new one:
 
 1. Install Cleona on the new device.
-2. Select "Restore" on start.
+2. Select "I already have 24 words" on start.
 3. Enter your 24 words.
 4. Cleona generates all your identities from them -- with the same keys
    as before. To your contacts you are the same person.
+
+If one of your existing devices is still alive, the new one becomes a
+further device (chapter 11). If your old device is lost, the new one
+shows "Waiting for your other device" and offers "Lock out other
+devices". With that it takes over your identity from the recovery
+package and locks out the old devices.
 
 ### What comes back -- and what does not
 
@@ -824,7 +996,14 @@ new device needs to reach your contacts again, and what was lying in
 the network for you in the meantime. No contact has to be online for
 this.
 
-A restoration does not bring back your previous chat history.
+You get your previous chat history back from your contacts: as soon as
+a contact is reachable again, it sends you the newest 10 messages of
+every conversation you share, and your own messages appear as yours
+again. You fetch the older history in each chat with "Fetch full
+history" -- Cleona shows you beforehand how much it is. What a contact
+no longer has itself, it cannot give back to you. If one of your
+devices is still alive, you get the history from it instead of from
+your contacts.
 
 The recovery package lives for 7 days and is renewed by your device as
 long as it runs; in the settings you see until when it is valid. If
@@ -833,13 +1012,17 @@ words still restore your identity then, but you have to re-invite your
 contacts; what was lying in the network for you in the meantime is
 lost.
 
-### Restoring means moving
+### No device is quietly deactivated
 
-If your previous device later finds that the identity was restored
-elsewhere, it removes it from itself -- along with its history.
-Therefore: whoever has your 24 words can take your identity off your
-device this way. Until all contacts are back, the app reminds you; with
-"Finish and renew keys" you end the restoration yourself.
+The 24 words never end another device. An old device only stops when
+you lock it out -- from one of your devices or, if no other one is
+running any more, from the new one ("Lock out other devices"). Your
+new device then gets new keys, your contacts are told, and the old
+device removes your identities from itself as soon as it is online
+again.
+
+A contact who was not online during the 7 days afterwards sees no
+delivered mark on its messages from that time and can send them again.
 
 ### What no one can restore
 
@@ -954,7 +1137,8 @@ switches:
 - **Port forwarding on the router** (default: on). Cleona asks your own
   router to open a door for Cleona. If that works, your device is
   better reachable for others and helps the network. Cleona only talks
-  to your router, not to the internet.
+  to your router, not to the internet. If your router refuses, chapter 2
+  under "Set up port forwarding" tells you what you can do.
 - **Public address entries** (default: on). If your device still has
   too few neighbors, it looks up further entry points in a public
   directory (Nostr), and if it is itself well reachable, it enters
@@ -1207,7 +1391,8 @@ blocked:
    half or unverified update.
 3. When you tap "Install", the installation starts without further
    asking. On Android, the system additionally shows its installation
-   dialog.
+   dialog. On Samsung phones, "Auto Blocker" blocks the installation
+   while it is switched on -- see "Install the app" in chapter 2.
 
 Older versions are not offered -- an update always only goes forward.
 If a version is so old that it can no longer cooperate with the

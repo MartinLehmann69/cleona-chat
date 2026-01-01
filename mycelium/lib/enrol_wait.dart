@@ -1,11 +1,16 @@
-/// The new device's side of an enrolment (V4.2 §14.6.1 steps 2 and 4,
-/// D-39): it lays its request under `value_E(i, d)`, calls it on the LAN,
-/// and waits for the answer under values of its own.
+/// The new device's side of an enrolment (V4.2 §14.6.1 steps 1 and 3,
+/// S449 K-1 b): it lays its request in the identity's own post box, calls
+/// it on the LAN under `value_E(i, d)`, and waits for the answer under
+/// values of its own.
 ///
-///  * **The request** is one post-box deposit under `value_E` of today,
-///    named first at the existing device's own fixed neighbours (the bundle
-///    names them, §13.3.2) — the holders that device asks (§8.2) — and one
-///    `0x80` to each node of the own segment ([EnrolWait.call]).
+///  * **The request** is one post-box deposit under TODAY's day value of
+///    the identity — the day key from the signing key the bundle carries
+///    (§8.2, [enrolRequestValue]) — named first at the existing devices' own
+///    fixed neighbours (the bundle names them, §13.3.2), the holders a
+///    living device asks anyway: it collects the request with its own post
+///    (`node_post_box.dart`, `Mailbox.enrolRequestPiece`), no question of
+///    its own. And one `0x80` under `value_E` to each node of the own
+///    segment ([EnrolWait.call]).
 ///  * **The answer** — handover pieces or a rejection — comes under the
 ///    values of the reply day keys the request carried: directly (`0x82`,
 ///    acknowledged with `0x83`) while both devices are present, else from
@@ -28,7 +33,7 @@ import 'package:mycelium/node_enrolment.dart';
 import 'package:mycelium/node_first_contact_box.dart';
 import 'package:mycelium/node_helpers.dart' show outTheSegment;
 import 'package:mycelium/node_post_box.dart';
-import 'package:mycelium/pair.dart' show dayValue;
+import 'package:mycelium/pair.dart' show dayKeyFrom, dayValue, utcDay;
 import 'package:mycelium/post_box_deposit.dart'
     show DayPair, Neighbour, Question, kAtMostValues;
 
@@ -47,7 +52,7 @@ class EnrolWait {
   /// application. A piece may come twice (direct and post box).
   final void Function(List<Uint8List> pieces) onPieces;
 
-  /// A device with an open window heard the LAN call.
+  /// A device of the user heard the LAN call.
   bool heard = false;
 
   /// Diagnostics: questions asked while waiting.
@@ -84,12 +89,17 @@ class EnrolWait {
     node.enrolReceiverRemove(_receiver);
   }
 
-  /// Lays [sealed] under [valueE], named first at [named] (the existing
-  /// device's fixed neighbours), and calls it on the LAN — at [lan], else
-  /// at the nodes of the own segment. Returns the acknowledgements of the
+  /// Lays [sealed] under today's day value of the identity whose current
+  /// signing seed [daySeed] is (from the bundle, [enrolRequestValue]), named
+  /// first at [named] (the existing devices' fixed neighbours), and calls it
+  /// on the LAN under [valueE] — at [lan], else at the nodes of the own
+  /// segment. Without [daySeed] only the call goes out (nobody asks under
+  /// `value_E` any more, §14.6.1). Returns the acknowledgements of the
   /// deposit. Does not throw.
   Future<int> request(Uint8List sealed, Uint8List valueE,
-      {List<CardAddress> named = const [], List<CardAddress>? lan}) async {
+      {Uint8List? daySeed,
+      List<CardAddress> named = const [],
+      List<CardAddress>? lan}) async {
     final to = lan ?? segmentNodes();
     // §14.6.1 step 2 "on the LAN it also sends it as an enrolment call":
     // a segment node that becomes known only after this moment is called at
@@ -102,14 +112,23 @@ class EnrolWait {
       }
     }
     unawaited(call(sealed, valueE, to));
-    final (done, n) = await node.depositNamed(sealed, valueE, named);
-    _say('request ${sealed.length} B '
-        '${done ? "placed" : "NOT placed"} with $n receipt(s)');
+    if (daySeed == null) {
+      _say('request ${sealed.length} B only called — no day key to lay it');
+      return 0;
+    }
+    final value = enrolRequestValue(daySeed, now());
+    final (done, n) = await node.depositNamed(sealed, value, named);
+    // S451 LG-2 measurement: the holders named first, to hold against the
+    // living device's `collect: asks …` lines.
+    _say('request ${sealed.length} B under the own day value '
+        '${_hex4(value)} ${done ? "placed" : "NOT placed"} with $n '
+        'receipt(s); named first: '
+        '${named.isEmpty ? "none" : named.join(', ')}');
     return n;
   }
 
   /// The enrolment call: `0x80` once to each of [to]; [heard] turns `true`
-  /// when a device with an open window answers.
+  /// when a device of the user answers.
   Future<void> call(Uint8List sealed, Uint8List valueE, List<CardAddress> to) async {
     if (to.isEmpty) return;
     final answered = node.enrolCallHeard(valueE, kEnrolCallDeadline);
@@ -120,11 +139,18 @@ class EnrolWait {
     if (await answered) heard = true;
   }
 
-  /// The nodes the own segment holds (the neighbour call found them).
+  /// The nodes the own segment holds, each once, at an address in the
+  /// segment: its first one, or else its newest CONFIRMED one there — a LAN
+  /// device that also answers under the router's public address keeps its
+  /// call (S453 00W-1: the public one had the newer stamp).
   List<CardAddress> segmentNodes() => [
-        for (final n in node.foundNeighbours)
-          if (outTheSegment(n.address))
-            CardAddress(Uint8List.fromList(n.address.rawAddress), n.port),
+        for (final n in node.neighbourhood.all)
+          for (final a in n.addresses
+              .where((a) =>
+                  outTheSegment(a.address) &&
+                  (identical(a, n.first) || a.confirmedEver))
+              .take(1))
+            a.asCardAddress,
       ];
 
   void _edge(List<Neighbour>? only, Future<int>? _) {
@@ -136,8 +162,8 @@ class EnrolWait {
   /// The request as laid (segment mode) and the segment nodes already called
   /// — S425-E1: the existing device was admitted as a neighbour 10 s after
   /// the request and never heard the call. Each node is called once; no
-  /// clock (§5.4): only at a collection edge, and only until a device with
-  /// an open window answered ([heard]).
+  /// clock (§5.4): only at a collection edge, and only until a device of
+  /// the user answered ([heard]).
   ({Uint8List sealed, Uint8List valueE})? _laid;
   final Set<String> _called = {};
 
@@ -184,3 +210,13 @@ class EnrolWait {
 
   void _say(String s) => report?.call('enrolment: $s');
 }
+
+/// The value under which a new device lays its request at [at]: today's
+/// (UTC) day value of the identity whose current signing seed [daySeed] is
+/// (`PostBox.daySeed`; the bundle carries the keys, §13.3.2, §8.2) — the
+/// first value a living device of the identity asks (`ownAsk`).
+Uint8List enrolRequestValue(Uint8List daySeed, DateTime at) =>
+    dayValue(dayKeyFrom(daySeed, utcDay(at)).pk);
+
+String _hex4(Uint8List v) =>
+    v.sublist(0, 4).map((b) => b.toRadixString(16).padLeft(2, '0')).join();

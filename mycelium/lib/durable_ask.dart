@@ -1,110 +1,149 @@
-/// One request of the durable-object class: sent ONCE, answered or failed
-/// (v4_2 §11.3a "The transport alone handles silence", owner 13.10.2026).
-/// S407 SK-1.
+/// One request of the durable-object class: handed to the transport's
+/// silence rule, answered or failed (v4_2 §11.3a "The transport alone
+/// handles silence", owner 13.10.2026). S407 SK-1, S427 RF-3.
 ///
-/// §11.3a: the layers above the transport hand a packet to it and learn one
-/// of two things — answered, or failed; they do not repeat, count or time
-/// anything themselves. The repeats (at most three) are built ONCE in the
-/// transport by a separate work package. Until that request path exists,
-/// this class is the one place where the durable-object class waits for an
-/// answer: it sends once, waits the answer wait that belongs to the request,
-/// and reports "failed" when nothing came. No repeat, no counter.
+/// §11.3a: "A packet that expects an answer and gets none within its answer
+/// wait is repeated, at most three times. … This holds for every packet that
+/// expects an answer, whatever it carries." Every request of `0x90`, `0x92`,
+/// `0x95` and `0x97` goes through [DurableAsk] and nowhere else, and
+/// [DurableAsk] hands it to [Silence.ask] — the one place where a packet is
+/// waited for, repeated and given up, and where its address fails (D-68:
+/// only with another neighbour confirmed the same way, `Readiness`). The
+/// post box (`post_box_place.dart`, `0x30`) and the keepers
+/// (`channel_deposit.dart`, `0x60`) ask the same way. This class repeats,
+/// counts and times nothing itself; the callers keep their three calls —
+/// [start], [answered], and the failure callback.
 ///
-/// **Made to be replaced.** Every request of `0x90`, `0x92`, `0x95` and
-/// `0x97` goes through [DurableAsk] and nowhere else, with the same three
-/// calls — [start], [answered], and the failure callback. A transport-level
-/// request that repeats on silence takes its place inside this file; the
-/// callers do not change.
+/// **The answer wait** is [kDurableAnswerWait] after the transmission has
+/// ended as §11.3 defines it (§8.2 "placing ends", D-41) — 1.1 s, quiet
+/// period 300 ms + answer deadline 800 ms (`endedAfter(kRestPeriod)`), the
+/// wait the post box gives its deposit. The splitter's future says how the
+/// transmission ended ([SendEnd]); [Silence.ask] reads it:
+/// * [SendEnd.sent] / [SendEnd.delivered] — the request left (one part), or
+///   the recipient's end mark came: the answer gets its wait, then the
+///   request is repeated;
+/// * [SendEnd.unconfirmed] — two or more parts without the recipient's end
+///   mark (§11.3 "counts as that hop not answering", S426 N6-2): a sending
+///   without an answer, repeated at once;
+/// * [SendEnd.unreachable] — the shell's handshake stayed unanswered; the
+///   shell has declared the address (`Shell.onSilent`), nothing is repeated;
+/// * [SendEnd.refused] — the hop took nothing (§20.2): failed without blame.
 ///
-/// **Where the wait starts** — at the end of the transmission as §11.3
-/// defines it (§8.2 "placing ends", D-41). The splitter's future says how
-/// it ended ([SendEnd]):
-/// * [SendEnd.sent] — one part, gone: the wait is [kDurableAnswerWait]
-///   (1.1 s, quiet period 300 ms + answer deadline 800 ms, `split_flow.dart`);
-/// * [SendEnd.delivered] / [SendEnd.unconfirmed] — two or more parts, the
-///   transmission's own 1.1 s already lies behind it (or the end mark came):
-///   the answer itself gets the answer deadline, [kDurableAfterEndWait];
-/// * [SendEnd.unreachable] / [SendEnd.refused] — the shell's handshake
-///   stayed unanswered or the hop refused: failed at once (§11.6).
+/// **Evidence** (§16.0 "Older 4.2 versions"): a node that has not shown the
+/// capability may be a version that discards `0x90`–`0x9F` without an
+/// answer; its silence says nothing about its address ([evidence] `false`,
+/// as `who_question.dart` does for D-87). The request is still repeated —
+/// it is one request, asked once.
 ///
-/// [SendEnd.unconfirmed] counts as not reached (§11.3, S426 N6-2).
-///
-/// The failure says whether the node was REACHED (S420, BL-2): only a node
-/// that took the request and stayed silent lacks the capability (§16.0
-/// "Older 4.2 versions … never asked twice"). A node the request never
-/// reached says nothing about its capability and is asked again at the next
-/// edge (§16.7 "deposited again at every edge").
+/// The failure says whether the node was REACHED (S420, BL-2): the LAST
+/// sending left as one part or got the end mark, and no answer came. Only a
+/// node that took the request and stayed silent lacks the capability
+/// (§16.0 "never asked twice"). A node the request never reached says
+/// nothing about its capability and is asked again at the next edge (§16.7
+/// "deposited again at every edge").
 library;
 
 import 'dart:async';
+import 'dart:io';
 
+import 'package:mycelium/card_address.dart' show CardAddress;
+import 'package:mycelium/silence.dart';
 import 'package:mycelium/split.dart' show SendEnd;
 
-/// The answer wait after a single part (§11.3, D-41).
+/// The answer wait after a transmission has ended (§11.3, D-41): quiet
+/// period 300 ms + answer deadline 800 ms, as `endedAfter(kRestPeriod)`.
 const Duration kDurableAnswerWait = Duration(milliseconds: 1100);
 
-/// The answer wait after a transmission of two or more parts has ended.
-const Duration kDurableAfterEndWait = Duration(milliseconds: 800);
-
 class DurableAsk {
+  final Silence _silence;
+  final CardAddress _to;
   final Future<SendEnd> Function() _send;
-  /// [reached]: the request reached the node — one part handed over, or the
-  /// recipient's end mark came — and no answer came; false when the
+
+  /// [reached]: the last sending reached the node — one part handed over, or
+  /// the recipient's end mark came — and no answer came; false when that
   /// transmission itself failed (unreachable, refused, send error) or ended
   /// without end mark (§11.3: "counts as that hop not answering", S426 N6-2).
   final void Function(String why, bool reached) _failed;
+
+  /// The answer wait of each sending (the probes shorten it).
   final Duration answerWait;
-  final Duration afterEndWait;
-  Timer? _wait;
+
+  /// Whether the silence of [_to] counts against its address (§11.3a):
+  /// `false` for a node that has not shown the capability (§16.0).
+  final bool evidence;
+
+  /// What the request is, for the transport's line (`Silence: …`).
+  final String what;
+
+  final Completer<void> _answer = Completer<void>();
   bool _started = false;
   bool _done = false;
+  bool _cancelled = false;
+  bool _reached = false;
+  String _why = 'no answer';
 
-  DurableAsk(this._send, this._failed,
+  DurableAsk(this._silence, this._to, this._send, this._failed,
       {this.answerWait = kDurableAnswerWait,
-      this.afterEndWait = kDurableAfterEndWait});
+      this.evidence = true,
+      this.what = 'durable request'});
 
   bool get done => _done;
 
   void start() {
     if (_done || _started) return;
     _started = true;
-    _send().then(_ended,
-        onError: (Object e) => _fail('send failed: $e', reached: false));
+    unawaited(_silence
+        .ask(_answer.future,
+            to: InternetAddress.fromRawAddress(_to.address),
+            port: _to.port,
+            send: (_, __) => _once(),
+            wait: answerWait,
+            others: false,
+            evidence: evidence,
+            cancelled: () => _cancelled,
+            what: what)
+        .then(_ended));
   }
 
-  void _ended(SendEnd end) {
-    if (_done) return;
-    if (end == SendEnd.unreachable || end == SendEnd.refused) {
-      _fail('transmission ${end.name}', reached: false);
-      return;
+  /// One sending, handed to the transport: remembers how it ended.
+  Future<SendEnd> _once() async {
+    final SendEnd end;
+    try {
+      end = await _send();
+    } on Object catch (e) {
+      _reached = false;
+      _why = 'send failed: $e';
+      return SendEnd.unreachable;
     }
-    // §11.3: two or more parts without the recipient's end mark — under a
-    // standing link (own or borrowed, D-92 A.3) the only end of a
-    // transmission that never arrived (S426 N6-2). An older 4.2 version
-    // sends the end mark for every kind (4.2.3 `split.dart`), so it is still
-    // reached when it took the object and stays silent (§16.0).
-    final reached = end != SendEnd.unconfirmed;
-    _wait = Timer(
-        end == SendEnd.sent ? answerWait : afterEndWait,
-        () => _fail(reached ? 'no answer' : 'no answer, no end mark',
-            reached: reached));
+    _reached = end == SendEnd.sent || end == SendEnd.delivered;
+    _why = switch (end) {
+      SendEnd.sent ||
+      SendEnd.delivered =>
+        'no answer after $kSendingsAtMost sendings',
+      SendEnd.unconfirmed => 'no answer, no end mark',
+      SendEnd.unreachable || SendEnd.refused => 'transmission ${end.name}',
+    };
+    return end;
+  }
+
+  /// The transport ended the request: answered (an address), or every
+  /// sending stayed without an answer (`null`).
+  void _ended(Answered at) {
+    if (at != null || _done) return;
+    _done = true;
+    _failed(_why, _reached);
   }
 
   /// The answer arrived.
-  void answered() => _end();
-
-  /// The caller gave up (the node stops, the run ended otherwise).
-  void cancel() => _end();
-
-  void _end() {
+  void answered() {
     _done = true;
-    _wait?.cancel();
-    _wait = null;
+    if (!_answer.isCompleted) _answer.complete();
   }
 
-  void _fail(String why, {required bool reached}) {
-    if (_done) return;
-    _end();
-    _failed(why, reached);
+  /// The caller gave up (the node stops, the run ended otherwise): no
+  /// further repeat, nothing declared failed (`Silence.ask` [cancelled]).
+  void cancel() {
+    _done = true;
+    if (!_answer.isCompleted) _cancelled = true;
   }
 }

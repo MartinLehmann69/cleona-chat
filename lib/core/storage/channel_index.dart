@@ -1,12 +1,101 @@
 import 'dart:convert';
 import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/core/moderation/directory_entry.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/core/storage/message_store.dart';
+import 'package:cleona/core/util/hex.dart';
 
-/// Local cache + DHT interface for public channel discovery.
-///
-/// DHT-Key for name uniqueness: SHA-256("channel-name:" + lowercase(name))
-/// Local cache stores all known public channel entries for search.
+/// §16.3: the window of the sort signal of the channel search —
+/// "post frequency of the last 14 days".
+const Duration kChannelActivityWindow = Duration(days: 14);
+
+/// Message types that are a post of a channel. Everything else in a channel
+/// conversation (invite, leave, role change, calendar, poll, missed call,
+/// identity deleted) is a system line, not activity. The same set as the
+/// evidence picker of a channel report (`report_evidence_picker.dart`).
+final Set<int> _channelPostTypes = {
+  for (final t in const [
+    UiMessageType.channelPost,
+    UiMessageType.text,
+    UiMessageType.image,
+    UiMessageType.video,
+    UiMessageType.gif,
+    UiMessageType.voiceMessage,
+    UiMessageType.file,
+  ])
+    t.wireValue,
+};
+
+/// Whether a row of the store ([MessageStore.recentMessages]) is a post:
+/// a post type, a sender (a system line carries none), not deleted.
+bool isChannelPostRow(Map<String, Object?> row) {
+  if (!_channelPostTypes.contains(row['type'])) return false;
+  if (row['sender'] == null) return false;
+  final extra = row['extra'];
+  return !(extra is Map && extra['isDeleted'] == true);
+}
+
+/// §16.3: "NSFW entries are hidden client-side for identities without an
+/// activated over-18 self-declaration". [adultDeclared] is that
+/// declaration of the searching identity; there is no other switch.
+/// Without it every NSFW entry is gone, with it none is hidden.
+List<ChannelIndexEntry> channelsVisibleTo(
+  Iterable<ChannelIndexEntry> entries, {
+  required bool adultDeclared,
+}) =>
+    [for (final e in entries) if (adultDeclared || !e.isAdult) e];
+
+/// Order of the channel search (§16.3): badge level ascending (a channel
+/// with a bad badge stands lower, §16.4), then post frequency of the
+/// last 14 days ([activity], channelIdHex → posts) descending, then the
+/// name case-insensitively, then the channelId — a total order, so the
+/// result does not depend on the insertion order of the index.
+int compareChannelSearchOrder(
+  ChannelIndexEntry a,
+  ChannelIndexEntry b,
+  Map<String, int> activity,
+) {
+  if (a.badBadgeLevel != b.badBadgeLevel) {
+    return a.badBadgeLevel.compareTo(b.badBadgeLevel);
+  }
+  final byActivity =
+      (activity[b.channelIdHex] ?? 0).compareTo(activity[a.channelIdHex] ?? 0);
+  if (byActivity != 0) return byActivity;
+  final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+  if (byName != 0) return byName;
+  return a.channelIdHex.compareTo(b.channelIdHex);
+}
+
+/// The display form of a held directory entry (v4_2 §16.3; plan S444 K6,
+/// S443 B3 A4): the search runs over the directory entries the device holds
+/// (`PublicChannelDirectory.search`), and the UI and the IPC read them in
+/// this form. Category: the entry carries none (§16.3), so `general`. Owner:
+/// the entry names publisher pseudonyms, never an identity, so none. The
+/// date shown is the moment the age of the newest entry counts from — "last
+/// updated" (§16.3, §16.8); `null` (no age yet) is shown as the epoch.
+ChannelIndexEntry channelIndexEntryOfDirectory(
+  DirectoryEntry entry, {
+  DateTime? lastUpdated,
+  int badge = 0,
+}) =>
+    ChannelIndexEntry(
+      channelIdHex: entry.channelIdHex,
+      name: entry.name,
+      language: entry.language,
+      isAdult: entry.nsfw,
+      description: entry.description.isEmpty ? null : entry.description,
+      badBadgeLevel: badge,
+      ownerNodeIdHex: '',
+      createdAt: lastUpdated ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      lastUpdated: lastUpdated,
+    );
+
+/// The local cache of public channels of the 3.x line. Since S444 K6 it is
+/// no longer the source of the channel search — that is the directory of
+/// the moderation channel (§16.3, `PublicChannelDirectory`); a public
+/// channel created before has no directory entry and is not found (N-9 a).
+/// What remains here is the cache the IPC client keeps and the badge
+/// correction writes (3.x, not part of §16.3).
 class ChannelIndex {
   final String dataDir;
   final CLogger _log;
@@ -216,17 +305,25 @@ class ChannelIndex {
   // ── Search ──────────────────────────────────────────────────────
 
   /// Search the local cache for matching channels.
+  ///
+  /// [includeAdult] is the over-18 self-declaration of the searching
+  /// identity, not a free filter (§16.3: "NSFW entries are hidden
+  /// client-side for identities without an activated over-18
+  /// self-declaration"). The GUI passes the declaration and applies
+  /// [channelsVisibleTo] to the answer once more.
+  ///
+  /// Order (§16.3, "sorting is by post frequency of the last 14 days,
+  /// determined from the local relay holdings"): see
+  /// [compareChannelSearchOrder]; the post frequency comes from
+  /// [recentPostCount]. [now] exists for the smoke.
   List<ChannelIndexEntry> search({
     String? query,
     String? language,
     bool includeAdult = false,
+    DateTime? now,
   }) {
-    var results = _entries.values.toList();
-
-    // Filter NSFW unless explicitly included
-    if (!includeAdult) {
-      results = results.where((e) => !e.isAdult).toList();
-    }
+    var results = channelsVisibleTo(_entries.values,
+        adultDeclared: includeAdult);
 
     // Filter by language
     if (language != null && language != 'multi') {
@@ -245,16 +342,53 @@ class ChannelIndex {
     // Filter tombstoned channels (permanent badge = level 3)
     results = results.where((e) => e.badBadgeLevel < 3).toList();
 
-    // Sort: no badge first, then by subscriber count descending
-    results.sort((a, b) {
-      // Channels with badges sort lower
-      if (a.badBadgeLevel != b.badBadgeLevel) {
-        return a.badBadgeLevel.compareTo(b.badBadgeLevel);
-      }
-      return b.subscriberCount.compareTo(a.subscriberCount);
-    });
+    // Sort by activity (§16.3). A subscriber count does not exist there
+    // ("reading is passive harvesting, no one registers anywhere") — it
+    // is no sort key.
+    final at = now ?? DateTime.now();
+    final activity = <String, int>{
+      for (final e in results) e.channelIdHex: recentPostCount(e.channelIdHex, at),
+    };
+    results.sort((a, b) => compareChannelSearchOrder(a, b, activity));
 
     return results;
+  }
+
+  /// Number of posts of the channel [channelIdHex] in the
+  /// [kChannelActivityWindow] before [now], counted in the local store.
+  ///
+  /// The store is the only local holding of channel posts this line has:
+  /// it carries the posts of the channels this identity owns or reads.
+  /// Of a channel it holds nothing of, the count is 0 — there are no
+  /// relay holdings of foreign channels in the code (S440 A-8 report).
+  ///
+  /// Reads only the window, newest first, and never the whole history
+  /// (the memory peak of S366): the page is doubled until its oldest row
+  /// lies before the window or the conversation is exhausted. No
+  /// `beforeTs` paging — two posts in the same millisecond at a page
+  /// border would fall between the pages.
+  int recentPostCount(String channelIdHex, DateTime now) {
+    final s = _store;
+    if (s == null) return 0;
+    final cutoff = now.subtract(kChannelActivityWindow).millisecondsSinceEpoch;
+    try {
+      final convId = hexToBytes(channelIdHex);
+      var limit = 64;
+      while (true) {
+        final rows = s.recentMessages(convId, limit: limit); // oldest first
+        final complete = rows.length < limit ||
+            (rows.isNotEmpty && (rows.first['ts'] as int) < cutoff);
+        if (complete) {
+          return rows
+              .where((r) => (r['ts'] as int) >= cutoff && isChannelPostRow(r))
+              .length;
+        }
+        limit *= 2;
+      }
+    } catch (e) {
+      _log.warn('Channel index: post count of $channelIdHex unreadable: $e');
+      return 0;
+    }
   }
 
   /// Serialize the full index for peer exchange (compact JSON).

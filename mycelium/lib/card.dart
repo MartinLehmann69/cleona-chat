@@ -31,7 +31,7 @@
 /// | 4x IPv6 + neighbour + key + 3 relays     | 413 B |         563 | V16  |
 ///
 /// Text: `ceil(n x 4 / 3)` base64url characters + 9 for the prefix
-/// (`card_text.dart`), + 47 for the S407 key suffix. The QR carries the BINARY form.
+/// (`card_text.dart`), + 47 for the S407 key suffix, + 2 for `.s` (F10). The QR carries the BINARY form.
 ///
 /// NO SIGNATURE. The card travels over a visible channel (Bob's screen); a
 /// signature from a key whose fingerprint stands in the same card secures
@@ -126,17 +126,11 @@ class Card {
   ///
   /// ── WHY NO ROLES STAND HERE ANY MORE ────────────────────────────
   ///
-  /// Until S390 these were two fields: `lanAdresse` (mandatory) and
-  /// `oeffentlicheAdresse` (optional). That forced a node with a global
-  /// IPv6 AND a segment-local IPv4 into a choice that nobody had decided
-  /// — the format had simply arisen before dual stack.
-  ///
-  /// The second point weighed heavier: the classification stood IN the card. But whether an
-  /// address is segment-local is a fact about the READER, not
-  /// about the issuer — whether its `192.168.1.5` lies in your segment
-  /// is decided by your segment. A classification written along was thus
-  /// a second truth that could be wrong already at the reader's next network change.
-  /// It falls without replacement; classifying is done by
+  /// Until S390 these were two fields (`lanAdresse`, `oeffentlicheAdresse`):
+  /// a node with a global IPv6 AND a segment-local IPv4 had to choose, and the
+  /// classification stood IN the card — but whether an address is
+  /// segment-local is a fact about the READER's segment, a second truth that
+  /// could be wrong at its next network change. Classifying is done by
   /// `address_class.dart` (`routesFromCard`), where `outTheSegment` is used.
   ///
   /// Empty is allowed and means something: a device in cellular behind
@@ -168,6 +162,10 @@ class Card {
   /// text line (`card_text_key.dart`, S407), where a 4.2.3 reader stops.
   final bool readsKeys;
 
+  /// Not packed: the issuer reads list stamps (§9.2) — `.s` behind the key
+  /// suffix (`card_text_key.dart`, F10).
+  final bool readsStamps;
+
   final Uint8List code;
 
   /// Expiry time as u32 LE Unix seconds; [expiryMax] (`0xFFFFFFFF`)
@@ -189,6 +187,7 @@ class Card {
     required Uint8List code,
     required this.expiryUnixSeconds,
     this.readsKeys = false,
+    this.readsStamps = false,
   })  : letterKeyX25519 = Uint8List.fromList(letterKeyX25519),
         fingerprint = Uint8List.fromList(fingerprint),
         ownAddresses = List.unmodifiable(ownAddresses),

@@ -59,7 +59,7 @@ import 'package:cleona/core/calls/address_candidates.dart';
 import 'package:cleona/core/calls/plane_d_call_transport.dart' show CallPlaneD;
 import 'package:cleona/core/link_io/d_socket.dart';
 import 'package:cleona/core/service/cleona_service.dart';
-import 'package:cleona/core/sync/entry_record.dart' show EntryAddress;
+import 'package:cleona/core/calls/entry_address.dart';
 import 'package:mycelium/board_node.dart' show NodeAnswer;
 import 'package:mycelium/host.dart';
 

@@ -21,7 +21,8 @@ import 'package:cleona/core/storage/device_store.dart';
 ///
 /// The decision expressly revokes the decision of 17.08.2026, by
 /// which the V4.1 line deliberately continued to read V3 profiles
-/// (`docs/MIGRATION_V3_TO_V4_0_MYZEL.md:5190-5194`, carrier
+/// (deleted plan `docs/MIGRATION_V3_TO_V4_0_MYZEL.md:5190-5194`, git
+/// `e5ce37ece`; carrier
 /// `lib/core/service/service_types.dart:195-253`). This takeover code
 /// remains — it becomes moot through A, not wrong, and its
 /// removal is not the subject of this decision.
@@ -76,7 +77,7 @@ import 'package:cleona/core/storage/device_store.dart';
 /// ── THE SECOND MARK WAS A FILE NOBODY WRITES (S401, 02.10.2026) ────────
 ///
 /// Until S401 the second mark was `node_keys.enc`. Its only writer,
-/// `NodeKeys.loadOrCreate` (`lib/core/link/node_keys.dart`), has no caller
+/// `NodeKeys.loadOrCreate` (`lib/core/link/node_keys.dart`, deleted S438), had no caller
 /// in `lib/` or `bin/` (the last builder of a `NodeKeys` went with
 /// `f52286f1`), and the norm does not carry the file: v4_2 D-38 "Link keys
 /// live in memory only", and the

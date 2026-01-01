@@ -17,10 +17,12 @@
 /// volunteer refuses every ask (verdict "no volunteer").
 library;
 
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/host.dart';
+import 'package:mycelium/host_channel.dart';
 import 'package:mycelium/host_media.dart'
     show bulkFamilyOpen, reachableEvidenced;
 import 'package:mycelium/kinds.dart' as kinds;
@@ -89,6 +91,14 @@ extension HostStreamOn on Host {
       _wired[s] = true;
       s.reachable =
           () => reachableEvidenced(node, (f) => bulkFamilyOpen(network, f));
+      // Measurement S447 K-1 (no behaviour): the same network side, by part.
+      HostChannel.of(node).keepsOpen = () {
+        final o = network.openCheck, m = network.keepAlive;
+        return 'v4 open check ${o.stateOf(InternetAddressType.IPv4).name}, '
+            'v4 mapped ${m.ipv4Mapped()}, '
+            'v6 open check ${o.stateOf(InternetAddressType.IPv6).name}, '
+            'v6 mapped ${m.ipv6Mapped()}';
+      };
     }
     return s;
   }

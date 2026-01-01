@@ -79,6 +79,15 @@ typedef _WhisperSetLanguageDart = void Function(Pointer<Void>, Pointer<Utf8>);
 typedef _WhisperSetNThreadsNative = Void Function(Pointer<Void>, Int32);
 typedef _WhisperSetNThreadsDart = void Function(Pointer<Void>, int);
 
+// const char * whisper_print_system_info(void)
+typedef _WhisperPrintSystemInfoNative = Pointer<Utf8> Function();
+typedef _WhisperPrintSystemInfoDart = Pointer<Utf8> Function();
+
+// void whisper_print_timings(struct whisper_context * ctx) — writes through
+// whisper's log callback (stderr by default)
+typedef _WhisperPrintTimingsNative = Void Function(Pointer<Void>);
+typedef _WhisperPrintTimingsDart = void Function(Pointer<Void>);
+
 // ── Sampling Strategy Enum ───────────────────────────────────────────────
 
 /// whisper_sampling_strategy: WHISPER_SAMPLING_GREEDY = 0.
@@ -121,6 +130,16 @@ class WhisperFFI {
   _WhisperFreeParamsDart? _freeParams;
   _WhisperSetLanguageDart? _setLanguage;
   _WhisperSetNThreadsDart? _setNThreads;
+  _WhisperPrintSystemInfoDart? _systemInfo;
+  _WhisperPrintTimingsDart? _printTimings;
+
+  /// S456 NT3-2 measurement, values of the last [transcribe]: wall time of
+  /// `whisper_full` in ms (-1 before the first call), the thread count and
+  /// sampling strategy handed to it, and the number of segments it produced.
+  int lastFullMs = -1;
+  int lastThreads = 0;
+  bool lastBeamSearch = false;
+  int lastSegments = 0;
 
   /// Constructor: immediately loads the native library.
   /// Throws [WhisperNotAvailableException] if library cannot be loaded.
@@ -156,6 +175,7 @@ class WhisperFFI {
       _defaultParams = _lib!.lookupFunction<_WhisperFullDefaultParamsNative,
           _WhisperFullDefaultParamsDart>('whisper_full_default_params_by_ref');
       _lookupFreeParams(_lib!);
+      _lookupDiagnostics(_lib!);
       // iOS links the wrapper source statically into the process image.
       _lookupParamSetters(_lib!);
       return;
@@ -283,7 +303,33 @@ class WhisperFFI {
     _defaultParams = _lib!.lookupFunction<_WhisperFullDefaultParamsNative,
         _WhisperFullDefaultParamsDart>('whisper_full_default_params_by_ref');
     _lookupFreeParams(_lib!);
+    _lookupDiagnostics(_lib!);
     if (wrapperLib != null) _lookupParamSetters(wrapperLib);
+  }
+
+  /// S456 NT3-2 measurement: optional diagnostics of whisper.cpp, looked up
+  /// like `whisper_free_params` — absent symbols leave them null.
+  /// `whisper_get_timings` is deliberately not used: every call allocates
+  /// its result with `new` and the library exports no function to free it.
+  void _lookupDiagnostics(DynamicLibrary lib) {
+    if (lib.providesSymbol('whisper_print_system_info')) {
+      _systemInfo = lib.lookupFunction<_WhisperPrintSystemInfoNative,
+          _WhisperPrintSystemInfoDart>('whisper_print_system_info');
+    }
+    if (lib.providesSymbol('whisper_print_timings')) {
+      _printTimings = lib.lookupFunction<_WhisperPrintTimingsNative,
+          _WhisperPrintTimingsDart>('whisper_print_timings');
+    }
+  }
+
+  /// The library's description of the CPU features it was built with and
+  /// detects (`whisper_print_system_info`, despite its name it only returns
+  /// the string); null when the library does not export it.
+  String? systemInfo() {
+    final fn = _systemInfo;
+    if (fn == null) return null;
+    final p = fn();
+    return p == nullptr ? null : p.toDartString();
   }
 
   /// `whisper_free_params` releases the struct handed out by
@@ -421,13 +467,23 @@ class WhisperFFI {
     }
 
     try {
+      lastThreads = nThreads;
+      lastBeamSearch = beamSearch;
+      lastSegments = 0;
+      final fullWatch = Stopwatch()..start();
       final rc = _full!(_ctx!, params, nativeSamples, samples.length);
+      lastFullMs = fullWatch.elapsedMilliseconds;
+      // S456 NT3-2 measurement: whisper's own timing table (encode, decode,
+      // batch decode, fallbacks) goes through its log to stderr — on the
+      // desktop daemon into daemon-stdio.log. Reads counters only.
+      _printTimings?.call(_ctx!);
       if (rc != 0) {
         return WhisperResult(text: '', language: language, confidence: 0.0);
       }
 
       // Read result
       final nSeg = _nSegments!(_ctx!);
+      lastSegments = nSeg;
       final buffer = StringBuffer();
       for (var i = 0; i < nSeg; i++) {
         final textPtr = _getSegmentText!(_ctx!, i);

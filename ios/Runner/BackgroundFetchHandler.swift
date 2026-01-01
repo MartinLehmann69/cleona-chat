@@ -424,9 +424,71 @@ class BackgroundFetchHandler {
             withIdentifiers: [BackgroundFetchHandler.notificationIdentifier(conversationId)])
     }
 
+    // MARK: - Reactions (§22.8 "A reaction", S437 E-4 K-3)
+
+    /// Prefix of every reaction notification (Dart
+    /// `kIosReactionNotificationPrefix`). The rest is the conversation and
+    /// the line (message and person) — one notification per reaction, as
+    /// Signal-iOS posts them, stacked with the conversation.
+    static let reactionPrefix = "cleona_reaction_"
+
+    static func reactionIdentifier(_ conversationId: String, _ key: String) -> String {
+        return "\(reactionPrefix)\(conversationId)_\(key)"
+    }
+
+    /// Posts one reaction as its own notification, `threadIdentifier` = the
+    /// conversation, so it stacks with the conversation's messages. Title and
+    /// text as the Dart service formed them; neither is logged. A replaced
+    /// reaction of the same person on the same message replaces its
+    /// notification (same identifier). `soundName` nil: silent.
+    func postReactionNotification(title: String, body: String, conversationId: String,
+                                  identity: String, key: String, soundName: String?) {
+        guard !conversationId.isEmpty, !key.isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = soundName.map { UNNotificationSound(named: UNNotificationSoundName($0)) }
+        content.threadIdentifier = conversationId
+        content.userInfo = [
+            BackgroundFetchHandler.postedByDartKey: true,
+            "conversationId": conversationId,
+            "identity": identity,
+        ]
+        let request = UNNotificationRequest(
+            identifier: BackgroundFetchHandler.reactionIdentifier(conversationId, key),
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error = error {
+                NSLog("[Notification] reaction post failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Removes the reaction notification of line `key` of a conversation (a
+    /// reaction taken back), or every reaction notification of it (`key`
+    /// nil: the conversation was read).
+    func cancelReactionNotifications(conversationId: String, key: String?) {
+        let center = UNUserNotificationCenter.current()
+        if let key = key {
+            center.removeDeliveredNotifications(
+                withIdentifiers: [BackgroundFetchHandler.reactionIdentifier(conversationId, key)])
+            return
+        }
+        let prefix = "\(BackgroundFetchHandler.reactionPrefix)\(conversationId)_"
+        center.getDeliveredNotifications { delivered in
+            let ids = delivered.map { $0.request.identifier }.filter { $0.hasPrefix(prefix) }
+            if !ids.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+            }
+        }
+    }
+
     /// The app icon badge follows the unread sum over every identity
     /// (owner requirement S410 E1: a badge only while something is unread;
-    /// S420 IB-1). At 0 every delivered Cleona notification goes too — the
+    /// S420 IB-1). At 0 every delivered message notification goes too (not a
+    /// reaction notification, S437 E-4 K-3) — the
     /// same rule as Android's `updateBadgeCount`. Called by the
     /// `chat.cleona/notification` channel (`AppDelegate.swift`).
     ///
@@ -457,7 +519,16 @@ class BackgroundFetchHandler {
             }
         }
         if value == 0 {
-            center.removeAllDeliveredNotifications()
+            // §22.8 "A reaction" (S437 E-4 K-3): only the message
+            // notifications go — a reaction counts as no unread item, and
+            // its notification stays until the conversation is read.
+            center.getDeliveredNotifications { delivered in
+                let ids = delivered.map { $0.request.identifier }
+                    .filter { !$0.hasPrefix(BackgroundFetchHandler.reactionPrefix) }
+                if !ids.isEmpty {
+                    center.removeDeliveredNotifications(withIdentifiers: ids)
+                }
+            }
         }
     }
 

@@ -50,6 +50,16 @@ class ReachabilityProof implements PacketRoute {
 
   ReachabilityProof(this._bottom);
 
+  /// Changeable ONLY for probes on 127.0.0.1, where every node shares one
+  /// address and none lies in the open network: whether an address counts as
+  /// the open network, and the key a target is remembered under (a probe keys
+  /// by address and port). The product keys by address, see the file header.
+  bool Function(InternetAddress a, int port) outside = _openNetwork;
+  String Function(InternetAddress a, int port) keyOf = _byAddress;
+  static bool _openNetwork(InternetAddress a, int port) =>
+      fromOutsideReachable(a);
+  static String _byAddress(InternetAddress a, int port) => a.address;
+
   /// The branch BESIDE the shell: gets every arriving packet before the
   /// shell and answers `true` for one that is not a shell packet but
   /// belongs to it — then the shell never sees it.
@@ -104,9 +114,10 @@ class ReachabilityProof implements PacketRoute {
 
   @override
   bool send(Uint8List packet, InternetAddress target, int targetPort) {
+    final key = keyOf(target, targetPort);
     if (_contacted.length < kContactedAtMost) {
-      _contacted.add(target.address);
-    } else if (!_contacted.contains(target.address)) {
+      _contacted.add(key);
+    } else if (!_contacted.contains(key)) {
       _full = true;
     }
     return _bottom.send(packet, target, targetPort);
@@ -124,8 +135,8 @@ class ReachabilityProof implements PacketRoute {
 
   void _check(InternetAddress from, int fromPort) {
     if (_full) return;
-    if (!fromOutsideReachable(from)) return;
-    if (_contacted.contains(from.address)) return;
+    if (!outside(from, fromPort)) return;
+    if (_contacted.contains(keyOf(from, fromPort))) return;
     if (_inbound.length < kInboundAtMost) _inbound.add(from.address);
     if (_types.add(from.type)) onFamily?.call(from.type);
     if (provenAt != null) return;

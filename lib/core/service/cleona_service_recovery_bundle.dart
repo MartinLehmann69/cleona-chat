@@ -10,7 +10,9 @@
 //     fixed neighbours first, E1-b), WHEN it is renewed (at a collection
 //     edge from 3 d on, E2-a), HOW it is looked for (seven day values in one
 //     question). No timer, nothing idle.
-//   * THIS file — the CONTENT (§13.3.2, format 4), the seal (§13.3.3), the
+//   * `cleona_service_recovery_groups.dart` — the groups, channels and
+//     co-members of the content (format 6, D-150) and their takeover.
+//   * THIS file — the CONTENT (§13.3.2, format 6), the seal (§13.3.3), the
 //     recovery case (§13.0), taking a found bundle over (E7-a: own keys and
 //     chain; E7-b: contacts held until their first envelope proves them), the
 //     state in the store of the identity (area `recovery_bundle`) and the
@@ -100,6 +102,42 @@ Map<String, dynamic> _recoveryAnchorRow(
   );
 }
 
+/// D-161 (§4.3, §13.3.2): the renewal of every restored pair (contact or
+/// co-member) that waits for its anchor, per service — kept in the pair's
+/// waiting row under `r` ([_bundleRenewalJson]) and hung on the pair when it
+/// is anchored ([RecoveryBundleOps._renewalRestore]).
+final Expando<Map<String, BundleRenewal>> _waitingRenewals =
+    Expando('renewals of restored pairs');
+
+/// A [BundleRenewal] as the waiting row keeps it, or `null`.
+Map<String, dynamic>? _bundleRenewalJson(BundleRenewal? r) {
+  if (r == null) return null;
+  List<Object> part(BundlePart p) => [p.number, base64Encode(p.value)];
+  return {
+    'o': r.ownNumber,
+    if (r.ownPart != null) 'op': base64Encode(r.ownPart!),
+    if (r.peer != null) 'p': part(r.peer!),
+    if (r.switching) 's': true,
+    if (r.previousOwn != null) 'v': part(r.previousOwn!),
+  };
+}
+
+/// Reads [_bundleRenewalJson] back; `null` for a row without one.
+BundleRenewal? _bundleRenewalOf(Object? j) {
+  if (j is! Map) return null;
+  BundlePart? part(Object? v) => v is List
+      ? (number: v[0] as int, value: base64Decode(v[1] as String))
+      : null;
+  final op = j['op'];
+  return BundleRenewal(
+    ownNumber: j['o'] as int? ?? 0,
+    ownPart: op is String ? base64Decode(op) : null,
+    peer: part(j['p']),
+    switching: j['s'] == true,
+    previousOwn: part(j['v']),
+  );
+}
+
 /// The X25519 base point (RFC 7748 §4.1: u = 9) — the public key of a secret
 /// scalar is X25519(scalar, 9) (RFC 7748 §6.1).
 final Uint8List _kX25519Base = Uint8List(32)..[0] = 9;
@@ -111,6 +149,76 @@ final Uint8List _kX25519Base = Uint8List(32)..[0] = 9;
 const int _kMlKemEkOffset = 1152;
 
 extension RecoveryBundleOps on CleonaService {
+  // ── The renewal of the pair secret (§13.3.2, D-161) ────────────────────
+
+  /// The renewals of the restored pairs that wait for their anchor.
+  Map<String, BundleRenewal> get _renewalsWaiting =>
+      _waitingRenewals[this] ??= {};
+
+  /// What the bundle carries of the renewal of pair [hex] — from the mailbox
+  /// (`pairRenewalExport`), or for a pair still waiting, from its row.
+  BundleRenewal? _renewalOut(mycelium.Mailbox? p, String hex) {
+    final waiting = _renewalsWaiting[hex];
+    if (waiting != null) return waiting;
+    final r = p?.pairRenewalExport(hex,
+        root: identity.renewalRoot, rootNumber: identity.renewalRootNumber);
+    if (r == null) return null;
+    return BundleRenewal(
+      ownNumber: r.ownNumber,
+      ownPart: r.ownPart,
+      peer: r.peer,
+      switching: r.switching,
+      previousOwn: r.previousOwn,
+    );
+  }
+
+  /// A restored pair [hex] waits with [r] for its anchor (kept in its row).
+  void _renewalWait(String hex, BundleRenewal? r) {
+    if (r == null) {
+      _renewalsWaiting.remove(hex);
+    } else {
+      _renewalsWaiting[hex] = r;
+    }
+  }
+
+  /// The parts the `K_AB` of a waiting pair [hex] with founding key
+  /// [founding] is formed with — its codes and its tag (§4.3); `null`
+  /// without a renewal.
+  ({Uint8List? own, Uint8List? peer})? _renewalPartsWaiting(
+      String hex, Uint8List founding) {
+    final r = _renewalsWaiting[hex];
+    if (r == null) return null;
+    final root = identity.renewalRoot;
+    final own = r.ownNumber == 0
+        ? null
+        : r.ownPart ??
+            (root != null && r.ownNumber == identity.renewalRootNumber
+                ? renewalPart(root, identity.foundingEd25519Pk, founding)
+                : null);
+    return (own: own, peer: r.peer?.value);
+  }
+
+  /// The pair [hex] is anchored: its renewal from the bundle hangs on it
+  /// (`pairRenewalRestore`) — `K_AB` is the one the contact forms.
+  void _renewalRestore(mycelium.Mailbox p, String hex) {
+    final r = _renewalsWaiting.remove(hex);
+    if (r == null) return;
+    final ok = p.pairRenewalRestore(
+        hex,
+        (
+          ownNumber: r.ownNumber,
+          ownPart: r.ownPart,
+          peer: r.peer,
+          switching: r.switching,
+          previousOwn: r.previousOwn,
+        ),
+        root: identity.renewalRoot,
+        rootNumber: identity.renewalRootNumber);
+    _log.info('Rescue bundle: renewal of ${_short8(hex)} '
+        '${ok ? "restored (own ${r.ownNumber}, peer ${r.peer?.number ?? 0})" : "NOT restored"} '
+        '(§4.3, §13.3.2)');
+  }
+
   // ── The content (§13.3.2, format 4) ────────────────────────────────────
 
   /// Builds the rescue bundle of this identity — unsealed.
@@ -154,6 +262,7 @@ extension RecoveryBundleOps on CleonaService {
         blocked: c.status == 'blocked',
         pairRandom: k?.pairRandom ?? waiting?.pairRandom,
         neighbours: k != null ? held(k.neighbours) : waiting?.neighbours ?? const [],
+        renewal: _renewalOut(p, hex), // §13.3.2, D-161
       ));
     }
     for (final hex in _deletedContacts) {
@@ -170,19 +279,14 @@ extension RecoveryBundleOps on CleonaService {
       ));
     }
 
-    final groups = <BundleGroup>[
-      for (final g in _groups.values)
-        BundleGroup(
-          groupId: hexToBytes(g.groupIdHex),
-          name: g.name,
-          channel: false,
-          members: <BundleGroupMember>[
-            for (final m in g.members.values)
-              BundleGroupMember(
-                  userId: hexToBytes(m.nodeIdHex), role: m.role)
-          ],
-        ),
-    ];
+    // §13.3.2 (format 6, D-150): groups and channels with the state they are
+    // set up again with, and the co-members who are not contacts
+    // (`cleona_service_recovery_groups.dart`).
+    final groups = _recoveryBundleGroups();
+    final coMembers = _recoveryBundleCoMembers({
+      for (final g in groups)
+        if (!g.isPublic) bytesToHex(g.groupId)
+    });
 
     // THE INVITATION LINE (§13.3.3 "closes K-7", §15.3.3).
     final book = inviteLedger;
@@ -215,11 +319,20 @@ extension RecoveryBundleOps on CleonaService {
       inviteGeneration: book.generation,
       inviteHighwater: book.highwater,
       depositedAtMs: (at ?? recoveryBundleClock()).millisecondsSinceEpoch,
-      // §13.3.2 (D-39): present only while a window is open.
-      enrolmentOpenUntilMs: _enrol.window?.until?.millisecondsSinceEpoch,
+      // §13.3.2 row "lock-out link" (S449 F-KC3): kept in every bundle laid
+      // after a lock-out from the waiting device (§13.6).
+      lockOutLink: _enrol.lockOutLink,
+      // §13.3.2 row "locked-out devices" (S449 E-18/E-19): each for 1 year.
+      lockedOutDevices: _recoveryLockedOutNamed(),
       ownNeighbours: own,
       contacts: contacts,
       groups: groups,
+      coMembers: coMembers,
+      // §13.3.2 row "renewal root with the number of its rotation" (D-161).
+      renewalRoot: identity.renewalRoot,
+      renewalRootNumber: identity.renewalRootNumber,
+      // §13.3.2 row "prekey round (current state)" (format 7, D-155).
+      prekeyRound: p?.prekeyRound ?? 0,
     );
   }
 
@@ -240,8 +353,11 @@ extension RecoveryBundleOps on CleonaService {
     // bundle protects against.
     final sealed = sealBundle(
         bundleKey(seed), SodiumFFI().randomBytes(kBundleNonceBytes), clear);
-    _log.info('Recovery bundle (§13.3): ${content.contacts.length} '
-        'contact(s), ${content.groups.length} group(s), '
+    _log.info('Recovery bundle (§13.3, format $kBundleFormatVersion): '
+        '${content.contacts.length} contact(s), '
+        '${content.groups.where((g) => !g.channel).length} group(s), '
+        '${content.groups.where((g) => g.channel).length} channel(s), '
+        '${content.coMembers.length} co-member(s) who are not contacts, '
         '${content.ownNeighbours.length} own fixed neighbour(s), '
         '${clear.length} B content, ${sealed.length} B sealed');
     return sealed;
@@ -262,7 +378,7 @@ extension RecoveryBundleOps on CleonaService {
     final error = read.error;
     if (error != null) {
       _log.warn('Rescue bundle (§13.3.3): opened, but discarded — '
-          '${error.name} (format $kBundleFormatVersion expected)');
+          '${error.name} (format ${kBundleFormatsRead.join('/')} expected)');
     }
     return read.content;
   }
@@ -315,6 +431,9 @@ extension RecoveryBundleOps on CleonaService {
       _log.warn('Rescue bundle: state not readable ($e) — starts empty');
       return (last: null, holders: 0);
     }
+    // §13.2.1 (D-150): the restored co-members and the public channels to
+    // subscribe again lie in an area of their own.
+    _recoveryGroupsLoad();
     final head = rows.remove(kRecoveryBundleHeadKey);
     final former = rows.remove(kRecoveryFormerKey);
     _recoveryFormer = null;
@@ -333,6 +452,7 @@ extension RecoveryBundleOps on CleonaService {
     for (final MapEntry(:key, :value) in rows.entries) {
       try {
         _recoveryAnchors[key] = _recoveryAnchorOf(value);
+        _renewalWait(key, _bundleRenewalOf(value['r'])); // D-161
       } catch (e) {
         _log.warn('Rescue bundle: waiting contact ${_short8(key)} not '
             'readable ($e) — skipped');
@@ -368,7 +488,10 @@ extension RecoveryBundleOps on CleonaService {
       if (waiting == null) {
         store.removeEntry(kRecoveryBundleArea, hex);
       } else {
-        store.putEntry(kRecoveryBundleArea, hex, _recoveryAnchorRow(waiting));
+        store.putEntry(kRecoveryBundleArea, hex, {
+          ..._recoveryAnchorRow(waiting),
+          'r': ?_bundleRenewalJson(_renewalsWaiting[hex]), // D-161
+        });
       }
     } catch (e) {
       _log.warn('Rescue bundle: waiting contact ${_short8(hex)} not '
@@ -403,7 +526,9 @@ extension RecoveryBundleOps on CleonaService {
     if (!recoveryFormerAsks(
         at: f.at,
         now: recoveryBundleClock(),
-        waiting: _recoveryAnchors.length)) {
+        // A restored co-member (§13.2.1, D-150) lays post where the old
+        // device told it to, as a restored contact does.
+        waiting: _recoveryAnchors.length + _recoveryCoMembers.length)) {
       _recoveryFormer = null;
       _recoveryFormerSave();
       _log.info('Rescue bundle: former fixed neighbours no longer asked — '
@@ -553,6 +678,17 @@ extension RecoveryBundleOps on CleonaService {
     }
     final rk = recoveryKey(seed, index);
     var state = _recoveryStateLoad();
+    // §13.3.4 (E-19): "A device whose bundle format is newer than that of its
+    // last placement places the bundle at once, outside the 3-day cadence."
+    // Only for a placement this identity made itself (the head names one) —
+    // not for the due time counted from another own device below (D-99).
+    var formatBehind = state.last != null &&
+        _recoveryBundleFormatPlaced() < kBundleFormatVersion;
+    if (formatBehind) {
+      _log.info('Rescue bundle: the last placement has an older format than '
+          '$kBundleFormatVersion — placed at the next edge, outside the '
+          'cadence (§13.3.4)');
+    }
     // §13.3.4 (D-99): an identity created here from another own device's
     // identity list lays its first bundle when the cadence makes it due,
     // counted from the creation time the list named — not at once, which
@@ -577,11 +713,21 @@ extension RecoveryBundleOps on CleonaService {
             if ((w.pairRandom, _contacts[hex]) case (final s?, final c?))
               if (peerFoundingPk(c) case final founding?)
                 hex: (sAB: s, foundingPk: founding),
+          // §13.2.1 (D-150): a co-member who is not a contact, "registered
+          // like a restored contact's" until its first envelope.
+          ..._recoveryCoMemberPairs(),
+        };
+    // §13.3.2 (D-161): a waiting pair's K_AB is formed with the renewal parts
+    // the bundle carried — else its codes and its tag would not hold.
+    p.recoveryParts = () => {
+          for (final MapEntry(key: hex, value: w) in p.recoveryPairsWaiting.entries)
+            hex: ?_renewalPartsWaiting(hex, w.foundingPk),
         };
     // §8.1, §9.2 (S407-R): a waiting contact's fixed neighbours as they come
     // — in its `0x23` or with its first envelope, before that envelope
     // anchors it — replace the bundle's; the anchor hands them on.
     p.recoveryNeighbours = (hex, list) {
+      if (_recoveryCoMemberNeighbours(hex, list)) return;
       final w = _recoveryAnchors[hex];
       if (w == null) return;
       _recoveryAnchors[hex] = (
@@ -600,7 +746,12 @@ extension RecoveryBundleOps on CleonaService {
     p.node.codeRoute.registerAlso(this, _recoveryFormerAsked);
     // EDGE (§8.1): the host admitted the mailbox before this attach — its
     // codes had no restored pair yet. Only while one waits.
-    if (_recoveryAnchors.isNotEmpty) p.node.codeRoute.codesChanged();
+    if (_recoveryAnchors.isNotEmpty || _recoveryCoMembers.isNotEmpty) {
+      p.node.codeRoute.codesChanged();
+    }
+    // §13.5.1 (FE-P8-1): after a restart the request is still owed to every
+    // contact that waits — once per run, after its codes are registered.
+    _recoveryBundleAskWaiting();
     final box = mycelium.BundleBox(p.node,
         keyFor: (d) => recoveryBoxKey(rk, d),
         sealed: recoveryBundleSealed,
@@ -610,6 +761,9 @@ extension RecoveryBundleOps on CleonaService {
         lastHolders: state.holders,
         onDeposited: (_, _) {
           _recoveryHeadSave();
+          // §13.3.4 (E-19): this placement carries the current format.
+          _recoveryBundleFormatSave();
+          formatBehind = false;
           // §13.7: with the highest living identity's bundle, the minimal
           // bundles of the deleted indices below it.
           unawaited(recoveryDeletedLay());
@@ -619,7 +773,8 @@ extension RecoveryBundleOps on CleonaService {
         // §13.3.4 (D-103): before a renewal, retired by a recovery? And for
         // 7 days after a takeover the former fixed neighbours first.
         retiredBy: _recoveryRetiredBy,
-        alsoNamed: _recoveryAlsoNamed);
+        alsoNamed: _recoveryAlsoNamed,
+        renewNow: () => formatBehind);
     // §13.0, D-40: the phase decides whether the box seeks, reads only, or
     // lays (`cleona_service_enrolment.dart`).
     recoveryBox = box;
@@ -704,14 +859,22 @@ extension RecoveryBundleOps on CleonaService {
     // §13.0: undecided, the bundle decides between adding and the question;
     // it is taken over only in the recovery case the user chose.
     if (enrolmentHolds(_enrol.phase)) {
-      if (_enrol.phase == EnrolmentPhase.waiting) return;
       final sealedBest = pieces.firstWhere(
           (s) => openRecoveryBundle(s)?.depositedAtMs == best.depositedAtMs);
+      // §13.0 "searches and waits": while waiting, a copy that counts more
+      // is kept for a lock-out; the request stays as laid.
+      if (_enrol.phase == EnrolmentPhase.waiting) {
+        _enrolWaitingCopy(best, sealedBest);
+        return;
+      }
       _enrolBundleFound(best, sealedBest);
       return;
     }
     box.seeking = false;
     final n = applyRecoveryBundle(best);
+    // §13.5.1: the moment the bundle was placed is the named moment of each
+    // restore request — asked when the contact is anchored again.
+    _catchUpRestoreMomentSet(best.depositedAtMs);
     _enrolRecoverySettled();
     // THE CASE IS SETTLED, SO THE MARKER EXPIRES (S382) — only the runtime
     // mirror; across a restart the third probe (contacts present) carries.
@@ -733,13 +896,17 @@ extension RecoveryBundleOps on CleonaService {
       p.node.codeRoute.codesChanged();
       // The edge of the takeover itself: ask them at once.
       unawaited(p.node.collect());
+      // §13.5.1 "Who is asked": "with a bundle at the takeover" — every
+      // waiting contact gets the signed bundle request now that its codes are
+      // registered; its bundle anchors it, and the restore request follows
+      // (FE-P8-1). Without it a contact sealing against lost one-time
+      // prekeys is never anchored and never asked.
+      _recoveryBundleAskWaiting();
     }
-    // E5-a: the holder deleted it on our receipt — the device lays a fresh
-    // one now, with everything it just took over.
-    unawaited(box.deposit());
-    // §13.6 (D-103): the recovery runs until it is completed with an
-    // Emergency Key Rotation — with nothing to wait for, at once.
-    _recoveryOpenStart(n, best.ownNeighbours);
+    // §13.6 (S449 K-2 a): the takeover is a lock-out — the Emergency Key
+    // Rotation follows at once and places the fresh bundle (§13.3.4 "At a
+    // rotation"; E5-a: the holder deleted the old one on our receipt).
+    unawaited(_recoveryLockOutRotate(box, n, best.ownNeighbours));
     onStateChanged?.call();
   }
 
@@ -751,15 +918,25 @@ extension RecoveryBundleOps on CleonaService {
   /// deletion and block marks; `s_AB` and each contact's fixed neighbours
   /// are HELD until the contact's first envelope proves its UserID (E7-b,
   /// [_recoveryAnchor]) — the bundle carries no full address (E4); and the
-  /// invitation line (only upwards).
-  ///
-  /// **NOT taken over:** the groups — `GroupInfo` needs owner, creation time
-  /// and membership epoch, two of which are not in the bundle (B-3).
+  /// invitation line (only upwards); since format 6 (D-150) the groups and
+  /// channels as they stood, the co-members who are not contacts (held until
+  /// their first envelope) and the public channels by their identifier
+  /// (`cleona_service_recovery_groups.dart`). A format-5 bundle carries no
+  /// state of a group, and none is set up from it.
   ///
   /// **ONLY SUPPLEMENTING, NEVER OVERWRITING.** An existing contact stays
   /// as it is. Returns how many contacts were newly created.
   int applyRecoveryBundle(RecoveryBundleContent content) {
     final keys = _recoveryKeysAdopt(content);
+    // §13.3.2 (D-161): the renewal root in force — the own parts of the
+    // restored pairs follow from it (§4.3).
+    final root = content.renewalRoot;
+    if (root != null && identity.renewalRoot == null) {
+      identity.renewalRootKeep(root, number: content.renewalRootNumber);
+    }
+    // §13.5.1 "One-time prekeys": the restored identity issues its batches
+    // under a round above the one in its bundle (format 5/6: above the time).
+    myceliumMailbox?.prekeyRoundRaise(above: content.prekeyRound);
     var fresh = 0;
     var deleted = 0;
     for (final c in content.contacts) {
@@ -789,6 +966,7 @@ extension RecoveryBundleOps on CleonaService {
       _contacts[hex] = info;
       _recoveryAnchors[hex] =
           (pairRandom: c.pairRandom, neighbours: c.neighbours);
+      _renewalWait(hex, c.renewal); // §13.3.2, D-161: hung on at the anchor
       // The row BEFORE the contact list: a contact that is stored without
       // its waiting row could never be anchored ([_recoveryAnchor] refuses
       // it); a row without its contact is used by nobody.
@@ -810,11 +988,9 @@ extension RecoveryBundleOps on CleonaService {
     }
     if (bookChanged) inviteStore.persistHead(book);
 
-    if (content.groups.isNotEmpty) {
-      _log.info('Rescue bundle: ${content.groups.length} group(s) lie '
-          'in the bundle and are NOT taken over — `GroupInfo` needs '
-          'owner, creation time and membership epoch (B-3). Open.');
-    }
+    // §13.2.1 (D-150): the groups and channels as they stood, the co-members
+    // who are not contacts, the public channels by their identifier.
+    _recoveryGroupsApply(content);
     _log.info('Rescue bundle: taken over — own keys '
         '${keys ? "and chain (${content.rotationChain.length} link(s))" : "unchanged (the keys of the words)"}, '
         '$fresh contact(s) waiting for their first envelope, $deleted '
@@ -828,11 +1004,21 @@ extension RecoveryBundleOps on CleonaService {
   /// keys (checked hybrid, `RotationChain.holds`); the running mailbox takes
   /// the keys over in the same step (`MailboxRotation.identityRotate`).
   /// `false`: nothing to adopt, or refused (named).
+  ///
+  /// Without a chain — or with the words' signing keys — the KEM generation
+  /// of the bundle is taken all the same ([_recoveryKemAdopt]): a routine
+  /// rotation (§4.5.4) lays no chain link, and its keys are random.
   bool _recoveryKeysAdopt(RecoveryBundleContent c) {
-    if (c.rotationChain.isEmpty) return false;
+    if (c.rotationChain.isEmpty) {
+      _recoveryKemAdopt(c);
+      return false;
+    }
     if (c.ed25519SecretKey.length != 64) return false;
     final ed = Uint8List.fromList(Uint8List.sublistView(c.ed25519SecretKey, 32));
-    if (constantTimeEquals(ed, identity.ed25519PublicKey)) return false;
+    if (constantTimeEquals(ed, identity.ed25519PublicKey)) {
+      _recoveryKemAdopt(c);
+      return false;
+    }
     if (identity.hasRotated) {
       _log.warn('Rescue bundle: this device already carries a rotation chain '
           '— the bundle\'s keys are NOT written over it');
@@ -894,19 +1080,24 @@ extension RecoveryBundleOps on CleonaService {
   /// the contact's, and the mailbox learns it with the `s_AB` and fixed
   /// neighbours from the bundle — `K_AB`, the codes and step 3 are back
   /// (§4.3, §8.1). `false`: not a waiting contact, or refused (named).
-  bool _recoveryAnchor(ContactInfo c, mycelium.Address from) {
+  ///
+  /// [by]: what proved the address — the first envelope, or the contact's
+  /// signed bundle answering the signed bundle request (§15.1, S436 E-9,
+  /// [_recoveryBundleAskOnce]).
+  bool _recoveryAnchor(ContactInfo c, mycelium.Address from,
+      {String by = 'first envelope'}) {
     final hex = bytesToHex(c.nodeId);
     final waiting = _recoveryAnchors[hex];
     if (waiting == null) return false;
     final founding = from.chain.founding?.ed25519Pk ?? from.ed25519Pk;
     final held = peerFoundingPk(c);
     if (held == null || !constantTimeEquals(held, founding)) {
-      _log.warn('Rescue bundle: envelope of ${hex.substring(0, 8)} does not '
+      _log.warn('Rescue bundle: $by of ${hex.substring(0, 8)} does not '
           'carry the founding key the bundle named — not anchored');
       return false;
     }
     if (!_setContactTrustAnchor(c, hex, from.ed25519Pk, from.mlDsaPk,
-        source: 'recovery bundle, first envelope')) {
+        source: 'recovery bundle, $by')) {
       return false;
     }
     c.x25519Pk = from.x25519Pk;
@@ -922,6 +1113,7 @@ extension RecoveryBundleOps on CleonaService {
             for (final n in waiting.neighbours) CardAddress(n.ip, n.port)
           ],
           displayName: c.displayName);
+      _renewalRestore(p, hex); // §4.3, §13.3.2 (D-161): the same K_AB
       p.node.codeRoute.codesChanged(); // EDGE (§8.1): the pair's codes
       p.host.contactSeatsEdge(); // §5.2: it may take a fixed seat again
     }
@@ -929,14 +1121,136 @@ extension RecoveryBundleOps on CleonaService {
     // in between names a contact that is anchored already and is harmless.
     _saveContacts();
     _recoveryAnchorSave(hex);
-    _log.event('Rescue bundle: contact ${hex.substring(0, 8)} anchored by its '
-        'first envelope (E7-b) — s_AB ${waiting.pairRandom == null ? "none" : "from the bundle"}, '
-        '${waiting.neighbours.length} fixed neighbour(s)');
-    // §13.6 F-1 = A: the last restored contact back completes the recovery.
-    // Not in the stack of the envelope that anchored it.
-    if (_recoveryAnchors.isEmpty && _enrol.recoveryOpen) {
-      unawaited(Future(_recoveryCompleteIfAllBack));
+    // §9.3 (S449): what was written to it while it waited rested in the
+    // parking compartment ([_recoveryRestsForAnchor]); with its address it
+    // goes to the mailbox now, whose history sends it again at the edges —
+    // after the capability notice owed before the first delivery (§16.2.5),
+    // which was not parked. Not in the stack of the envelope that anchored
+    // it.
+    if (localOutbox.entries.any((e) => e.recipientUserId.hex == hex)) {
+      unawaited(Future(() async {
+        await _capabilityNoticeFirst(c.nodeId, proto.MessageType.MT_TEXT, null);
+        if (myceliumMailbox != null) _myceliumParkedHandedOver(only: hex);
+      }));
     }
+    _log.event('Rescue bundle: contact ${hex.substring(0, 8)} anchored by its '
+        '$by (E7-b) — s_AB ${waiting.pairRandom == null ? "none" : "from the bundle"}, '
+        '${waiting.neighbours.length} fixed neighbour(s)');
+    // §13.5.1 "with a bundle": the pair is back — the history is asked.
+    _catchUpRestoreAfterAnchor(hex);
     return true;
   }
+
+  /// §13.3.2 "current User-KEM-SK": "rotated KEM keys are random and not
+  /// seed-derivable (§4.5, E-44) — without this entry, ciphertexts from the
+  /// offline period would be unreadable." The KEM generation of the bundle
+  /// becomes the current one when it differs from the one held; the held one
+  /// (the words' keys) becomes the ONE previous generation — what a routine
+  /// rotation does (`adoptKemGeneration`, §4.5.4). The running mailbox takes
+  /// it in the same step, as at a rotation (`keyChange`), so that every
+  /// envelope from now on carries it. Measured S445 E-7:
+  /// `smoke_recovery_bundle_kem_rotation.dart` 5a/5a' red before this.
+  void _recoveryKemAdopt(RecoveryBundleContent c) {
+    if (c.mlKemSecretKey.length != OqsFFI.mlKemSecretKeyLength ||
+        c.x25519SecretKey.length != 32) {
+      return;
+    }
+    if (constantTimeEquals(c.mlKemSecretKey, identity.mlKemSecretKey)) return;
+    try {
+      identity.adoptKemGeneration(
+        x25519Pk: SodiumFFI().x25519ScalarMult(c.x25519SecretKey, _kX25519Base),
+        x25519Sk: c.x25519SecretKey,
+        mlKemPk: Uint8List.fromList(c.mlKemSecretKey.sublist(_kMlKemEkOffset,
+            _kMlKemEkOffset + OqsFFI.mlKemPublicKeyLength)),
+        mlKemSk: c.mlKemSecretKey,
+        at: DateTime.fromMillisecondsSinceEpoch(c.depositedAtMs),
+      );
+    } on Object catch (e) {
+      _log.warn('Rescue bundle: KEM generation NOT adopted — $e');
+      return;
+    }
+    myceliumMailbox?.keyChange((
+      x25519Pk: identity.x25519PublicKey,
+      x25519Sk: identity.x25519SecretKey,
+      mlKemPk: identity.mlKemPublicKey,
+      mlKemSk: identity.mlKemSecretKey,
+    ), now: identity.keyRotatedAt);
+    _log.info('Rescue bundle: KEM generation of the bundle adopted (§13.3.2) '
+        '— the words\' keys are the previous generation');
+  }
+
+  /// §15.1 "Two forms of the bundle request" (owner S436 E-9): a restored
+  /// contact that waits for its anchor has no KEM key, so nothing can be
+  /// sealed to it (§13.3.2). At the first sending attempt to it the device
+  /// asks it once for its bundle with the signed request; the signed bundle
+  /// that comes back anchors it as its first envelope would ([_recoveryAnchor]).
+  /// Once per contact and run: no timer, no repeat (§5.4, D-44) — a lost
+  /// request leaves the anchor to the contact's first envelope (§13.2.1).
+  /// The moment is the norm's: §13.5.1 asks every restored contact "with a
+  /// bundle at the takeover" ([_recoveryBundleAskWaiting], and again after a
+  /// restart while it waits); a sending attempt asks too, should that one
+  /// not have gone out.
+  ///
+  /// A restored co-member who is no contact is asked the same way (§13.2.1
+  /// N-FD-1, S450 E-1: "or from its key bundle answering the signed bundle
+  /// request (§15.1), asked as for a contact"): under its pair's code to its
+  /// fixed neighbours from the bundle; its signed bundle anchors it as its
+  /// first envelope would ([RecoveryGroupOps._recoveryCoMemberAnchor]). Without
+  /// it a co-member that held one-time prekeys of the lost device seals every
+  /// new envelope against them and is never anchored (F-DAVE, D-155).
+  void _recoveryBundleAskOnce(String hex) {
+    final waiting = _recoveryAnchors[hex];
+    final c = _contacts[hex];
+    final co = waiting == null ? _recoveryCoMembers[hex] : null;
+    final p = myceliumMailbox;
+    if (p == null || ((waiting == null || c == null) && co == null)) return;
+    if (!(_bundleAsked[this] ??= <String>{}).add(hex)) return;
+    final neighbours = [
+      for (final n in waiting?.neighbours ?? co!.neighbours)
+        CardAddress(n.ip, n.port)
+    ];
+    final sent = p.recoveryBundleAsk(hex, neighbours, (from) {
+      final anchored = c != null && waiting != null
+          ? _recoveryAnchor(c, from, by: 'signed bundle')
+          : _recoveryCoMemberAnchor(hex, from, by: 'signed bundle');
+      if (anchored) onStateChanged?.call();
+    });
+    _log.info('Rescue bundle: signed bundle request to '
+        '${co == null ? "" : "co-member "}${_short8(hex)} '
+        '${sent ? "asked (sent, or held until the first own fixed neighbour)" : "not sent (no waiting pair or no fixed neighbour)"}');
+  }
+
+  /// §13.5.1 "with a bundle at the takeover" (FE-P8-1): every restored
+  /// contact and every restored co-member who is no contact (§13.2.1
+  /// N-FD-1) still waiting for its anchor is asked once — no timer, no
+  /// repeat ([_recoveryBundleAskOnce] keeps the once per run).
+  void _recoveryBundleAskWaiting() {
+    for (final hex in [
+      ..._recoveryAnchors.keys,
+      ..._recoveryCoMembers.keys,
+    ]) {
+      _recoveryBundleAskOnce(hex);
+    }
+  }
+
+  /// §9.3 × §13.2.1 (S449): does a message of [type] to [hex] rest until the
+  /// contact is anchored, instead of failing for lack of its keys? Only for a
+  /// restored contact that waits for its anchor: it holds no address yet, so
+  /// "the recipient holds no address" — the message "rests in the sender's
+  /// history". Not a file ("A file keeps its own rule (§9.4)"), not a call
+  /// signal (§17.2), not an ephemeral message (§9.2), not V3 infrastructure,
+  /// and not the capability notice: it goes in the signed form before the
+  /// first delivery (§16.2.5, D-161) — at the anchor, ahead of what rested
+  /// ([_recoveryAnchor]); parked it would count as sent and leave unsigned.
+  bool _recoveryRestsForAnchor(String hex, proto.MessageType type) =>
+      _recoveryAnchors.containsKey(hex) &&
+      type != proto.MessageType.MT_CAPABILITY_NOTICE &&
+      !_kFileTypes.contains(type) &&
+      !_kCallSignalTypes.contains(type) &&
+      !CleonaService.kEphemeralTypes.contains(type) &&
+      !kOffDeliveryTypes.contains(type);
 }
+
+/// The restored contacts asked for their bundle in this run (identifier hex)
+/// — [RecoveryBundleOps._recoveryBundleAskOnce].
+final Expando<Set<String>> _bundleAsked = Expando('signed bundle requests');

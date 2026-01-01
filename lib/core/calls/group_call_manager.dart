@@ -10,7 +10,6 @@ import 'package:cleona/core/calls/collaboration/call_file_manager.dart';
 import 'package:cleona/core/calls/collaboration/screen_share_manager.dart';
 import 'package:cleona/core/calls/media_relay.dart';
 import 'package:cleona/core/calls/rtt_measurement.dart';
-import 'package:cleona/core/crypto/oqs_ffi.dart';
 import 'package:cleona/core/calls/upload_probe.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/calls/punch_window.dart';
@@ -19,9 +18,12 @@ import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/util/hex.dart' show bytesToHex, hexToBytes;
 import 'package:cleona/core/calls/call_arbitration.dart';
 import 'package:cleona/core/calls/call_consent.dart';
+import 'package:cleona/core/calls/call_kem.dart';
 import 'package:cleona/core/calls/call_manager.dart' show CallManager;
 import 'package:cleona/core/calls/call_control_frame.dart';
 import 'package:cleona/core/calls/group_media_frame.dart';
+import 'package:cleona/core/calls/video_fragments.dart'
+    show kVideoMaxFragments, splitVideoFrame;
 import 'package:cleona/core/calls/group_media_admission.dart';
 import 'package:cleona/core/calls/group_call_broker.dart';
 import 'package:cleona/core/calls/group_call_crystal.dart';
@@ -84,8 +86,8 @@ enum GroupCallTopology {
 ///     carrier for them […] as long as the group topology is open (§17.5,
 ///     C-9/C-10/C-11, K31-3)." That was true and was the reason why
 ///     nobody except the initiator entered the forwarding tree.
-///     §17.1.1 gives Plane D the fourth frame kind, and §17.7 closed K31-3
-///     on 05.09.2026; the topology is no longer open
+///     §17.1.1 gives Plane D the fourth frame kind, and §17.7 settled the
+///     topology on 05.09.2026; it is no longer open
 ///     but normative.
 ///
 ///     ADDED S378: MEMBERSHIP, unaffected by this, has run since
@@ -664,37 +666,96 @@ class GroupCallManager {
 
   // ── Video Frame Routing ──────────────────────────────────────────────
 
+  /// Payload room of one group video fragment: the video class
+  /// (`DFrameKind.video`, 1157 B) less the group media header.
+  static final int groupVideoFragmentCapacity =
+      DFrameKind.video.frameClass.payloadCapacity - kGroupMediaHeaderSize;
+
   /// Send own video frame via the overlay tree.
+  ///
+  /// **Split to the class (§17.1, S442 GV-3).** A whole frame does not fit
+  /// into one D frame (a medium delta frame is ~3.4 kB, a keyframe ~16.7 kB,
+  /// `video_fragments.dart`); until S442 this path packed the whole frame
+  /// and Plane D refused it as `tooLarge`, so no group video ever left a
+  /// device. The same split as the 1:1 path ([splitVideoFrame]); every
+  /// fragment is its own group media frame with the sender header, so the
+  /// tree and the broker forward fragments like any other frame, and the
+  /// receiver ([GroupVideoReceiver]) puts them back together per sender.
   void sendGroupVideoFrame(Uint8List serializedVideoFrame) {
     final session = _currentGroupCall;
     if (session == null || session.state != GroupCallState.inCall) return;
 
+    final fragments =
+        splitVideoFrame(serializedVideoFrame, groupVideoFragmentCapacity);
+    if (fragments.isEmpty) {
+      if (!session.videoSplitFailureLogged) {
+        session.videoSplitFailureLogged = true;
+        _log.error('Group video frame of ${serializedVideoFrame.length} B '
+            'needs more than $kVideoMaxFragments fragments — not sent. '
+            'Further failures of this call are not logged.');
+      }
+      return;
+    }
     session.videoFramesSent++;
 
-    // The same compact form as for audio. Video does fit into its
-    // class (`DFrameClass.stream`, 1157 B payload), but two formats
-    // for the same subject would be two readers and two sources of error —
-    // and the 52 B that `call_id` and `sender_node_id` cost are, for
-    // video too, the bandwidth of two additional tiles.
-    final payload = packGroupMedia(
-      session.rosterIndexOf(identity.userIdHex) ?? kUnknownSender,
-      serializedVideoFrame,
-    );
-
-    // Send to tree children via MediaRelay
-    if (session.relay != null) {
-      session.relay!.forwardFrame(Uint8List.fromList(payload),
-          proto.MessageType.MT_CALL_GROUP_VIDEO);
-    } else {
-      for (final pId in session.joinedParticipantIds) {
-        if (pId == identity.userIdHex || !_callPairAdmissible(pId)) continue;
-        _sendGroupLiveMediaFrame(
-          pId,
-          proto.MessageType.MT_CALL_GROUP_VIDEO,
-          payload,
-        );
+    // The same compact form as for audio: two formats for the same subject
+    // would be two readers and two sources of error — and the 52 B that
+    // `call_id` and `sender_node_id` cost are, for video too, the bandwidth
+    // of two additional tiles.
+    final senderIndex =
+        session.rosterIndexOf(identity.userIdHex) ?? kUnknownSender;
+    final noVideoTo = session.relay == null
+        ? _groupVideoSkips(session)
+        : const <String>{};
+    for (final fragment in fragments) {
+      final payload = packGroupMedia(senderIndex, fragment);
+      // Send to tree children via MediaRelay
+      if (session.relay != null) {
+        session.relay!.forwardFrame(Uint8List.fromList(payload),
+            proto.MessageType.MT_CALL_GROUP_VIDEO);
+      } else {
+        for (final pId in session.joinedParticipantIds) {
+          if (pId == identity.userIdHex || !_callPairAdmissible(pId)) continue;
+          if (noVideoTo.contains(pId)) continue;
+          _sendGroupLiveMediaFrame(
+            pId,
+            proto.MessageType.MT_CALL_GROUP_VIDEO,
+            payload,
+          );
+        }
       }
     }
+  }
+
+  /// Whether a participant said in a call that its device has no video
+  /// path (`CALL_MEDIA_STATE` `notSupported`; set by `CallService`, S449
+  /// E-6). Unset: every admissible participant gets our video, as before.
+  bool Function(String callIdHex, String peerHex)? peerHasNoVideoPath;
+
+  /// The participants our video does not go to in the mesh (S449 E-6): those
+  /// that said they have no video path — unless one of them is the broker of
+  /// a pair of ours (§17.7: "every own frame goes to every media pair
+  /// anyway; it passes it on"). A broker without a decoder still forwards
+  /// our picture to the other member of the pair, and that member may show
+  /// it. The tree branch (`relay`) is not filtered: a tree child forwards to
+  /// its subtree — and above the video limit (§17.7,
+  /// [maxParticipantsVideo]) no video runs on a tree anyway.
+  Set<String> _groupVideoSkips(GroupCallSession session) {
+    final noPath = peerHasNoVideoPath;
+    if (noPath == null) return const <String>{};
+    final skip = <String>{
+      for (final p in session.joinedParticipantIds)
+        if (noPath(session.callIdHex, p)) p,
+    };
+    if (skip.isEmpty) return skip;
+    final broker = session.broker;
+    if (broker != null) {
+      for (final p in session.participants.keys) {
+        final b = broker.bindingOf(p);
+        if (b != null) skip.remove(b.brokerHex);
+      }
+    }
+    return skip;
   }
 
   // ── Leave / End ─────────────────────────────────────────────────────
@@ -1252,9 +1313,10 @@ class GroupCallManager {
       return;
     }
     try {
-      final kem = OqsFFI().mlKemEncapsulate(pk);
+      final kem = encapsulateCallKem(pk);
       session.ownKemSecretFor[participantUserHex] = kem.sharedSecret;
       session.ownKemCtFor[participantUserHex] = kem.ciphertext;
+      session.ownKemKeyIdFor[participantUserHex] = kem.keyId;
     } catch (e) {
       _log.warn('Plane D: ML-KEM encapsulation to '
           '${participantUserHex.substring(0, 8)} failed: $e — the '
@@ -1398,7 +1460,9 @@ class GroupCallManager {
       if (!out.carried) {
         _log.error('Layer D does not carry for '
             '${participantHex.substring(0, 8)}: ${out.refusal} '
-            '(${out.packetsSent} probes / ${out.bytesSent} B)');
+            '(${out.packetsSent} probes / ${out.bytesSent} B, '
+            '${out.framesNotOpened} frames with our cookie did not open '
+            'under call_key)');
         // "contacts whose address pair does not carry" — a pair for a
         // broker (§17.7).
         _pairDecided(session, participantHex, MediaPairState.none);
@@ -1491,7 +1555,11 @@ class GroupCallManager {
           ..dEphX25519Pk = session.ephX25519Pk!
           ..dCookie = session.localDCookies[participantUserHex]!;
         final ct = session.ownKemCtFor[participantUserHex];
-        if (ct != null) ann.dKemCiphertext = ct;
+        if (ct != null) {
+          ann.dKemCiphertext = ct;
+          final keyId = session.ownKemKeyIdFor[participantUserHex];
+          if (keyId != null) ann.dKemKeyId = keyId;
+        }
         final candidates = await transport.localCandidatesPacked();
         if (candidates.isNotEmpty) ann.dCandidates = candidates;
       }
@@ -2468,10 +2536,15 @@ class GroupCallManager {
       if (ann.dKemCiphertext.isNotEmpty &&
           !session.peerKemSecretFor.containsKey(authedHex)) {
         try {
-          session.peerKemSecretFor[authedHex] = OqsFFI().mlKemDecapsulate(
-            Uint8List.fromList(ann.dKemCiphertext),
-            identity.mlKemSecretKey,
-          );
+          // With the key the participant names (S442 V-1, §4.5.4).
+          session.peerKemSecretFor[authedHex] = decapsulateCallKem(
+            identity: identity,
+            ciphertext: Uint8List.fromList(ann.dKemCiphertext),
+            keyId: ann.dKemKeyId,
+            peer: authedHex.substring(0, 8),
+            info: _log.info,
+            warn: _log.warn,
+          ).secret;
         } catch (e) {
           // Named, not silent: the pair key then comes into being without
           // our receive share — and thus deviates from the result of the
@@ -2826,7 +2899,8 @@ class GroupCallManager {
   /// rides on `DFrameClass.stream` with 1157 B payload.
   ///
   /// The addition that used to be here, "the group topology is open
-  /// anyway (§17.5, K31-3)", has been dropped — §17.7 closed K31-3 on 05.09.2026.
+  /// anyway (§17.5)", has been dropped — §17.7 settled the topology on
+  /// 05.09.2026.
   void _sendGroupLiveMediaFrame(
     String participantHex,
     proto.MessageType type,

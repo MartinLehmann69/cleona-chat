@@ -54,6 +54,11 @@ class ChannelKeeper {
   /// request hex → the values a question proved, for its fetch.
   final Map<String, Set<String>> _passes = {};
 
+  /// request hex → the hashes being handed out under it, from the arrival of
+  /// a fetch until its `0x67` has gone — kept against a repeat (§16.2.5
+  /// step 4, §20.2): at most [kPassesAtMost] requests, the oldest gives way.
+  final Map<String, Set<String>> _handing = {};
+
   /// Counters for probes and the network statistics (§25).
   int taken = 0, refused = 0, handedOut = 0;
 
@@ -101,25 +106,42 @@ class ChannelKeeper {
   void onHold(Uint8List p, CardAddress from) {
     final h = w.holdRead(p);
     if (h == null) return; // unparseable: no answer (§11.6)
-    void answer(w.HeldVerdict v) {
+    void answer(w.HeldVerdict v, [String? why]) {
       if (v == w.HeldVerdict.held) {
         taken++;
       } else {
         refused++;
+        // Measurement S447 K-1 (no behaviour): every refusal with its reason.
+        report?.call('channel keeper: hold from $from under '
+            '${hexOf(h.value).substring(0, 8)} refused — ${v.name}'
+            '${why == null ? '' : ' ($why)'}');
       }
       send(w.held(h.request, v), from);
     }
 
-    if (!allowed()) return answer(w.HeldVerdict.noKeeper);
+    if (!allowed()) return answer(w.HeldVerdict.noKeeper, 'keeps false');
     _expire();
     final head = EntryHead.of(h.entry);
+    // The checks of the condition below, in its order — for the reason only.
+    String? bad() {
+      if (head == null) return 'entry head unreadable';
+      if (!_eq(channelValue(h.collectPk, h.generationPk), h.value)) {
+        return 'value does not match its keys';
+      }
+      if (!certificateHolds(h.generationPk, head.generation, head.generationId,
+          h.authorPk, h.certificate)) {
+        return 'certificate does not hold';
+      }
+      return 'signature names none of ${ownAddresses().length} own address(es)';
+    }
+
     if (head == null ||
         !_eq(channelValue(h.collectPk, h.generationPk), h.value) ||
         !certificateHolds(h.generationPk, head.generation, head.generationId,
             h.authorPk, h.certificate) ||
         !_forMe((a) =>
             verifies(w.holdSigned(h.value, h.entry, a), h.signature, h.authorPk))) {
-      return answer(w.HeldVerdict.invalid);
+      return answer(w.HeldVerdict.invalid, bad());
     }
     final key = hexOf(h.value);
     final list = _values[key];
@@ -128,9 +150,11 @@ class ChannelKeeper {
       return answer(w.HeldVerdict.held); // kept already (§8.2: acknowledged)
     }
     if (list == null) {
-      if (h.proof == null) return answer(w.HeldVerdict.proofWanted);
+      if (h.proof == null) {
+        return answer(w.HeldVerdict.proofWanted, 'first under the value');
+      }
       if (!channelProofHolds(h.value, h.proof!)) {
-        return answer(w.HeldVerdict.invalid);
+        return answer(w.HeldVerdict.invalid, 'proof of work does not hold');
       }
     }
     final author = hexOf(h.authorPk);
@@ -143,7 +167,7 @@ class ChannelKeeper {
       return answer(w.HeldVerdict.full);
     }
     if (bytes + h.entry.length > kKeeperBytesAtMost) {
-      return answer(w.HeldVerdict.noKeeper);
+      return answer(w.HeldVerdict.noKeeper, 'no room');
     }
     (_values[key] ??= []).add(KeptEntry(
         value: h.value, authorPk: h.authorPk, entry: h.entry, at: now()));
@@ -195,31 +219,56 @@ class ChannelKeeper {
   /// `0x65`: hands out each asked entry (`0x66`) under the flow of §11.3 —
   /// an entry of several parts waits for the end of the one before it,
   /// single parts do not wait — and closes with the number (`0x67`).
+  ///
+  /// A repeated fetch is not served twice (§16.2.5 step 4, D-157): a fetch
+  /// under a request whose hand-out still runs is handed out only for the
+  /// hashes not already running under it; when none remain nothing is sent —
+  /// the running hand-out, under the same request, answers the repeat too.
   Future<void> onFetch(Uint8List p, CardAddress from) async {
     final f = w.fetchRead(p);
     if (f == null) return;
-    final values = _passes[hexOf(f.request)];
+    final rk = hexOf(f.request);
+    final values = _passes[rk];
     if (values == null || !allowed()) {
       send(w.end(f.request, 0, nothingHere: true), from);
       return;
     }
+    final running = _handing[rk];
+    final asked = [
+      for (final h in f.hashes)
+        if (!(running?.contains(hexOf(h)) ?? false)) h
+    ];
+    if (running != null && asked.isEmpty) return;
+    final mine = {for (final h in asked) hexOf(h)};
+    final held = (_handing[rk] ??= <String>{})..addAll(mine);
+    while (_handing.length > kPassesAtMost) {
+      _handing.remove(_handing.keys.first);
+    }
     var n = 0;
-    for (final hash in f.hashes) {
-      KeptEntry? e;
-      for (final v in values) {
-        e ??= _values[v]?.where((x) => _eq(x.hash, hash)).firstOrNull;
+    try {
+      for (final hash in asked) {
+        KeptEntry? e;
+        for (final v in values) {
+          e ??= _values[v]?.where((x) => _eq(x.hash, hash)).firstOrNull;
+        }
+        if (e == null) continue;
+        final packet = w.entryPacket(f.request, e.value, e.entry);
+        final out = send(packet, from);
+        n++;
+        handedOut++;
+        if (packet.length > kMaxPayload && out is Future) {
+          final end = await out;
+          if (end == SendEnd.unreachable || end == SendEnd.refused) break;
+        }
       }
-      if (e == null) continue;
-      final packet = w.entryPacket(f.request, e.value, e.entry);
-      final out = send(packet, from);
-      n++;
-      handedOut++;
-      if (packet.length > kMaxPayload && out is Future) {
-        final end = await out;
-        if (end == SendEnd.unreachable || end == SendEnd.refused) break;
+      send(w.end(f.request, n), from);
+    } finally {
+      // Only the own set: after giving way the request may run anew.
+      if (identical(_handing[rk], held)) {
+        held.removeAll(mine);
+        if (held.isEmpty) _handing.remove(rk);
       }
     }
-    send(w.end(f.request, n), from);
   }
 }
 

@@ -158,6 +158,11 @@ class Board {
   bool get reachableProven =>
       _mappingProven() || (_passive?.proven ?? false);
 
+  /// The two parts of [reachableProven], for the keeper's measurement line
+  /// (S447 K-1, `host_channel.dart`) — read only.
+  bool get mappingProven => _mappingProven();
+  bool get passiveProven => _passive?.proven ?? false;
+
   /// A new edge: every neighbour may be asked once again.
   void edgeStarts() => _asked.clear();
 

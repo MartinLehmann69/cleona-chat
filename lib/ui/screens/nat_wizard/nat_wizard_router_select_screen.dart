@@ -40,6 +40,7 @@ class _NatWizardRouterSelectScreenState
     deeplinkPath: null,
     stepsI18nKey: 'nat_wizard_steps_generic',
     notesI18nKey: 'nat_wizard_notes_generic',
+    ipv6StepsI18nKey: 'nat_wizard_ipv6_steps_generic',
   );
 
   RouterDbEntry? _selected;

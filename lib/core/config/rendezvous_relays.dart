@@ -1,7 +1,24 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../rendezvous/nostr_provider.dart' show kDefaultNostrRelays;
+/// Default relay set (S119 C2, verified via scripts/verify_nostr_relays.dart
+/// on 2026-07-03). Non-empty intersection with the pre-C2 list (damus.io,
+/// nos.lol, snort.social) is MANDATORY — deployed peers publish to the old
+/// defaults, and a fresh install must query at least some common relays.
+/// Removed: nostr.wine (write-restricted paid relay — publishes rejected),
+/// relay.nostr.band (connect timeouts, field log + verification script).
+///
+/// S438 (inventory W3 C3): moved here from `rendezvous/nostr_provider.dart`,
+/// whose relay client had no caller left; the list was its only living part.
+const List<String> kDefaultNostrRelays = [
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.snort.social',
+  'wss://relay.primal.net',
+  'wss://offchain.pub',
+  'wss://nostr.mom',
+  'wss://nostr.oxtr.dev',
+];
 
 /// Where the relay list of the external rendezvous (§11.3 stage A) comes from.
 ///
@@ -18,8 +35,8 @@ import '../rendezvous/nostr_provider.dart' show kDefaultNostrRelays;
 /// code, and `v41_attach.dart` built `NostrProvider()` without argument —
 /// there was no way to change it except a new build. For a list whose
 /// entries can fail, become paid or be blocked (two have already been
-/// removed for exactly these reasons, see the header of
-/// `nostr_provider.dart`), that is the wrong change interval.
+/// removed for exactly these reasons, see [kDefaultNostrRelays]), that is
+/// the wrong change interval.
 ///
 /// ── THE ORDER ───────────────────────────────────────────────────
 ///

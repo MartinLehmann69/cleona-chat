@@ -22,10 +22,6 @@ class CalendarProtocolService {
   final CalendarManager calendarManager;
   late final CLogger _log;
 
-  // ── State ─────────────────────────────────────────────────────────
-  final Map<String, List<FreeBusyBlockResult>> freeBusyResults = {};
-  final Map<String, void Function(List<FreeBusyBlockResult>)> freeBusyCallbacks = {};
-
   // ── Callbacks (wired from CleonaService) ──────────────────────────
   void Function(String senderHex, String eventIdHex, String title)? onCalendarInviteReceived;
   void Function(String eventIdHex, String senderHex, RsvpStatus status)? onCalendarRsvpReceived;
@@ -279,31 +275,6 @@ class CalendarProtocolService {
     _log.info('Sent CALENDAR_DELETE for $eventIdHex');
   }
 
-  Future<String> sendFreeBusyRequest(String contactNodeIdHex, int queryStart, int queryEnd) async {
-    if (_ctx.reducedMode) {
-      _log.warn('sendFreeBusyRequest blocked: reducedMode active');
-      return '';
-    }
-    final requestIdBytes = SodiumFFI().randomBytes(16);
-    final requestIdHex = bytesToHex(requestIdBytes);
-
-    final req = proto.FreeBusyRequestMsg()
-      ..queryStart = Int64(queryStart)
-      ..queryEnd = Int64(queryEnd)
-      ..requestId = requestIdBytes;
-
-    await _ctx.sendEncryptedPayload(
-      hexToBytes(contactNodeIdHex),
-      proto.MessageType.MT_FREE_BUSY_REQUEST,
-      req.writeToBuffer(),
-    );
-
-    _log.info('Sent FREE_BUSY_REQUEST to ${contactNodeIdHex.substring(0, 8)} '
-        '(${DateTime.fromMillisecondsSinceEpoch(queryStart)} – '
-        '${DateTime.fromMillisecondsSinceEpoch(queryEnd)})');
-    return requestIdHex;
-  }
-
   // ── V3 Application Frame Handlers ────────────────────────────────
 
   void handleCalendarInvite(HarvestEvent harvest) {
@@ -534,77 +505,6 @@ class CalendarProtocolService {
       _ctx.notifyStateChanged();
     } catch (e) {
       _log.warn('handleCalendarDelete: $e (sender=${_hexShort(Uint8List.fromList(harvest.senderUserId))} device=${_hexShort(harvest.senderDeviceId)})');
-    }
-  }
-
-  Future<void> handleFreeBusyRequest(HarvestEvent harvest) async {
-    try {
-      final req = proto.FreeBusyRequestMsg.fromBuffer(harvest.payload);
-      final querierHex = bytesToHex(Uint8List.fromList(harvest.senderUserId));
-      final requestIdBytes = Uint8List.fromList(req.requestId);
-
-      if (_ctx.contacts[querierHex]?.status != 'accepted') {
-        _log.debug('FREE_BUSY_REQUEST from non-contact ${querierHex.substring(0, 8)}, ignoring');
-        return;
-      }
-
-      final blocks = calendarManager.generateFreeBusyResponse(
-        queryStart: req.queryStart.toInt(),
-        queryEnd: req.queryEnd.toInt(),
-        querierNodeIdHex: querierHex,
-      );
-
-      final response = proto.FreeBusyResponseMsg()
-        ..requestId = requestIdBytes;
-      for (final block in blocks) {
-        response.blocks.add(proto.FreeBusyBlock()
-          ..start = Int64(block.start)
-          ..end = Int64(block.end)
-          ..level = proto.FreeBusyLevel.valueOf(block.level.index) ?? proto.FreeBusyLevel.FB_TIME_ONLY
-          ..title = block.title ?? ''
-          ..location = block.location ?? '');
-      }
-
-      await _ctx.sendEncryptedPayload(
-        Uint8List.fromList(harvest.senderUserId),
-        proto.MessageType.MT_FREE_BUSY_RESPONSE,
-        response.writeToBuffer(),
-      );
-
-      _log.info('Sent FREE_BUSY_RESPONSE to ${querierHex.substring(0, 8)} '
-          '(${blocks.length} blocks)');
-    } catch (e) {
-      _log.warn('handleFreeBusyRequest: $e (sender=${_hexShort(Uint8List.fromList(harvest.senderUserId))} device=${_hexShort(harvest.senderDeviceId)})');
-    }
-  }
-
-  void handleFreeBusyResponse(HarvestEvent harvest) {
-    try {
-      final resp = proto.FreeBusyResponseMsg.fromBuffer(harvest.payload);
-      final requestIdHex = bytesToHex(Uint8List.fromList(resp.requestId));
-
-      final blocks = <FreeBusyBlockResult>[];
-      for (final b in resp.blocks) {
-        blocks.add(FreeBusyBlockResult(
-          start: b.start.toInt(),
-          end: b.end.toInt(),
-          level: FreeBusyLevel.values[b.level.value.clamp(0, FreeBusyLevel.values.length - 1)],
-          title: b.title.isNotEmpty ? b.title : null,
-          location: b.location.isNotEmpty ? b.location : null,
-        ));
-      }
-
-      freeBusyResults.putIfAbsent(requestIdHex, () => []).addAll(blocks);
-
-      final cb = freeBusyCallbacks[requestIdHex];
-      if (cb != null) {
-        cb(freeBusyResults[requestIdHex]!);
-      }
-
-      _log.info('Received FREE_BUSY_RESPONSE for $requestIdHex '
-          '(${blocks.length} blocks)');
-    } catch (e) {
-      _log.warn('handleFreeBusyResponse: $e (sender=${_hexShort(Uint8List.fromList(harvest.senderUserId))} device=${_hexShort(harvest.senderDeviceId)})');
     }
   }
 

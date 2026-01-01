@@ -62,6 +62,7 @@ import 'package:mycelium/board_node.dart' show NodeAnswer;
 import 'package:mycelium/bundle.dart' show lineBundleBuild;
 import 'package:mycelium/card.dart';
 import 'package:mycelium/card_text.dart';
+import 'package:mycelium/card_text_key.dart' show cardShowingPrekeys;
 import 'package:mycelium/host_media.dart' show bulkFamilyOpen;
 import 'package:mycelium/invitation.dart' as inv;
 import 'package:mycelium/mailbox.dart';
@@ -74,6 +75,7 @@ import 'package:mycelium/node_outside.dart' show NodeOutside;
 import 'package:mycelium/outside_address.dart' show fromOutsideReachable;
 import 'package:mycelium/own_entries.dart' show cardOwnAddresses;
 import 'package:mycelium/pair.dart' show firstContactCode;
+import 'package:mycelium/prekey_capability.dart' show MailboxPrekeys;
 
 /// §12.4: "Until such invitation data can be made, the device shows a waiting
 /// indicator — at most 30 s."
@@ -174,7 +176,8 @@ extension MailboxWayIn on Mailbox {
     final me = identity.postBox;
     final pkInv = e.box!.pk; // random per invitation (E-A4)
     final bundle = lineBundleBuild(me.address, e.kem!.mlKemPk);
-    return asInvitationLine(card, pkInv, bundle,
+    // §15.6 (U-0 P7): `.p` only while this identity shows the capability.
+    return asInvitationLine(cardShowingPrekeys(card, prekeysOwn), pkInv, bundle,
         me.signEd25519(lineSignedData(card, pkInv, bundle)),
         chain: me.address.chain.toWire());
   }

@@ -27,7 +27,9 @@
 //     (`ServicesBinding.createBinaryMessenger`) for every platform message.
 // What the framework does report — a failed call on the channel, with the
 // method in its context — is logged by `flutter_error_route.dart` together
-// with the focus at that moment.
+// with the focus at that moment. Since owner decision S456 E-2 the channel
+// itself is logged too, on beta desktop builds only, through the third way
+// above: `text_input_channel_trace.dart` hands every message on unchanged.
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -175,5 +177,88 @@ class KeyTrace {
           '${describeFocusNode(FocusManager.instance.primaryFocus)}');
     }
     return false;
+  }
+}
+
+/// S435 E-11 measurement M-1 (00w.05: on Windows one word field of the
+/// restore screen stays empty, the engine said "no client is set"): per
+/// word field, on leaving it, ONE line with the field number, the LENGTH of
+/// its text and the number of text changes since it gained the focus —
+/// NEVER the text or any part of it (the words are the seed). Zero changes
+/// on an empty field: no character ever reached the field's controller.
+/// More than zero: text arrived and was removed later.
+///
+/// Text changes, not value changes: gaining the focus alone moves the
+/// selection (`EditableTextState._handleFocusChanged`), which would count
+/// one change for a field nobody typed into.
+///
+/// Beta desktop builds only (the caller decides, like [KeyTrace]); at most
+/// [budget] lines per minute. Observes only: it owns the focus nodes it
+/// hands out and nothing else; [dispose] releases them.
+class WordFieldTrace {
+  WordFieldTrace(this._write, this._controllers,
+      {required this.label, LineBudget? budget})
+      : _budget = budget ?? LineBudget(maxLines: 30) {
+    for (var i = 0; i < _controllers.length; i++) {
+      final node = FocusNode();
+      _nodes.add(node);
+      _focused.add(false);
+      _changes.add(0);
+      _lastText.add(_controllers[i].text);
+      void onText() => _onText(i);
+      void onFocus() => _onFocus(i);
+      _textListeners.add(onText);
+      _focusListeners.add(onFocus);
+      _controllers[i].addListener(onText);
+      node.addListener(onFocus);
+    }
+  }
+
+  final void Function(String line) _write;
+  final List<TextEditingController> _controllers;
+
+  /// Names the screen in the line, e.g. `restore word field`.
+  final String label;
+  final LineBudget _budget;
+  final List<FocusNode> _nodes = [];
+  final List<bool> _focused = [];
+  final List<int> _changes = [];
+  final List<String> _lastText = [];
+  final List<VoidCallback> _textListeners = [];
+  final List<VoidCallback> _focusListeners = [];
+
+  /// The focus node to hand to field [index].
+  FocusNode node(int index) => _nodes[index];
+
+  void _onText(int i) {
+    final text = _controllers[i].text;
+    if (text == _lastText[i]) return;
+    _lastText[i] = text;
+    _changes[i]++;
+  }
+
+  void _onFocus(int i) {
+    final has = _nodes[i].hasFocus;
+    if (has == _focused[i]) return;
+    _focused[i] = has;
+    if (has) {
+      _changes[i] = 0;
+      return;
+    }
+    final prefix = _budget.admit();
+    if (prefix == null) return;
+    _write('$prefix$label ${i + 1} left: text length '
+        '${_controllers[i].text.length}, text changes since focus '
+        '${_changes[i]}');
+  }
+
+  /// Removes the listeners and releases the focus nodes. Call before the
+  /// controllers are disposed.
+  void dispose() {
+    for (var i = 0; i < _nodes.length; i++) {
+      _controllers[i].removeListener(_textListeners[i]);
+      _nodes[i].removeListener(_focusListeners[i]);
+      _nodes[i].dispose();
+    }
   }
 }

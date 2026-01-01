@@ -19,38 +19,43 @@
 /// (`card_text_key.dart`), or one of its devices that set the bit in its
 /// `0x24` to this node or named its key in a `0x25` ([readsKeysAt]). The
 /// keyed list it then gets shows the same of this side, bit set even
-/// without a key. Group pairs and strangers get the old form.
+/// without a key. Group pairs and strangers get the old form. The list stamp
+/// (F10) follows the same rule (`neighbour_stamp.dart`).
 library;
 
 import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart';
+import 'package:mycelium/code_registration.dart' show RegisterPiece;
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_pair.dart' show MailboxPair;
 import 'package:mycelium/neighbour.dart' show Neighbour;
+import 'package:mycelium/neighbour_stamp.dart';
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_helpers.dart' show hexFrom;
 
 final Expando<Map<String, Uint8List>> _keys = Expando('neighbour record keys');
 final Expando<Set<String>> _reads = Expando('devices reading keyed lists');
+final Expando<Map<String, String>> _bitsTold = Expando('list bits traced');
 
-String _at(CardAddress a) => '${hexFrom(a.address)}:${a.port}';
+/// The key under which a device at [a] is kept in memory: address and port.
+String neighbourAt(CardAddress a) => '${hexFrom(a.address)}:${a.port}';
 
 extension NeighbourKeys on Node {
   Map<String, Uint8List> get _map => _keys[this] ??= {};
 
   /// The neighbour at [at] named [key] (its `0x25`).
   void recordKeyLearn(CardAddress at, Uint8List key) {
-    final old = _map[_at(at)];
+    final old = _map[neighbourAt(at)];
     if (old != null && hexFrom(old) == hexFrom(key)) return;
-    _map[_at(at)] = Uint8List.fromList(key);
+    _map[neighbourAt(at)] = Uint8List.fromList(key);
     readsKeysAt(at);
     report('record key of fixed neighbour $at: ${hexFrom(key).substring(0, 8)}');
   }
 
   /// The record key the neighbour at [at] named, or `null`.
-  Uint8List? recordKeyOf(CardAddress at) => _map[_at(at)];
+  Uint8List? recordKeyOf(CardAddress at) => _map[neighbourAt(at)];
 
   /// [a] with the record key its node named, if one is known and [a] carries
   /// none yet.
@@ -75,11 +80,18 @@ extension NeighbourKeys on Node {
   /// The device at [at] showed it reads keyed lists (its `0x24` bit, its
   /// keyed `0x25`) — in memory only, like the keys; a contact it belongs to
   /// keeps the mark ([NeighbourKeysContact.readsKeysOf]).
-  void readsKeysAt(CardAddress at) => (_reads[this] ??= {}).add(_at(at));
+  void readsKeysAt(CardAddress at) => (_reads[this] ??= {}).add(neighbourAt(at));
 
   /// Whether any of [list] showed it.
   bool readsKeysAtAny(Iterable<CardAddress> list) =>
-      list.any((a) => _reads[this]?.contains(_at(a)) ?? false);
+      list.any((a) => _reads[this]?.contains(neighbourAt(a)) ?? false);
+
+  /// What a `0x24` from [by] shows of its device: keyed lists (bit 0x80,
+  /// S407) and list stamps (bit 0x20, F10).
+  void registrationShown(CardAddress by, RegisterPiece a) {
+    if (a.readsKey) readsKeysAt(by);
+    if (a.readsStamps) readsStampsAt(by);
+  }
 
   /// [keyed] for every entry of [list].
   List<CardAddress> keyedAll(Iterable<CardAddress> list) =>
@@ -110,37 +122,37 @@ extension NeighbourKeysContact on Mailbox {
   }
 
   /// The own fixed neighbours as a message or acknowledgement to [to]
-  /// names them (§9.2), and whether with keys.
-  ({List<CardAddress> list, bool keys}) namedFor(Address to) {
+  /// names them (§9.2), whether with keys, and the list stamp for [to] —
+  /// only when [to] reads it (F10).
+  ({List<CardAddress> list, bool keys, int? stamp}) namedFor(Address to) {
     final list = ownNeighboursFor(to);
-    _traceNamed(to, list);
-    return (list: list, keys: readsKeysOf(to)); // D-92 B
+    final stamp = namedStamp(to, list); // per reader, set on a change (E-3 2a)
+    final keys = readsKeysOf(to); // D-92 B
+    final stamped = readsStampsOf(to);
+    // S452 N-3: the bits of the count byte (§9.2) for [to] — once per change.
+    final id = identifierFrom(to);
+    final bits = 'keys 0x80 ${keys ? 'on' : 'off'}, stamp 0x40 '
+        '${stamped ? 'on' : 'off'}';
+    final told = _bitsTold[this] ??= {};
+    if (told[id] != bits) {
+      told[id] = bits;
+      report?.call('TRACE list bits to ${id.substring(0, 8)}: $bits');
+    }
+    return (list: list, keys: keys, stamp: stamped ? stamp : null);
   }
 
   /// A list came from [from] in a message or acknowledgement; [keyed]: it
-  /// carried the bit.
-  void neighboursCame(Address from, List<CardAddress> list, bool keyed) {
+  /// carried the bit; [stamp]: its list stamp (F10).
+  void neighboursCame(
+      Address from, List<CardAddress> list, bool keyed, int? stamp) {
     if (keyed) readsKeysShown(from);
+    if (stamp != null) readsStampsShown(from);
     if (list.isEmpty) return;
     // S420 (71.A1): which message made a contact's list name a neighbour.
-    if (neighboursHeard(from, list)) {
+    if (neighboursHeard(from, list, stamp: stamp)) {
       report?.call('TRACE neighbours of ${identifierFrom(from).substring(0, 8)} '
-          'adopted from its message: ${list.join(', ')}');
+          'adopted from its message: ${list.join(', ')}'
+          '${stamp == null ? '' : ' (stamp $stamp)'}');
     }
   }
-
-  /// S420 (71.A1, `S420-RCA-NACHTEST3-71.md`): the list this mailbox names
-  /// to [to], logged only when it differs from the last one named to [to] —
-  /// one line per change, not per message.
-  void _traceNamed(Address to, List<CardAddress> list) {
-    final id = identifierFrom(to);
-    final shown = list.join(', ');
-    final last = (_named[this] ??= {});
-    if (last[id] == shown) return;
-    last[id] = shown;
-    report?.call('TRACE neighbours named to ${id.substring(0, 8)}: '
-        '${shown.isEmpty ? 'none' : shown}');
-  }
 }
-
-final Expando<Map<String, String>> _named = Expando('neighbour lists named');

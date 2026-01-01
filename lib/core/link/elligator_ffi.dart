@@ -1,5 +1,7 @@
 /// Dart binding to `native/cleona_link` — Elligator2 for the V4 link handshake
-/// (architecture v4 §2.6, build plan `docs/MIGRATION_V3_TO_V4_0_MYZEL.md` §4d, stage 0/2).
+/// (architecture v4_2 §4.2 "Elligator2 sourcing" and §22.4.1; architecture
+/// v4 §2.6; deleted build plan `docs/MIGRATION_V3_TO_V4_0_MYZEL.md` §4d,
+/// stage 0/2, git `e5ce37ece`).
 ///
 /// Stage 0 built the library and wired it on five platforms, but never
 /// connected it to Dart; this file closes exactly that gap and nothing

@@ -6,61 +6,76 @@
       "id": "fritzbox_7590",
       "display_name": "AVM FRITZ!Box 7590",
       "match": {
-        "manufacturer_contains": ["AVM"],
+        "manufacturer_contains": ["AVM", "FRITZ!"],
         "model_contains": ["FRITZ!Box 7590", "FRITZ Box 7590"]
       },
       "admin_url_hints": ["http://fritz.box", "http://192.168.178.1"],
       "deeplink_path": "/#freigaben",
       "steps_i18n_key": "nat_wizard_steps_fritzbox_7590",
-      "notes_i18n_key": "nat_wizard_notes_fritzbox_7590"
+      "notes_i18n_key": "nat_wizard_notes_fritzbox_7590",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_fritzbox_7590",
+      "fixed_ip_i18n_key": "nat_wizard_fixed_ip_fritzbox",
+      "upnp_hint_i18n_key": "nat_wizard_fritzbox_upnp_hint"
     },
     {
       "id": "fritzbox_7490",
       "display_name": "AVM FRITZ!Box 7490",
       "match": {
-        "manufacturer_contains": ["AVM"],
+        "manufacturer_contains": ["AVM", "FRITZ!"],
         "model_contains": ["FRITZ!Box 7490", "FRITZ Box 7490"]
       },
       "admin_url_hints": ["http://fritz.box", "http://192.168.178.1"],
       "deeplink_path": "/#freigaben",
       "steps_i18n_key": "nat_wizard_steps_fritzbox_7490",
-      "notes_i18n_key": "nat_wizard_notes_fritzbox_7490"
-    },
-    {
-      "id": "fritzbox_7530",
-      "display_name": "AVM FRITZ!Box 7530",
-      "match": {
-        "manufacturer_contains": ["AVM"],
-        "model_contains": ["FRITZ!Box 7530", "FRITZ Box 7530"]
-      },
-      "admin_url_hints": ["http://fritz.box", "http://192.168.178.1"],
-      "deeplink_path": "/#freigaben",
-      "steps_i18n_key": "nat_wizard_steps_fritzbox_7530",
-      "notes_i18n_key": "nat_wizard_notes_fritzbox_7530"
+      "notes_i18n_key": "nat_wizard_notes_fritzbox_7490",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_fritzbox_7490",
+      "fixed_ip_i18n_key": "nat_wizard_fixed_ip_fritzbox",
+      "upnp_hint_i18n_key": "nat_wizard_fritzbox_upnp_hint"
     },
     {
       "id": "fritzbox_7530_ax",
       "display_name": "AVM FRITZ!Box 7530 AX",
       "match": {
-        "manufacturer_contains": ["AVM"],
+        "manufacturer_contains": ["AVM", "FRITZ!"],
         "model_contains": ["FRITZ!Box 7530 AX", "FRITZ Box 7530 AX", "7530 AX"]
       },
       "admin_url_hints": ["http://fritz.box", "http://192.168.178.1"],
       "deeplink_path": "/#freigaben",
       "steps_i18n_key": "nat_wizard_steps_fritzbox_7530_ax",
-      "notes_i18n_key": "nat_wizard_notes_fritzbox_7530_ax"
+      "notes_i18n_key": "nat_wizard_notes_fritzbox_7530_ax",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_fritzbox_7530_ax",
+      "fixed_ip_i18n_key": "nat_wizard_fixed_ip_fritzbox",
+      "upnp_hint_i18n_key": "nat_wizard_fritzbox_upnp_hint"
+    },
+    {
+      "id": "fritzbox_7530",
+      "display_name": "AVM FRITZ!Box 7530",
+      "match": {
+        "manufacturer_contains": ["AVM", "FRITZ!"],
+        "model_contains": ["FRITZ!Box 7530", "FRITZ Box 7530"]
+      },
+      "admin_url_hints": ["http://fritz.box", "http://192.168.178.1"],
+      "deeplink_path": "/#freigaben",
+      "steps_i18n_key": "nat_wizard_steps_fritzbox_7530",
+      "notes_i18n_key": "nat_wizard_notes_fritzbox_7530",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_fritzbox_7530",
+      "fixed_ip_i18n_key": "nat_wizard_fixed_ip_fritzbox",
+      "upnp_hint_i18n_key": "nat_wizard_fritzbox_upnp_hint"
     },
     {
       "id": "fritzbox_6591",
       "display_name": "AVM FRITZ!Box 6591 Cable",
       "match": {
-        "manufacturer_contains": ["AVM"],
+        "manufacturer_contains": ["AVM", "FRITZ!"],
         "model_contains": ["FRITZ!Box 6591", "FRITZ Box 6591", "6591 Cable"]
       },
       "admin_url_hints": ["http://fritz.box", "http://192.168.178.1"],
       "deeplink_path": "/#freigaben",
       "steps_i18n_key": "nat_wizard_steps_fritzbox_6591",
-      "notes_i18n_key": "nat_wizard_notes_fritzbox_6591"
+      "notes_i18n_key": "nat_wizard_notes_fritzbox_6591",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_fritzbox_6591",
+      "fixed_ip_i18n_key": "nat_wizard_fixed_ip_fritzbox",
+      "upnp_hint_i18n_key": "nat_wizard_fritzbox_upnp_hint"
     },
     {
       "id": "speedport_smart_3",
@@ -72,7 +87,8 @@
       "admin_url_hints": ["http://speedport.ip", "http://192.168.2.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_speedport_smart_3",
-      "notes_i18n_key": "nat_wizard_notes_speedport_smart_3"
+      "notes_i18n_key": "nat_wizard_notes_speedport_smart_3",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "speedport_smart_4",
@@ -84,7 +100,8 @@
       "admin_url_hints": ["http://speedport.ip", "http://192.168.2.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_speedport_smart_4",
-      "notes_i18n_key": "nat_wizard_notes_speedport_smart_4"
+      "notes_i18n_key": "nat_wizard_notes_speedport_smart_4",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "speedport_pro",
@@ -96,7 +113,8 @@
       "admin_url_hints": ["http://speedport.ip", "http://192.168.2.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_speedport_pro",
-      "notes_i18n_key": "nat_wizard_notes_speedport_pro"
+      "notes_i18n_key": "nat_wizard_notes_speedport_pro",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "tplink_archer_c6",
@@ -108,7 +126,8 @@
       "admin_url_hints": ["http://tplinkwifi.net", "http://192.168.0.1", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_tplink_archer_c6",
-      "notes_i18n_key": "nat_wizard_notes_tplink_archer_c6"
+      "notes_i18n_key": "nat_wizard_notes_tplink_archer_c6",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "tplink_archer_c7",
@@ -120,7 +139,8 @@
       "admin_url_hints": ["http://tplinkwifi.net", "http://192.168.0.1", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_tplink_archer_c7",
-      "notes_i18n_key": "nat_wizard_notes_tplink_archer_c7"
+      "notes_i18n_key": "nat_wizard_notes_tplink_archer_c7",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "tplink_archer_ax10",
@@ -132,7 +152,8 @@
       "admin_url_hints": ["http://tplinkwifi.net", "http://192.168.0.1", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_tplink_archer_ax10",
-      "notes_i18n_key": "nat_wizard_notes_tplink_archer_ax10"
+      "notes_i18n_key": "nat_wizard_notes_tplink_archer_ax10",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "tplink_archer_ax50",
@@ -144,7 +165,8 @@
       "admin_url_hints": ["http://tplinkwifi.net", "http://192.168.0.1", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_tplink_archer_ax50",
-      "notes_i18n_key": "nat_wizard_notes_tplink_archer_ax50"
+      "notes_i18n_key": "nat_wizard_notes_tplink_archer_ax50",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "netgear_nighthawk_r7000",
@@ -156,7 +178,8 @@
       "admin_url_hints": ["http://routerlogin.net", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_netgear_nighthawk_r7000",
-      "notes_i18n_key": "nat_wizard_notes_netgear_nighthawk_r7000"
+      "notes_i18n_key": "nat_wizard_notes_netgear_nighthawk_r7000",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "netgear_nighthawk_rax20",
@@ -168,7 +191,8 @@
       "admin_url_hints": ["http://routerlogin.net", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_netgear_nighthawk_rax20",
-      "notes_i18n_key": "nat_wizard_notes_netgear_nighthawk_rax20"
+      "notes_i18n_key": "nat_wizard_notes_netgear_nighthawk_rax20",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "asus_rt_ax55",
@@ -180,7 +204,8 @@
       "admin_url_hints": ["http://router.asus.com", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_asus_rt_ax55",
-      "notes_i18n_key": "nat_wizard_notes_asus_rt_ax55"
+      "notes_i18n_key": "nat_wizard_notes_asus_rt_ax55",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_asus"
     },
     {
       "id": "asus_rt_ax58u",
@@ -192,7 +217,8 @@
       "admin_url_hints": ["http://router.asus.com", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_asus_rt_ax58u",
-      "notes_i18n_key": "nat_wizard_notes_asus_rt_ax58u"
+      "notes_i18n_key": "nat_wizard_notes_asus_rt_ax58u",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_asus"
     },
     {
       "id": "asus_rt_ax88u",
@@ -204,7 +230,8 @@
       "admin_url_hints": ["http://router.asus.com", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_asus_rt_ax88u",
-      "notes_i18n_key": "nat_wizard_notes_asus_rt_ax88u"
+      "notes_i18n_key": "nat_wizard_notes_asus_rt_ax88u",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_asus"
     },
     {
       "id": "linksys_mr8300",
@@ -216,7 +243,8 @@
       "admin_url_hints": ["http://myrouter.local", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_linksys_mr8300",
-      "notes_i18n_key": "nat_wizard_notes_linksys_mr8300"
+      "notes_i18n_key": "nat_wizard_notes_linksys_mr8300",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "linksys_mr9600",
@@ -228,7 +256,8 @@
       "admin_url_hints": ["http://myrouter.local", "http://192.168.1.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_linksys_mr9600",
-      "notes_i18n_key": "nat_wizard_notes_linksys_mr9600"
+      "notes_i18n_key": "nat_wizard_notes_linksys_mr9600",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "dg_ont_default",
@@ -240,7 +269,8 @@
       "admin_url_hints": ["http://192.168.1.1", "http://192.168.0.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_dg_ont_default",
-      "notes_i18n_key": "nat_wizard_notes_dg_ont_default"
+      "notes_i18n_key": "nat_wizard_notes_dg_ont_default",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     },
     {
       "id": "generic",
@@ -252,7 +282,8 @@
       "admin_url_hints": ["http://192.168.1.1", "http://192.168.178.1", "http://192.168.0.1"],
       "deeplink_path": null,
       "steps_i18n_key": "nat_wizard_steps_generic",
-      "notes_i18n_key": "nat_wizard_notes_generic"
+      "notes_i18n_key": "nat_wizard_notes_generic",
+      "ipv6_steps_i18n_key": "nat_wizard_ipv6_steps_generic"
     }
   ]
 }

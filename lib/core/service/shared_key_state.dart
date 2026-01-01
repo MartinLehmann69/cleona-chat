@@ -31,7 +31,42 @@ const int kCapSharedKey = 2;
 /// §16.2.2 (S407 group profile): reads a change of name, description and
 /// image of a group or private channel (`ChatConfigUpdate.profile`).
 const int kCapGroupProfile = 4;
-const int kCapsBuilt = kCapMemberList | kCapSharedKey | kCapGroupProfile;
+/// §18.1.5 (S439): keeps a full calendar copy for a contact — holders are
+/// chosen only among contacts that showed it.
+const int kCapCalendarCopy = 8;
+/// §16.2.5 steps 1 and 5, §16.3 "Posting" (S446 K8b): takes a post of a
+/// public channel signed by its certified author key alone. A 4.2.8/4.2.9
+/// device shows [kCapSharedKey] but checks every post against the identity
+/// key; in a public channel the owner serves on the shared key only a
+/// member that shows this bit too, every other one on pairwise legs.
+const int kCapPublicChannel = 16;
+/// §4.4.3, §4.5.4 "Within 4.2", §16.2.5 (D-161): signs its key changes — KEM
+/// part, day keys, batches only under a hybrid signature. Counts only from a
+/// SIGNED notice and is never cleared; it is kept by mycelium per contact and
+/// group pair (`MailboxInbound.keyChangesSignedShown`). Shown since the sender
+/// side signs (N-2 package G-B, `envelope_key_signature.dart`): to a peer with
+/// the bit its KEM generation and day keys go under a key signature, and the
+/// notice itself goes in the signed form (`_myceliumFrameSend` caller).
+const int kCapSignedKeyChanges = 64;
+/// §4.6 "Within 4.2" (U-0 P6): reads one-time prekeys — the forms with a
+/// selector and a batch behind the list (`mycelium/lib/prekey_capability.dart`).
+/// Shown by an identity with one device, and by one with more only while
+/// every other own device has sent a Type 15 (§14.3 "Capability",
+/// [capsShownBy]). 4.2.8/4.2.9 pass the bit over and never send a Type 15.
+const int kCapPrekeys = 32;
+const int kCapsBuilt = kCapMemberList |
+    kCapSharedKey |
+    kCapGroupProfile |
+    kCapCalendarCopy |
+    kCapPublicChannel |
+    kCapPrekeys |
+    kCapSignedKeyChanges;
+
+/// The bits an identity with [devices] own devices shows (§4.6 "Within
+/// 4.2", §14.3 "Capability"): bit 32 with one device, or where
+/// [everyStockSent] — every other own device has sent a Type 15.
+int capsShownBy(int devices, {bool everyStockSent = false}) =>
+    devices > 1 && !everyStockSent ? kCapsBuilt & ~kCapPrekeys : kCapsBuilt;
 
 /// Device class of the notice.
 const int kClassDesktop = 1;
@@ -238,9 +273,30 @@ class SharedKeyState {
   /// Deferred inline images: object entry hash → message id.
   final Map<String, String> objects;
 
+  /// A public channel (§16.4 "Reports", S446 K8c): message id of a post
+  /// taken → its evidence-post reference, the SHA-256 of the sealed entry
+  /// (hex, 32 B). Its first 16 bytes are the entry hash a keeper lists
+  /// (`0x64`), so a juror fetches exactly the evidence and nothing else.
+  /// Kept as long as the entry hash is in [held] — the 7 days a keeper
+  /// holds the entry.
+  final Map<String, String> postRefs;
+
   /// Own author key pairs named but not yet certified (public hex → secret
   /// hex): the one named in the acceptance or in the last post.
   final Map<String, String> authorKeys;
+
+  /// A reader of a public channel (§16.3 "A reader takes the reading
+  /// material from the entry"): the counter of the directory entry whose
+  /// reading material this state holds; `null` for a member, which receives
+  /// its keys in 1:1 deliveries.
+  int? directoryCounter;
+
+  /// The membership epoch the "back to pairwise legs" delivery named
+  /// (§16.2.5 "Size changes"). A key delivery of the same or an earlier
+  /// epoch that arrives after it — 1:1 deliveries keep no order — gives its
+  /// keys for reading but does not switch the shared key on again (S446,
+  /// smoke_large_channel section 11). `0`: none received.
+  int pairwiseEpoch;
 
   SharedKeyState({
     required this.gid,
@@ -257,7 +313,11 @@ class SharedKeyState {
     Map<String, String>? named,
     Map<String, String>? objects,
     Map<String, String>? authorKeys,
+    Map<String, String>? postRefs,
+    this.directoryCounter,
+    this.pairwiseEpoch = 0,
   })  : authorKeys = authorKeys ?? {},
+        postRefs = postRefs ?? {},
         generations = generations ?? {},
         keepers = keepers ?? [],
         served = served ?? {},
@@ -304,6 +364,11 @@ class SharedKeyState {
       held.remove(v);
       closed.remove(v);
     }
+    if (old.isNotEmpty && postRefs.isNotEmpty) {
+      final still = {for (final s in held.values) ...s};
+      postRefs.removeWhere(
+          (_, ref) => !still.contains(ref.substring(0, 2 * chain.kEntryHashLength)));
+    }
   }
 
   Map<String, dynamic> toJson() => {
@@ -321,6 +386,9 @@ class SharedKeyState {
         'named': named,
         'objects': objects,
         'authorKeys': authorKeys,
+        if (postRefs.isNotEmpty) 'pr': postRefs,
+        if (directoryCounter != null) 'dc': directoryCounter,
+        if (pairwiseEpoch != 0) 'pe': pairwiseEpoch,
       };
 
   static SharedKeyState fromJson(Map<String, dynamic> j) => SharedKeyState(
@@ -348,6 +416,9 @@ class SharedKeyState {
         named: Map<String, String>.from(j['named'] as Map? ?? {}),
         objects: Map<String, String>.from(j['objects'] as Map? ?? {}),
         authorKeys: Map<String, String>.from(j['authorKeys'] as Map? ?? {}),
+        postRefs: Map<String, String>.from(j['pr'] as Map? ?? {}),
+        directoryCounter: j['dc'] as int?,
+        pairwiseEpoch: j['pe'] as int? ?? 0,
       );
 }
 

@@ -42,12 +42,14 @@ import 'package:mycelium/neighbourhood.dart';
 /// The IPv6 keep-alive targets at [now], in the order of
 /// [Neighbourhood.fixedNeighbours] (contact seats by number, then the card's
 /// seat); empty: none of them is an IPv6 neighbour, the caller keeps one.
-List<NeighbourAddress> fixedV6Targets(Neighbourhood hood, DateTime now) {
+/// [pick]: the address of a neighbour this device speaks to (`SpokenAddress.of`).
+List<NeighbourAddress> fixedV6Targets(Neighbourhood hood, DateTime now,
+    NeighbourAddress? Function(Neighbour, InternetAddressType, DateTime) pick) {
   final notBefore = now.subtract(Neighbourhood.staleAfter);
   return [
     for (final n in hood.fixedNeighbours)
       if (n.contactSeat > 0 || (n.fixed && hood.namedByCards(n)))
-        if (n.confirmedIn(InternetAddressType.IPv6, notBefore) case final a?) a
+        if (pick(n, InternetAddressType.IPv6, notBefore) case final a?) a
   ];
 }
 

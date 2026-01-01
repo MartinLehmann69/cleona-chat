@@ -97,7 +97,7 @@ class FirstContactError implements Exception {
   final String reason;
   FirstContactError(this.reason);
   @override
-  String toString() => 'ErstkontaktFehler: $reason';
+  String toString() => 'first contact failed: $reason';
 }
 
 /// Alice's side: she has scanned or pasted the card.
@@ -340,20 +340,15 @@ class Join {
   }
 
   void _answerCame(Uint8List packet, CardAddress? origin) {
-    final (content, sender) = Envelope.unseal(
-      envelope: Uint8List.sublistView(packet, 1),
-      recipient: me,
-    );
+    final (content, sender) = firstContactUnseal(Uint8List.sublistView(packet, 1), me);
     if (_counterpart == null || !sender.sameIdentity(_counterpart!)) {
       throw FirstContactError('Answer comes from someone else');
     }
     // The signed answer is the best source for Bob's address — if
     // he rotated between bundle and answer, the newer one applies.
     if (Address.adopt(_counterpart!, sender)) _counterpart = sender;
-    // The seal is checked and the sender is the peer — the
-    // address from which the answer came is thus evidence (§6.2). It
-    // replaces the bundle's evidence: if Bob has changed network in the
-    // meantime, the newer one applies.
+    // Seal checked, sender is the peer: the address the answer came from is
+    // evidence (§6.2) and replaces the bundle's (Bob may have moved).
     if (origin != null) _proof = origin;
     if (content.isEmpty || content[0] != 1) {
       report?.call('declined');
@@ -366,16 +361,20 @@ class Join {
     // throws and does NOT let the contact come about: the limit applies
     // even when the other side is the inviting one.
     // Proposal M: without s_AB it is no acceptance — throws, no contact.
-    final acceptance = acceptanceContentRead(content, dayOfWindow(_window!));
+    // U-0 P7: a batch in it is taken, an own key it was sealed against goes.
+    final acceptance = firstContactAcceptanceRead(
+        me, Uint8List.sublistView(packet, 1), sender, content, dayOfWindow(_window!));
     _counterpartIntroduction = acceptance.self;
     _pairRandom = acceptance.sAB;
+    acceptanceParts[this] = acceptance.parts; // D-161: a re-contact's parts
     _counterpartDayKeys = acceptance.dayKeys;
     _counterpartNeighbours = acceptance.neighbours;
     _done = true;
     final receipt = Envelope.seal(
-      plaintext: Uint8List.fromList([1]),
+      plaintext: receiptContentBuild(pairHook[me]?.crossingMark?.call(_counterpart!, acceptance.sAB)), // §15.5
       recipient: _counterpart!,
       sender: me,
+      form: envelopeFormStage3(me, _counterpart!), // S449 RC-3: the issuer may have dropped its stock
     );
     report?.call('contact established');
     final q = withKind(PacketKind.receipt, receipt);

@@ -1,105 +1,578 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
-import 'package:cleona/core/crypto/oqs_ffi.dart';
-import 'package:cleona/core/crypto/sodium_ffi.dart';
-import 'package:cleona/core/moderation/jury_selection.dart';
-import 'package:cleona/core/moderation/moderation_config.dart';
-import 'package:cleona/core/moderation/verdict_verifier.dart';
+import 'package:cleona/core/channels/system_channel_hub.dart';
+import 'package:cleona/core/moderation/case_assembly.dart'
+    show attestedReportMinute;
+import 'package:cleona/core/moderation/case_candidates.dart'
+    show CandidateRegistration;
+import 'package:cleona/core/moderation/case_file.dart'
+    show CarriedReport, CaseFile;
+import 'package:cleona/core/moderation/channel_report.dart' as rep;
+import 'package:cleona/core/moderation/channel_report_ledger.dart';
+import 'package:cleona/core/moderation/consequences.dart';
+import 'package:cleona/core/moderation/csam_consumption.dart';
+import 'package:cleona/core/moderation/csam_objects.dart' show CsamReading;
+import 'package:cleona/core/moderation/directory_entry.dart';
+import 'package:cleona/core/moderation/jury_vote.dart';
+import 'package:cleona/core/moderation/juror_pull.dart'
+    show JurorSelf, JurorTemplate;
+import 'package:cleona/core/moderation/moderation_config.dart'
+    show JuryConsequence, ModerationConfig, ReportCategory;
+import 'package:cleona/core/moderation/csam_procedure.dart';
+import 'package:cleona/core/moderation/moderation_desk.dart';
+import 'package:cleona/core/moderation/moderation_object.dart';
+import 'package:cleona/core/moderation/moderation_store.dart';
+import 'package:cleona/core/moderation/objection.dart';
+import 'package:cleona/core/moderation/registration.dart';
+import 'package:cleona/core/moderation/resolution.dart';
+import 'package:cleona/core/moderation/role_pseudonym.dart';
+import 'package:cleona/core/moderation/seat_ledger.dart' show HeldVote;
+import 'package:cleona/core/moderation/verdict.dart';
 import 'package:cleona/core/log/clogger.dart';
+import 'package:cleona/core/storage/device_store.dart';
 import 'package:cleona/core/util/hex.dart';
+import 'package:cleona/core/service/public_channel_directory.dart';
 import 'package:cleona/core/service/service_context.dart';
 import 'package:cleona/core/service/service_types.dart';
+import 'package:cleona/core/service/shared_key_state.dart' show SharedKeyState;
 import 'package:cleona/generated/proto/app_payloads.pb.dart' as proto;
 import 'package:cleona/generated/proto/transport.pb.dart' as proto;
-import 'package:fixnum/fixnum.dart';
 import 'package:cleona/core/service/harvest_event.dart';
+import 'package:mycelium/durable_attestation.dart'
+    show DurableAttestation, attestedMinute, attestedStart;
+import 'package:mycelium/durable_id.dart'
+    show kChannelModeration, kIdentifierHashBytes;
 
-// ── Helper types (were private in cleona_service.dart) ──────────────
+// ── Evidence of a channel report (§16.4) ────────────────────────────
 
-/// Internal state for an active jury session we initiated.
-class JurySession {
-  final String juryId;
-  final String reportId;
-  final String channelIdHex;
-  final ReportCategory category;
-  final List<String> jurorNodeIds;
-  final bool isPlausibilityJury;
-  final DateTime createdAt;
-  final int epochDay;
-  final int juryRound;
-  final Uint8List eligibilitySnapshotHash;
-  final Map<String, JuryVoteResult> votes = {};
-  final Map<String, JurorVerdictSigData> verdictSigs = {};
-  bool isComplete = false;
+/// §16.4: "A channel report names 3–10 concrete posts as evidence".
+const int kChannelReportMinEvidence = 3;
 
-  JurySession({
-    required this.juryId,
-    required this.reportId,
-    required this.channelIdHex,
-    required this.category,
-    required this.jurorNodeIds,
-    this.isPlausibilityJury = false,
-    required this.createdAt,
-    required this.epochDay,
-    this.juryRound = 0,
-    required this.eligibilitySnapshotHash,
-  });
+/// Upper bound of the same rule (§16.4).
+const int kChannelReportMaxEvidence = 10;
+
+/// Whether a channel report of [category] names evidence posts. The ONE
+/// place that answers it — the report dialog (`chat_screen.dart`) and the
+/// send check ([ChannelModerationService.reportChannel]) ask here.
+///
+/// Every category except CSAM: the reporter ticks 3-10 posts. A CSAM
+/// reporter ticks none, so that nobody has to look at such material in
+/// order to report it; the device attaches the newest posts of the channel
+/// it holds, at most [kChannelReportMaxEvidence] (§16.4, D-143).
+bool channelReportNeedsEvidence(ReportCategory category) =>
+    category != ReportCategory.illegalCSAM;
+
+/// Whether [count] evidence posts satisfy §16.4 for a report of [category]:
+/// 3-10 ticked posts, or for CSAM at most 10 attached ones (a channel may
+/// hold fewer).
+bool channelReportEvidenceValid(ReportCategory category, int count) =>
+    channelReportNeedsEvidence(category)
+        ? count >= kChannelReportMinEvidence &&
+            count <= kChannelReportMaxEvidence
+        : count <= kChannelReportMaxEvidence;
+
+// The 32-byte evidence-post reference (§16.4: a report names
+// "evidence-post references", the case orders them by "the smaller post
+// hash") is the SHA-256 of the post's sealed entry as every reader of the
+// channel collects it from the keepers (S446 K8c, replacing the S444 K5
+// reading "SHA-256 of the message identifier" before any release carried a
+// report). Two reporters of the same post name the same reference; its
+// first 16 bytes are the entry hash a keeper lists, so a juror fetches
+// exactly the evidence. The reporting device knows it for every post it
+// took within the last 7 days ([ChannelModerationService.evidenceReference]).
+
+// ── The desk link: one per device ─────────────────────────────────────
+
+/// The services of this device's identities at the device's moderation
+/// desk (plan S444 §3 S6, K3 report §2 "K3 ↔ K5"): the desk asks ONE
+/// `selves`, ONE `onTemplate` and the store keeps ONE language set, while
+/// every identity has its own service. The link holds them.
+class _DeskLink {
+  final ModerationDesk desk;
+  final List<ChannelModerationService> services = [];
+  _DeskLink(this.desk);
 }
 
-class JurorVerdictSigData {
-  final Uint8List sigEd25519;
-  final Uint8List sigMlDsa;
-  final int vote;
-  JurorVerdictSigData({required this.sigEd25519, required this.sigMlDsa, required this.vote});
-}
+/// [DeviceStore.areaDevice]: the selection period of this device's last own
+/// registration or renewal, `{'v': <period>}` — §16.5 "Feed-in" (2): "A
+/// device feeds in at most one registration or renewal of its own per
+/// selection period", for every identity of the device alike.
+const String kModerationRegistrationPeriodKey = 'moderation_registration_period';
 
 // ── ChannelModerationService ────────────────────────────────────────
 
-/// Extracted from CleonaService: all channel moderation, jury, channel-index
-/// gossip, and public-channel join logic. Pure mechanical extraction — zero
-/// behavioral change.
+/// The moderation service of one identity: its registration (§16.3, §16.5),
+/// its reports (§16.4 "Reports"), its votes (§16.4 "Vote via LRS"), the
+/// operator's objection, resolution and appeal (§16.4, §16.6), and the
+/// consequences as the UI reads them. Everything goes over the device's
+/// moderation desk (`moderation_desk.dart`); moderation objects are objects,
+/// not messages, and never go over `sendToUser()` (§16.0, §22.5).
+///
+/// No traffic of its own and no clock (CLAUDE.md rule 5): every call
+/// answers the user's action or an event the desk reports (an object held,
+/// an edge of §16.0, the user opened the search or the requests tab).
 class ChannelModerationService {
   final ServiceContext _ctx;
   final CLogger _log;
 
-  // All moderation state (moved from CleonaService):
-  ModerationConfig _moderationConfig;
-  final Map<String, ChannelReport> channelReports = {};
-  final Map<String, PostReport> postReports = {};
+  ModerationConfig moderationConfig;
+
+  /// The drawn requests of this identity (§16.4 "Pull instead of push"),
+  /// keyed `<case id hex>/<round>`; with the own vote once cast.
   final Map<String, JuryRequest> pendingJuryRequests = {};
-  final Map<String, JurySession> _activeSessions = {};
-  final Map<String, int> _dailyReportCounts = {};
-  DateTime _lastReportCountReset = DateTime.now();
-  final Map<String, DateTime> _csamCooldowns = {};
-  final Map<String, int> _csamStrikes = {};
-  final Map<String, Uint8List> moderationProofs = {};
-  Timer? _moderationTimer;
 
-  /// Count of jury verdicts that failed cryptographic verification
-  /// (§9.3.1a, `verdict_verifier.dart`) — signatures present but
-  /// insufficient valid ones inside the tolerance set. Counted at BOTH
-  /// checkpoints: the initiator's own resolution (`_resolveJury`, before
-  /// `_applyJuryConsequence`) and the receiving juror's copy of the
-  /// broadcast result (`handleIncomingJuryResult`). Never silently
-  /// dropped — every increment has a matching `_log.warn`. Exposed
-  /// (not private) so tests and diagnostics can observe it.
-  int verdictVerificationFailures = 0;
+  /// The own reports of this identity (report hash hex → framed report),
+  /// with the consumption object of a CSAM report ([_ownConsumptions]).
+  final Map<String, Uint8List> _ownReports = {};
+  final Map<String, Uint8List> _ownConsumptions = {};
 
-  // Callbacks
+  /// The hub of this device, set by the service (`cleona_service.dart`).
+  /// Read when needed: the hub needs the device database.
+  SystemChannelHub? Function()? hubOf;
+
   void Function(JuryRequest request)? onJuryRequestReceived;
 
-  ModerationConfig get moderationConfig => _moderationConfig;
-  set moderationConfig(ModerationConfig value) {
-    _moderationConfig = value;
-    startModerationTimer();
-  }
+  /// The CSAM special procedure over the held objects of the moderation
+  /// channel (§16.6, `csam_procedure.dart`); built with the desk link.
+  CsamProcedureDesk? csamDesk;
+
+  ModerationDesk? _desk;
+  RolePseudonym? _pseudonym;
+  bool _pseudonymTried = false;
+
+  /// The channel directory of this identity (§16.3; plan S444 K6): creating
+  /// a public channel, the own entry, the search.
+  late final PublicChannelDirectory directory = PublicChannelDirectory(
+      desk: () => desk,
+      pseudonym: () => rolePseudonym,
+      store: _ctx.store,
+      profileDir: _ctx.profileDir);
+
+  /// The shared-key state of a channel (§16.2.5) — the reading material of
+  /// its directory entry; set by the service (`cleona_service.dart`).
+  SharedKeyState? Function(String channelIdHex)? sharedKeyOf;
+
+  /// Takes the reading material of a held directory entry into the shared
+  /// key state of a reader and collects (§16.3 "A reader takes the reading
+  /// material from the entry"); set by the service (`cleona_service.dart`).
+  /// Returns whether the material was taken.
+  bool Function(String channelIdHex, DirectoryEntry entry)? readFrom;
+
+  /// An owner restored from its bundle waits for the held directory entry of
+  /// its public channel before it draws the next generation (§13.2.1); asked
+  /// when a directory entry is held here and at every edge of §16.0. Set by
+  /// the recovery path (`cleona_service_recovery_groups.dart`).
+  void Function()? ownEntryAwaited;
+
+  /// Takes a channel into the service's own channel list; set by the
+  /// service (`cleona_service.dart`). The service hands its context
+  /// `channels` out as an unmodifiable view — writing into it threw in
+  /// [joinPublicChannel] (S446 K8b, smoke_public_channel_read J8). `null`:
+  /// a context whose `channels` map is writable (the probes' contexts).
+  void Function(ChannelInfo channel)? channelAdd;
+
+  /// The evidence-post reference of the post [messageId] in the public
+  /// channel [channelIdHex] (§16.4 "Reports", S446 K8c): the SHA-256 of
+  /// its sealed entry, `null` when this device did not take the post from
+  /// a keeper within the last 7 days; set by the service
+  /// (`cleona_service.dart`). Without it no post can be named.
+  Uint8List? Function(String channelIdHex, String messageId)? evidenceReference;
 
   ChannelModerationService(this._ctx, {ModerationConfig? config})
-      : _moderationConfig = config ?? ModerationConfig.production(),
+      : moderationConfig = config ?? ModerationConfig.production(),
         _log = CLogger.get('moderation', profileDir: _ctx.profileDir);
 
   /// List of pending jury requests (for IPC/UI).
   List<JuryRequest> get pendingJuryRequestsList => pendingJuryRequests.values.toList();
+
+  int get _nowMinute =>
+      DateTime.now().toUtc().millisecondsSinceEpoch ~/
+      Duration.millisecondsPerMinute;
+
+  String get _identityId => _ctx.identity.userIdHex;
+
+  /// The role pseudonym of this identity (§16.5 "Pseudonyms"), `null` for
+  /// an identity without the HD derivation.
+  RolePseudonym? get rolePseudonym {
+    if (_pseudonymTried) return _pseudonym;
+    _pseudonymTried = true;
+    final seed = _ctx.identity.masterSeed;
+    final index = _ctx.identity.hdIndex;
+    if (seed == null || index == null) return null;
+    return _pseudonym = RolePseudonym.derive(seed, index);
+  }
+
+  // ── The desk ────────────────────────────────────────────────────
+
+  static final Expando<_DeskLink> _links = Expando('moderation-desk-link');
+
+  /// The device's moderation desk with this service linked to it, or
+  /// `null` (no hub, or a hub without the moderation channel).
+  ModerationDesk? get desk {
+    final d = _desk;
+    if (d != null) return d;
+    final hub = hubOf?.call();
+    final found = hub == null ? null : ModerationDesk.of(hub);
+    if (found != null) _link(found);
+    return found;
+  }
+
+  /// Links this service to [d] (K3 report §2 "K3 ↔ K5"): the desk asks
+  /// every linked identity's pseudonym (`selves`), hands every drawn
+  /// request to every linked service ([jurorTemplateFormed] takes its own),
+  /// tells every service of its edges, and the store holds the languages of
+  /// every own registration. Then the juror pull derives its templates
+  /// again — at the desk's start no pseudonym was known yet.
+  ///
+  /// The edge reaches the service through the desk's `evaluate` hook, which
+  /// the procedure (package K4) sets too: the link keeps an `evaluate` that
+  /// is there and calls it; a procedure attached after the link must keep
+  /// the link's hook the same way (report S444-P39 §5).
+  void _link(ModerationDesk d) {
+    _desk = d;
+    var link = _links[d];
+    if (link == null) {
+      final l = link = _DeskLink(d);
+      _links[d] = l;
+      d.selves = () => [for (final s in l.services) ?s._jurorSelf];
+      d.onTemplate = (t) {
+        for (final s in l.services) {
+          s.jurorTemplateFormed(t, s._identityId);
+        }
+      };
+      final inner = d.evaluate;
+      d.evaluate = (t) {
+        for (final s in [...l.services]) {
+          s._deskTrigger(t);
+        }
+        return inner?.call(t) ?? const [];
+      };
+    }
+    if (!link.services.contains(this)) link.services.add(this);
+    csamDesk ??= _buildCsamDesk(d);
+    _storeLanguages();
+    d.pull.restore(d.store);
+  }
+
+  JurorSelf? get _jurorSelf {
+    final p = rolePseudonym;
+    return p == null ? null : JurorSelf(_identityId, p.publicKey);
+  }
+
+  /// An event of the desk: an edge or the user opened the search or the
+  /// requests tab (§16.0) — the own registration takes its step there
+  /// (§16.5: a change, a renewal "at the next edge").
+  void _deskTrigger(ModerationTrigger t) {
+    switch (t.kind) {
+      case ModerationTriggerKind.edge:
+      case ModerationTriggerKind.opened:
+        registrationAtEvent(edge: true);
+        ownEntryAwaited?.call();
+        // §16.3: a changed own entry is renewed at the next edge (K6).
+        directory.renewOwn(_ctx.channels.values,
+            (id) => sharedKeyOf?.call(id));
+      case ModerationTriggerKind.kept:
+        // An own renewal keeps its first generation from the release on
+        // (`ModerationCover`, S444 K5b): nothing to add here. A directory
+        // entry held now may be the one a restored owner waits for.
+        if (t.object?.kind == ModerationKind.directoryEntry) {
+          ownEntryAwaited?.call();
+        }
+    }
+  }
+
+  /// Links the service to the desk now — at the start of the service, so
+  /// that a drawn request and an edge reach it before the user asks.
+  void attachDesk() {
+    desk;
+  }
+
+  // ── Own registration (§16.3 "Publisher registration", §16.5) ───────
+
+  static const String areaRegistration = 'moderation_registration';
+  static const String _kSingle = '_';
+
+  /// The row of [areaRegistration] with the languages the user chose for a
+  /// public channel its registration did not name yet (S444 K7, P41-3).
+  static const String _kWished = 'wished';
+
+  /// The wished channel languages (see [_kWished]).
+  List<String> _wishedLanguages() {
+    try {
+      final l = _ctx.store.loadArea(areaRegistration)[_kWished]?['l'];
+      return l is List ? [for (final c in l) if (c is String) c] : const [];
+    } catch (e) {
+      _log.warn('moderation: wished channel languages unreadable: $e');
+      return const [];
+    }
+  }
+
+  /// Whether this identity may create a public channel [name] in
+  /// [language] now: `null` when it may, else the reason
+  /// (`PublicChannelRefusal.name`). A language the registration does not
+  /// name (D-148) is taken up as a wished language: [registrationLanguages]
+  /// names it from now on, so the next generation goes out at the next edge
+  /// (§16.5, owner E-22 "a": it counts from the age of that generation).
+  /// Sends nothing itself.
+  String? publicChannelRefusal(String name, String language) {
+    final r = directory.refusal(name: name, language: language);
+    if (r == PublicChannelRefusal.languageMissing) {
+      final l = moderationLanguageOf(language);
+      final wished = _wishedLanguages();
+      if (l != null && !wished.contains(l)) {
+        try {
+          _ctx.store.putEntry(areaRegistration, _kWished, {'l': [...wished, l]});
+          _log.info('moderation: channel language $l wished for the next '
+              'registration generation');
+        } catch (e) {
+          _log.warn('moderation: wished channel language not saved: $e');
+        }
+      }
+    }
+    return r?.name;
+  }
+
+  /// The languages a registration of this identity names (plan S444
+  /// question 1 a, owner E-21 "F-43 a"): the app language, the languages of
+  /// the identity's own public channels and the wished channel languages
+  /// ([publicChannelRefusal]), at most eight.
+  List<String> registrationLanguages() {
+    final hub = hubOf?.call();
+    final db = hub?.db;
+    final out = <String>[];
+    void add(String? code) {
+      final l = moderationLanguageOf(code);
+      if (l != null && !out.contains(l) && out.length < Registration.kMaxLanguages) {
+        out.add(l);
+      }
+    }
+
+    add(SystemChannelHub.appLanguageOf(db is DeviceStore ? db : null));
+    for (final c in _ctx.channels.values) {
+      if (c.isPublic && c.ownerNodeIdHex == _identityId) add(c.language);
+    }
+    _wishedLanguages().forEach(add);
+    return out;
+  }
+
+  /// The last own registration this identity fed in, or `null`.
+  Map<String, dynamic>? _ownRegistrationRecord() {
+    try {
+      return _ctx.store.loadArea(areaRegistration)[_kSingle];
+    } catch (e) {
+      _log.warn('moderation: own registration record unreadable: $e');
+      return null;
+    }
+  }
+
+  void _ownRegistrationSave(Map<String, dynamic> record) {
+    try {
+      _ctx.store.putEntry(areaRegistration, _kSingle, record);
+    } catch (e) {
+      _log.warn('moderation: own registration record not saved: $e');
+    }
+  }
+
+  int? _deviceLastPeriod(SystemChannelHub hub) {
+    final v = hub.db?.loadArea(DeviceStore.areaDevice)[
+        kModerationRegistrationPeriodKey]?['v'];
+    return v is int ? v : null;
+  }
+
+  void _deviceFed(SystemChannelHub hub, int period) {
+    hub.db?.putEntry(DeviceStore.areaDevice, kModerationRegistrationPeriodKey,
+        {'v': period});
+  }
+
+  /// The step of the own registration at an event (§16.3, §16.5):
+  ///
+  ///   * none yet and "over 18" on: generation 0 — at the user's switch
+  ///     ([edge] false, "registers … proactively when 'I am over 18' is
+  ///     activated") and at every later edge until it went out;
+  ///   * a change of the over-18 declaration, the jury opt-in or the
+  ///     languages: the next generation at the next edge (owner E-22 "a");
+  ///   * the validity year over (`RenewalAction.renew`): the next generation
+  ///     at the edge.
+  ///
+  /// A change and a renewal carry generation 0 whole with its attestations;
+  /// they wait until this device holds generation 0 with an age. At most one
+  /// own registration per selection period and device (§16.5 (2)). Returns
+  /// a word for the log and the smoke; never sends anything but the one
+  /// object.
+  String registrationAtEvent({required bool edge}) {
+    final p = rolePseudonym;
+    final d = desk;
+    final hub = hubOf?.call();
+    if (p == null || d == null || hub == null) return 'unavailable';
+    final fed = _ownRegistrationRecord();
+    final adult = _ctx.identity.isAdult;
+    final langs = registrationLanguages();
+    if (langs.isEmpty) return 'no-language';
+    final jury = adult && _ctx.identity.reviewEnabled;
+    final now = _nowMinute;
+    final periods = SelectionPeriods.active;
+    bool mayFeed() => periods.mayFeedOwnRegistration(
+        lastFedPeriod: _deviceLastPeriod(hub), nowMinute: now);
+
+    if (fed == null) {
+      if (!adult) return 'none';
+      if (!mayFeed()) return 'waiting-period';
+      final r = Registration.create(
+          pseudonym: p, languages: langs, over18: true, juryOptIn: jury);
+      final o = ModerationObject.frame(ModerationKind.registration, r.bytes);
+      if (!d.feedIn(o)) return 'not-attached';
+      _ownRegistrationSave({
+        'g': 0,
+        'o': true,
+        'j': jury,
+        'l': r.languages,
+        'm': now,
+        'f': base64Encode(o.bytes),
+      });
+      _deviceFed(hub, periods.periodOf(now));
+      _storeLanguages();
+      _log.info('moderation: own registration generation 0 fed in '
+          '(${r.languages.join(',')}, jury ${jury ? 'on' : 'off'})');
+      return 'fed';
+    }
+
+    final gen = (fed['g'] as num?)?.toInt() ?? 0;
+    final fedLanguages = (fed['l'] as List?)?.cast<String>() ?? const [];
+    // With "over 18" off the languages stay those last fed in: the object
+    // then names no role, and a change of the app language alone must not
+    // feed a generation per period.
+    final want = adult ? ([...langs]..sort()) : fedLanguages;
+    final changed = (fed['o'] as bool? ?? false) != adult ||
+        (fed['j'] as bool? ?? false) != jury ||
+        fedLanguages.join(',') != want.join(',');
+    final lineage = d.store.registrationLineageOf(p.publicKey);
+    var renew = false;
+    if (lineage != null && lineage.current.generation == gen) {
+      final renewed = lineage.renewedAtMinute;
+      if (renewed != null) {
+        final ages = RegistrationAges.active;
+        final action = ages.renewalAtEdge(
+            renewedAt: attestedStart(renewed, inMinutes: ages.ageInMinutes),
+            now: DateTime.now().toUtc());
+        if (action == RenewalAction.registerAnew) {
+          // §16.5: "a pseudonym whose registration lapsed registers anew
+          // from age zero" (S444 K5b, P39-4): the next generation marked
+          // anew, without a first generation — its own attestations start
+          // the age. Only with "over 18" on; at an edge, like a renewal.
+          if (!adult) return 'lapsed';
+          if (!edge) return 'pending';
+          if (!mayFeed()) return 'waiting-period';
+          final r = Registration.registerAnew(
+              pseudonym: p,
+              lapsed: lineage.current,
+              languages: langs,
+              over18: true,
+              juryOptIn: jury);
+          if (r == null) return 'no-generation';
+          final o = ModerationObject.frame(ModerationKind.registration, r.bytes);
+          if (!d.feedIn(o)) return 'not-attached';
+          _ownRegistrationSave({
+            'g': r.generation,
+            'o': true,
+            'j': jury,
+            'l': r.languages,
+            'm': now,
+            'f': base64Encode(o.bytes),
+          });
+          _deviceFed(hub, periods.periodOf(now));
+          _storeLanguages();
+          _log.info('moderation: own registration lapsed, registered anew as '
+              'generation ${r.generation} (${r.languages.join(',')}, jury '
+              '${jury ? 'on' : 'off'})');
+          return 'fed';
+        }
+        renew = action == RenewalAction.renew;
+      }
+    }
+    if (!changed && !renew) return 'current';
+    if (!edge) return 'pending';
+    if (lineage == null || lineage.current.generation != gen) {
+      return 'waiting-own'; // the last own generation is not held here yet
+    }
+    final first = _firstGenerationOf(d.store, lineage);
+    if (first == null || attestedMinute(first.attestations) == null) {
+      return 'waiting-age';
+    }
+    if (!mayFeed()) return 'waiting-period';
+    final next = Registration.renewal(
+        pseudonym: p,
+        current: lineage.current,
+        firstFrame: first.frame,
+        firstAttestations: first.attestations,
+        languages: want.isEmpty ? langs : want,
+        over18: adult,
+        juryOptIn: jury);
+    if (next == null) return 'no-generation';
+    final o = ModerationObject.frame(
+        ModerationKind.registration, next.registration.bytes);
+    // §16.5: the renewal rides with its first generation (S444 K5b, P39-3).
+    if (!d.feedIn(o, appendix: next.first.appendix)) return 'not-attached';
+    _ownRegistrationSave({
+      'g': next.registration.generation,
+      'o': adult,
+      'j': jury,
+      'l': next.registration.languages,
+      'm': now,
+      'f': base64Encode(o.bytes),
+    });
+    _deviceFed(hub, periods.periodOf(now));
+    _storeLanguages();
+    _log.info('moderation: own registration generation '
+        '${next.registration.generation} fed in '
+        '(${renew && !changed ? 'renewal' : 'change'})');
+    return 'fed';
+  }
+
+  /// The first generation of [l] (generation 0, or the registration anew
+  /// after a lapse) whole with its attestations: the held object itself, or
+  /// the one the held renewal carries.
+  static ({Uint8List frame, List<DurableAttestation> attestations})?
+      _firstGenerationOf(ModerationStore s, RegistrationLineage l) {
+    final cur = ModerationObject.frame(
+        ModerationKind.registration, l.current.bytes);
+    if (l.current.isFirst) {
+      return (frame: cur.bytes, attestations: s.attestationsOf(cur.id()));
+    }
+    final c = s.carriedOf(cur.hash);
+    return c == null
+        ? null
+        : (frame: c.object.bytes, attestations: c.attestations);
+  }
+
+  /// The store holds the languages of every own registration of the
+  /// device's identities (§16.0 "Holders": a phone holds "its languages").
+  void _storeLanguages() {
+    final d = _desk;
+    if (d == null) return;
+    final link = _links[d];
+    final all = <String>{};
+    for (final s in link?.services ?? [this]) {
+      final rec = s._ownRegistrationRecord();
+      final l = rec?['l'];
+      if (l is List) all.addAll(l.cast<String>());
+    }
+    d.store.languages = all;
+  }
+
+  /// The own registration as candidate registration (its age and the start
+  /// of its validity year), or `null` while it has no age.
+  CandidateRegistration? _ownCandidateRegistration() {
+    final p = rolePseudonym;
+    final d = desk;
+    if (p == null || d == null) return null;
+    final l = d.store.registrationLineageOf(p.publicKey);
+    final start = l?.ageStartMinute;
+    if (l == null || start == null) return null;
+    final renewed = l.renewedAtMinute ?? start;
+    return CandidateRegistration(
+        l.current, start, renewed < start ? start : renewed);
+  }
 
   // ── Public Channel Operations ────────────────────────────────────
 
@@ -108,394 +581,641 @@ class ChannelModerationService {
     String? language,
     bool? includeAdult,
   }) async {
-    return _ctx.channelIndex.search(
+    // §16.0: opening the search is an edge of the moderation channel.
+    _opened();
+    // §16.3 (S440 A-7): NSFW entries stay hidden for an identity without the
+    // over-18 self-declaration — the identity decides, never the caller.
+    // [includeAdult] is still accepted (IPC callers send it) but not read.
+    // S444 K6: the search runs over the directory entries this device holds
+    // (§16.3); badge and tombstone come from the verdicts, read now.
+    final view = _consequences();
+    final now = _nowMinute;
+    return directory.search(
       query: query,
       language: language,
-      includeAdult: includeAdult ?? false,
+      adultDeclared: _ctx.identity.isAdult,
+      tombstoned: view?.tombstonedAt(now),
+      badgeOf: view?.badgeOfAt(now),
     );
   }
 
-  // ── Moderation: Reports ────────────────────────────────────────
-
-  void _resetDailyReportCountsIfNeeded() {
-    final now = DateTime.now();
-    if (now.difference(_lastReportCountReset).inHours >= 24) {
-      _dailyReportCounts.clear();
-      _lastReportCountReset = now;
-    }
+  /// The user opened the channel search or the requests tab (§16.0).
+  void _opened() {
+    final hub = hubOf?.call();
+    if (hub == null || desk == null) return;
+    hub.channelOpened(kChannelModeration);
   }
 
-  /// Check if the current identity meets reporter qualification requirements.
-  /// Returns null if qualified, or an error message if not.
-  String? _checkReporterQualification(ReportCategory category) {
-    final config = moderationConfig;
+  // ── Reports (§16.4 "Reports") ──────────────────────────────────
 
-    // Check identity age
-    final identityAge = DateTime.now().difference(_ctx.identity.createdAt);
-    if (category == ReportCategory.illegalCSAM) {
-      if (identityAge < config.identityMinAgeCSAM) {
-        return 'Identity too young for CSAM reports (need ${config.identityMinAgeCSAM.inDays} days)';
-      }
-      // CSAM requires isAdult
-      if (config.csamRequiresAdult && !_ctx.identity.isAdult) {
-        return 'CSAM reports require adult verification';
-      }
-      // CSAM: min bidirectional partners
-      final bidirectional = _ctx.contacts.values.where((c) => c.status == 'accepted').length;
-      if (bidirectional < config.csamMinBidirectionalPartners) {
-        return 'Not enough contacts for CSAM reports (need ${config.csamMinBidirectionalPartners})';
-      }
-      // CSAM: min long-term contacts
-      final longterm = _ctx.contacts.values.where((c) {
-        if (c.status != 'accepted' || c.acceptedAt == null) return false;
-        return DateTime.now().difference(c.acceptedAt!) >= config.csamLongtermContactAge;
-      }).length;
-      if (longterm < config.csamMinLongtermContacts) {
-        return 'Not enough long-term contacts for CSAM reports (need ${config.csamMinLongtermContacts})';
-      }
-      // CSAM cooldown check
-      final lastCsam = _csamCooldowns[_ctx.identity.userIdHex];
-      if (lastCsam != null && DateTime.now().difference(lastCsam) < config.csamReporterCooldown) {
-        return 'CSAM reporter cooldown active';
-      }
-      // CSAM strike check
-      final strikes = _csamStrikes[_ctx.identity.userIdHex] ?? 0;
-      if (strikes >= config.csamMaxStrikes) {
-        return 'CSAM reporting permanently banned (${config.csamMaxStrikes} strikes)';
-      }
-    } else {
-      if (identityAge < config.identityMinAge) {
-        return 'Identity too young for reports (need ${config.identityMinAge.inDays} days)';
-      }
+  /// The held directory entry of [channelIdHex] (the highest counter), or
+  /// `null` — a report names a channel of the directory (§16.3).
+  DirectoryEntry? _entryOf(String channelIdHex) {
+    final d = desk;
+    if (d == null) return null;
+    DirectoryEntry? best;
+    for (final o in d.store.heldOf(ModerationKind.directoryEntry)) {
+      final e = DirectoryEntry.parse(o.body);
+      if (e == null || e.channelIdHex != channelIdHex) continue;
+      if (best == null || e.counter > best.counter) best = e;
     }
-    return null;
+    return best;
   }
 
-  /// §16.4 channel report. S398-W4 (seam report B-9): this answered `true` for a
-  /// report that never left the device — no sender for
-  /// `MT_CHANNEL_REPORT`, and §16.4 does not want one anyway: a channel
-  /// report is a PUBLIC cell under `tag_report`, signed by the registered
-  /// reporter pseudonym (§16.5). Neither the public tag cell nor the
-  /// registry has a carrier in the 4.2 delivery layer, so the report cannot
-  /// be sent according to the norm, and a private substitute path (e.g. to
-  /// the channel owner) would be a different procedure. The best case is
-  /// therefore [ChannelReportOutcome.notSent]: checked and kept here — it
-  /// counts in this node's own tally like every report cell it sees — and
-  /// said so.
-  Future<ChannelReportOutcome> reportChannel(String channelIdHex, int category, List<String> evidencePostIds, {String? description}) async {
-    _resetDailyReportCountsIfNeeded();
+  /// The minute an own object's age counts from, or `null` (no age yet).
+  int? _minuteOf(Uint8List frame) {
+    final o = ModerationObject.parse(frame);
+    return o == null ? null : desk?.store.attestedMinuteOf(o.hash);
+  }
 
-    // Rate limit
-    final dailyCount = _dailyReportCounts[_ctx.identity.userIdHex] ?? 0;
-    if (dailyCount >= 5) {
-      _log.warn('Daily report limit reached');
-      return ChannelReportOutcome.rateLimited;
+  /// The report hashes (hex) carried in closed cases this device holds —
+  /// spent (owner S442 E-26 "Q-10 a").
+  Set<String> _spentReports() {
+    final d = desk;
+    if (d == null) return const {};
+    final closed = <String>{};
+    for (final o in d.store.heldOf(ModerationKind.verdict)) {
+      final v = Verdict.parse(o.body);
+      if (v != null) closed.add(bytesToHex(v.caseId));
     }
-
-    // Reporter qualification
-    final cat = ReportCategory.values[category];
-    final qualError = _checkReporterQualification(cat);
-    if (qualError != null) {
-      _log.warn('Reporter not qualified: $qualError');
-      return ChannelReportOutcome.notQualified;
+    for (final o in d.store.heldOf(ModerationKind.closure)) {
+      final c = Closure.parse(o.body);
+      if (c != null) closed.add(bytesToHex(c.caseId));
     }
+    final spent = <String>{};
+    for (final o in d.store.heldOf(ModerationKind.caseFile)) {
+      final c = CaseFile.parse(o.body);
+      if (c != null && closed.contains(bytesToHex(d.naming.caseId(c)))) {
+        spent.addAll(c.reportHashes);
+      }
+    }
+    return spent;
+  }
 
-    // Validate evidence. §16.4 asks for 3-10 posts; the check has said 1-10
-    // since before S398 and the E2E suites pass one — recorded in
-    // `S398-W4-BERICHT.md`, not changed here.
-    if (evidencePostIds.isEmpty || evidencePostIds.length > 10) {
-      _log.warn('Channel report needs 1-10 evidence posts');
+  ChannelReportOutcome _refusalOutcome(ReportRefusal r) => switch (r) {
+        ReportRefusal.notRegistered ||
+        ReportRefusal.tooYoung =>
+          ChannelReportOutcome.notRegistered,
+        ReportRefusal.notQualifiedForCsam => ChannelReportOutcome.notQualified,
+        ReportRefusal.dailyLimit => ChannelReportOutcome.rateLimited,
+        ReportRefusal.bond => ChannelReportOutcome.bondActive,
+        ReportRefusal.alreadyCounting => ChannelReportOutcome.alreadyReported,
+      };
+
+  /// Files a report of [type] on [channelIdHex] (§16.4 "Reports"): the own
+  /// check first ([ownReportRefusal] — the network counts the same way),
+  /// then the object signed by the role pseudonym, fed into the cover
+  /// stream; a CSAM report carries its consumption object (§16.6).
+  ChannelReportOutcome _file({
+    required rep.ReportType type,
+    required String channelIdHex,
+    required ReportCategory category,
+    List<String> evidencePostIds = const [],
+    String? postId,
+    String description = '',
+  }) {
+    final p = rolePseudonym;
+    final d = desk;
+    if (p == null || d == null) return ChannelReportOutcome.unavailable;
+    if (type == rep.ReportType.channel &&
+        !channelReportEvidenceValid(category, evidencePostIds.length)) {
       return ChannelReportOutcome.evidenceInvalid;
     }
-
-    final reportId = bytesToHex(SodiumFFI().randomBytes(16));
-
-    final report = ChannelReport(
-      reportId: reportId,
-      channelIdHex: channelIdHex,
-      reporterNodeIdHex: _ctx.identity.userIdHex,
-      category: cat,
-      evidencePostIds: evidencePostIds,
-      description: description,
+    final entry = _entryOf(channelIdHex);
+    if (entry == null) return ChannelReportOutcome.notInDirectory;
+    final channelId = entry.channelId;
+    // §16.4: a named post is one the keepers still hand out (7 days); a
+    // ticked post without a reference makes the report invalid, the CSAM
+    // attachment takes only posts that have one.
+    Uint8List? ref(String id) => evidenceReference?.call(channelIdHex, id);
+    final post = postId == null ? null : ref(postId);
+    if (postId != null && post == null) {
+      return ChannelReportOutcome.evidenceInvalid;
+    }
+    final evidence = <Uint8List>[];
+    for (final id in evidencePostIds) {
+      final r = ref(id);
+      if (r != null) {
+        evidence.add(r);
+      } else if (category != ReportCategory.illegalCSAM) {
+        return ChannelReportOutcome.evidenceInvalid;
+      }
+    }
+    final own = [
+      for (final f in _ownReports.values)
+        if (rep.ChannelReport.read(f) case final r?)
+          (object: r, minute: _minuteOf(f)),
+    ];
+    final refusal = ownReportRefusal(
+      registration: _ownCandidateRegistration(),
+      type: type,
+      channelId: channelId,
+      category: category,
+      post: post,
+      ownReports: own,
+      ownConsumptions: [
+        for (final f in _ownConsumptions.values)
+          if (CsamConsumption.read(f) case final c?)
+            (object: c, minute: _minuteOf(f)),
+      ],
+      spent: _spentReports(),
+      nowMinute: _nowMinute,
     );
-
-    channelReports[reportId] = report;
-    _dailyReportCounts[_ctx.identity.userIdHex] = dailyCount + 1;
-    persistChannelReport(reportId);
-    if (cat == ReportCategory.illegalCSAM) {
-      _csamCooldowns[_ctx.identity.userIdHex] = DateTime.now();
-      persistCsam(_ctx.identity.userIdHex);
+    if (refusal != null) {
+      _log.info('moderation: report not filed — ${refusal.name}');
+      return _refusalOutcome(refusal);
     }
-
-    _log.info('Channel report $reportId kept locally for $channelIdHex '
-        '(category: ${cat.name}) — NOT published: no carrier for tag_report '
-        '(§16.4) in this version');
-
-    // Check if jury threshold reached
-    _checkJuryThreshold(channelIdHex);
-
-    return ChannelReportOutcome.notSent;
+    final seq = nextReportSequence(
+        [for (final o in own) o.object], type, channelId, category);
+    final report = type == rep.ReportType.channel
+        ? rep.ChannelReport.channel(
+            pseudonym: p,
+            channelId: channelId,
+            category: category,
+            evidence: evidence,
+            description: category == ReportCategory.illegalCSAM
+                ? _clip(description, rep.ReportRules.descriptionAtMost)
+                : '',
+            sequence: seq)
+        : rep.ChannelReport.post(
+            pseudonym: p,
+            channelId: channelId,
+            category: category,
+            post: post!,
+            sequence: seq);
+    if (!d.feedIn(report.object)) return ChannelReportOutcome.unavailable;
+    final key = bytesToHex(report.hash);
+    _ownReports[key] = report.object.bytes;
+    _persistOwnReport(key);
+    if (category == ReportCategory.illegalCSAM) {
+      final c = CsamConsumption.of(p, report);
+      if (d.feedIn(c.object)) {
+        _ownConsumptions[key] = c.object.bytes;
+        _persistOwnReport(key);
+      }
+    }
+    return ChannelReportOutcome.fedIn;
   }
 
-  Future<bool> reportPost(String channelIdHex, String postId, int category, {String? description}) async {
-    _resetDailyReportCountsIfNeeded();
-
-    final dailyCount = _dailyReportCounts[_ctx.identity.userIdHex] ?? 0;
-    if (dailyCount >= 5) {
-      _log.warn('Daily report limit reached');
-      return false;
+  /// [text] cut to at most [bytes] bytes of UTF-8, on a character boundary.
+  static String _clip(String text, int bytes) {
+    var t = text;
+    while (utf8.encode(t).length > bytes) {
+      t = t.substring(0, t.length - 1);
     }
+    return t;
+  }
 
-    // Reporter qualification
-    final cat = ReportCategory.values[category];
-    final qualError = _checkReporterQualification(cat);
-    if (qualError != null) {
-      _log.warn('Reporter not qualified: $qualError');
-      return false;
+  /// §16.4 channel report: 3-10 evidence posts (CSAM: the newest posts,
+  /// none ticked), signed by the role pseudonym, fed into the cover stream.
+  Future<ChannelReportOutcome> reportChannel(String channelIdHex, int category,
+      List<String> evidencePostIds,
+      {String? description}) async {
+    if (category < 0 || category >= ReportCategory.values.length) {
+      return ChannelReportOutcome.evidenceInvalid;
     }
+    return _file(
+        type: rep.ReportType.channel,
+        channelIdHex: channelIdHex,
+        category: ReportCategory.values[category],
+        evidencePostIds: evidencePostIds,
+        description: description ?? '');
+  }
 
-    final reportId = bytesToHex(SodiumFFI().randomBytes(16));
+  /// §16.4 individual-post report — never CSAM (§16.6).
+  Future<ChannelReportOutcome> reportPost(
+      String channelIdHex, String postId, int category,
+      {String? description}) async {
+    if (category < 0 ||
+        category >= ReportCategory.values.length ||
+        ReportCategory.values[category] == ReportCategory.illegalCSAM) {
+      return ChannelReportOutcome.evidenceInvalid;
+    }
+    return _file(
+        type: rep.ReportType.post,
+        channelIdHex: channelIdHex,
+        category: ReportCategory.values[category],
+        postId: postId);
+  }
 
-    final report = PostReport(
-      reportId: reportId,
-      channelIdHex: channelIdHex,
-      postId: postId,
-      reporterNodeIdHex: _ctx.identity.userIdHex,
-      category: cat,
-      description: description,
+  /// The state of an own report (§16.4 "Feedback to the reporter"): a held
+  /// verdict of a case carrying it → `action`; a held closure → `noAction`;
+  /// otherwise `running` (fed in, or in a running case).
+  String _ownReportState(String reportHex) {
+    final d = desk;
+    if (d == null) return 'running';
+    final caseIds = <String>{};
+    for (final o in d.store.heldOf(ModerationKind.caseFile)) {
+      final c = CaseFile.parse(o.body);
+      if (c != null && c.reportHashes.contains(reportHex)) {
+        caseIds.add(bytesToHex(d.naming.caseId(c)));
+      }
+    }
+    if (caseIds.isEmpty) return 'running';
+    for (final o in d.store.heldOf(ModerationKind.verdict)) {
+      final v = Verdict.parse(o.body);
+      if (v != null &&
+          caseIds.contains(bytesToHex(v.caseId)) &&
+          d.verdictEffective(o.hash)) {
+        return 'action';
+      }
+    }
+    for (final o in d.store.heldOf(ModerationKind.closure)) {
+      final c = Closure.parse(o.body);
+      if (c != null && caseIds.contains(bytesToHex(c.caseId))) {
+        return 'noAction';
+      }
+    }
+    return 'running';
+  }
+
+  // ── Votes (§16.4 "Vote via Linkable Ring Signature") ───────────
+
+  /// Casts this identity's vote on the drawn request [juryId] (the case
+  /// identifier, hex) in [round]: the ring signature of the role pseudonym
+  /// over the case as this device holds it, handed to the cover stream
+  /// unbundled (§16.5 (3)). The request keeps the vote.
+  JuryVoteOutcome castJuryVote(
+      String juryId, int round, JuryVoteResult result) {
+    final choice = VoteChoice.values[result.index];
+    final key = '$juryId/$round';
+    final request = pendingJuryRequests[key];
+    if (request == null) return JuryVoteOutcome.unknownRequest;
+    if (request.vote != null) return JuryVoteOutcome.alreadyVoted;
+    final p = rolePseudonym;
+    final d = desk;
+    if (p == null || d == null) return JuryVoteOutcome.unavailable;
+    // A request of the plausibility jury (§16.6 "Quorum and procedure: the
+    // voting mechanics of §16.4") is voted over its plausibility case.
+    final ref = d.heldCase(hexToBytes(juryId))?.ref ??
+        (request.plausibility
+            ? d.heldPlausibilityCase(hexToBytes(juryId))?.ref
+            : null);
+    if (ref == null) return JuryVoteOutcome.caseNotHeld;
+    final JuryVote vote;
+    try {
+      vote = p.castVote(c: ref, juryRound: round, choice: choice);
+    } on ArgumentError catch (e) {
+      _log.warn('moderation: vote on ${juryId.substring(0, 8)} not cast: '
+          '${e.message}');
+      return JuryVoteOutcome.unknownRequest;
+    }
+    if (!d.feedIn(ModerationObject.frame(ModerationKind.vote, vote.bytes))) {
+      return JuryVoteOutcome.unavailable;
+    }
+    request.vote = result;
+    request.votedAt = DateTime.now();
+    persistJuryRequest(key);
+    _ctx.notifyStateChanged();
+    return JuryVoteOutcome.cast;
+  }
+
+  /// Moderation block B6 (§16.4 "Pull instead of push"): a locally computed
+  /// template of a drawn request ([JurorPull] `onTemplate`) becomes an entry
+  /// of [pendingJuryRequests] — what `get_jury_requests`, the state
+  /// snapshot and the `jury_request` event already carry to the "Requests"
+  /// tab. Only the template of [identityId] (this service's identity) is
+  /// taken. Keyed by case and round: a replacement round is a new request.
+  void jurorTemplateFormed(JurorTemplate t, String identityId) {
+    if (t.identityId != identityId) return;
+    final key = '${bytesToHex(t.caseId)}/${t.juryRound}';
+    if (pendingJuryRequests.containsKey(key)) return;
+    final request = JuryRequest(
+      juryId: bytesToHex(t.caseId),
+      channelIdHex: bytesToHex(t.channelId),
+      reportId: bytesToHex(t.reportId),
+      category: t.category,
+      evidencePostIds: [for (final e in t.evidence) bytesToHex(e)],
+      channelName: t.channelName,
+      channelLanguage: t.language,
+      channelDescription: t.channelDescription,
+      contentRating: t.rating?.name,
+      sentAt: DateTime.fromMillisecondsSinceEpoch(
+          t.formedMinute * Duration.millisecondsPerMinute,
+          isUtc: true),
+      epochDay: t.day,
+      juryRound: t.juryRound,
+      // §16.6 "Content blindness" (S446 P1): no evidence, no rating — the
+      // reporters' descriptions.
+      plausibility: t.plausibility,
+      reporterDescriptions: t.reporterDescriptions,
     );
-
-    postReports[reportId] = report;
-    _dailyReportCounts[_ctx.identity.userIdHex] = dailyCount + 1;
-    persistPostReport(reportId);
-    if (cat == ReportCategory.illegalCSAM) {
-      _csamCooldowns[_ctx.identity.userIdHex] = DateTime.now();
-      persistCsam(_ctx.identity.userIdHex);
-    }
-
-    _log.info('Post report $reportId filed for $postId in $channelIdHex (category: ${cat.name})');
-    return true;
+    pendingJuryRequests[key] = request;
+    persistJuryRequest(key);
+    onJuryRequestReceived?.call(request);
   }
 
-  // ── Storage (S366, §21.4.1) ────────────────────────────────────────
-  //
-  // S362 took the moderation state out of plaintext; it then lay
-  // as `moderation.json.enc` in the profile. That solved
-  // confidentiality and not granularity: the file was rewritten completely on EVERY
-  // report, every vote and every verdict —
-  // eleven triggers, and neither `channelReports` nor `postReports` have
-  // a cap or a deadline. Now every report lies as ONE
-  // row in the encrypted storage.
-  //
-  // The content is unchanged what S362 described: every
-  // channel in which this device reported or judged, including
-  // category — with `illegalCSAM` including the cooldowns and
-  // strikes on the own user ID.
-  //
-  // FOUR AREAS INSTEAD OF ONE MAP WITH PREFIX. The state table
-  // has (area, key) as key; a namespace trick
-  // within one area ("r:", "p:", "j:") would be the same detour
-  // that the contact tombstones no longer need. Separate
-  // areas moreover mean: `loadArea` delivers exactly one kind,
-  // without prefix check, and two report identifiers from different
-  // pots cannot get in each other's way.
-  static const String areaChannelReports = 'moderation';
-  static const String areaPostReports = 'moderation_posts';
-  static const String areaJury = 'moderation_jury';
-  static const String areaCsam = 'moderation_csam';
-
-  /// Whether [loadModeration] has read the storage once. Carries the
-  /// data-loss latch in [saveModeration].
-  bool _moderationLoaded = false;
-
-  /// Writes ONE channel report — or deletes it if it is gone.
-  void persistChannelReport(String reportId) {
-    try {
-      final r = channelReports[reportId];
-      if (r == null) {
-        _ctx.store.removeEntry(areaChannelReports, reportId);
-        return;
-      }
-      _ctx.store.putEntry(areaChannelReports, reportId, r.toJson());
-    } catch (e) {
-      _log.warn('Failed to persist channel report $reportId: $e');
-    }
+  /// The user opened the requests tab: an edge of the moderation channel
+  /// (§16.0), then the requests.
+  List<JuryRequest> openJuryRequests() {
+    _opened();
+    return pendingJuryRequestsList;
   }
 
-  /// Writes ONE post report — or deletes it.
-  void persistPostReport(String reportId) {
-    try {
-      final r = postReports[reportId];
-      if (r == null) {
-        _ctx.store.removeEntry(areaPostReports, reportId);
-        return;
-      }
-      _ctx.store.putEntry(areaPostReports, reportId, r.toJson());
-    } catch (e) {
-      _log.warn('Failed to persist post report $reportId: $e');
-    }
+  // ── Operator: objection, resolution (§16.4) ────────────────────
+
+  /// Whether this identity's pseudonym is owner or admin of [e].
+  bool _operates(DirectoryEntry e) {
+    final p = rolePseudonym;
+    if (p == null) return false;
+    final me = bytesToHex(p.publicKey);
+    return bytesToHex(e.owner) == me ||
+        e.admins.any((a) => bytesToHex(a) == me);
   }
 
-  /// Writes ONE open jury request — or deletes it.
-  void persistJuryRequest(String juryId) {
-    try {
-      final r = pendingJuryRequests[juryId];
-      if (r == null) {
-        _ctx.store.removeEntry(areaJury, juryId);
-        return;
-      }
-      _ctx.store.putEntry(areaJury, juryId, r.toJson());
-    } catch (e) {
-      _log.warn('Failed to persist jury request $juryId: $e');
-    }
+  /// The first tombstone verdict of [channelIdHex] and the end of its
+  /// objection period (§16.4 "The objection"), or `null`.
+  ({ActionVerdict verdict, int until})? _objectable(String channelIdHex) {
+    final view = _consequences();
+    if (view == null) return null;
+    final vs = verdictsOf(view.verdicts, channelIdHex,
+        JuryConsequence.deleteChannel, _nowMinute);
+    if (vs.isEmpty) return null;
+    final first = vs.first;
+    return (
+      verdict: first,
+      until: first.ageMinute + view.periods.objectionPeriodMinutes
+    );
   }
 
-  /// Writes cooldown and strikes of ONE user ID.
-  ///
-  /// `_csamStrikes` has, re-measured, NO writer — only a
-  /// reader (`_checkReporterQualification`) and this way back. That is
-  /// a separate finding and is not changed here in passing: the
-  /// row carries both quantities along, so that a later writer
-  /// does not have to rebuild anything.
-  void persistCsam(String userIdHex) {
-    try {
-      final cooldown = _csamCooldowns[userIdHex];
-      final strikes = _csamStrikes[userIdHex];
-      if (cooldown == null && strikes == null) {
-        _ctx.store.removeEntry(areaCsam, userIdHex);
-        return;
-      }
-      _ctx.store.putEntry(areaCsam, userIdHex, {
-        if (cooldown != null) 'cooldown': cooldown.millisecondsSinceEpoch,
-        'strikes': ?strikes,
-      });
-    } catch (e) {
-      _log.warn('Failed to persist CSAM state for $userIdHex: $e');
+  /// Files the operator's objection against the first tombstone verdict of
+  /// [channelIdHex] (§16.4 "The objection"): signed under the publisher
+  /// pseudonym of the owner or an admin the directory entry names,
+  /// deposited like a verdict (§16.5 "Feed-in").
+  ObjectionOutcome fileObjection(String channelIdHex) {
+    final p = rolePseudonym;
+    final d = desk;
+    if (p == null || d == null) return ObjectionOutcome.unavailable;
+    final entry = _entryOf(channelIdHex);
+    if (entry == null || !_operates(entry)) return ObjectionOutcome.notOperator;
+    final target = _objectable(channelIdHex);
+    if (target == null || _nowMinute >= target.until) {
+      return ObjectionOutcome.nothingToObject;
     }
+    final o = Objection.against(
+        channelId: entry.channelId,
+        verdictHash: target.verdict.verdictHash,
+        signerPk: p.publicKey,
+        sign: p.sign);
+    if (d.store.isHeld(o.object.hash)) return ObjectionOutcome.alreadyFiled;
+    if (!d.deposit(o.object)) return ObjectionOutcome.unavailable;
+    _log.info('moderation: objection filed for channel '
+        '${channelIdHex.substring(0, 16)}');
+    return ObjectionOutcome.filed;
   }
 
-  /// Writes the WHOLE moderation state.
-  ///
-  /// Only for the callers that really change many entries at once
-  /// (the moderation timer). Whoever touches exactly one report
-  /// calls the `persist…` methods above — otherwise he brings back
-  /// the full write, only in the storage instead of in a file.
-  void saveModeration() {
-    // DATA-LOSS LATCH. `replaceArea` deletes the area before it
-    // writes: an empty state after a failed load
-    // would destroy the stock. It asks the STORAGE, not the
-    // file — set on `moderation.json.enc` it would never have kicked in again after this
-    // switch and would have silently disappeared.
-    if (!_moderationLoaded &&
-        channelReports.isEmpty &&
-        postReports.isEmpty &&
-        pendingJuryRequests.isEmpty &&
-        _csamCooldowns.isEmpty &&
-        _csamStrikes.isEmpty) {
-      var present = false;
-      try {
-        present = _ctx.store.countArea(areaChannelReports) > 0 ||
-            _ctx.store.countArea(areaPostReports) > 0 ||
-            _ctx.store.countArea(areaJury) > 0 ||
-            _ctx.store.countArea(areaCsam) > 0;
-      } catch (e) {
-        _log.warn('REFUSED to save moderation state — store unreadable: $e');
-        return;
-      }
-      if (present) {
-        _log.warn('REFUSED to save empty moderation state — load failed but '
-            'the store still holds entries. Would cause data loss!');
-        return;
-      }
+  /// Who settles on [channelIdHex] (§16.4 "Reports": "The owner settles it
+  /// with a resolution object signed with the channel key, an admin with
+  /// one signed under the publisher registration of an admin the directory
+  /// entry names"): the channel key when this identity holds it (the
+  /// owner), else the publisher pseudonym of an admin [entry] names; `null`
+  /// for anyone else.
+  ({Uint8List pk, Uint8List Function(Uint8List) sign})? _settler(
+      String channelIdHex, DirectoryEntry entry) {
+    final key = directory.keyOf(channelIdHex);
+    if (key != null) return (pk: key.publicKey, sign: key.sign);
+    final p = rolePseudonym;
+    if (p == null || !_operates(entry)) return null;
+    return (pk: p.publicKey, sign: p.sign);
+  }
+
+  /// The individual-post reports of [channelIdHex] this device holds that
+  /// no valid resolution object settles yet (§16.4 "Reports") — what owner
+  /// and admins may settle; empty for anyone else. `postId`: the message
+  /// the report names, when this device took that post from a keeper
+  /// (`SharedKeyState.postRefs`).
+  List<Map<String, dynamic>> _openPostReports(
+      String channelIdHex, DirectoryEntry? entry) {
+    final d = desk;
+    if (d == null || entry == null || _settler(channelIdHex, entry) == null) {
+      return const [];
     }
-    try {
-      final store = _ctx.store;
-      store.replaceArea(areaChannelReports,
-          {for (final e in channelReports.entries) e.key: e.value.toJson()});
-      store.replaceArea(areaPostReports,
-          {for (final e in postReports.entries) e.key: e.value.toJson()});
-      store.replaceArea(areaJury,
-          {for (final e in pendingJuryRequests.entries) e.key: e.value.toJson()});
-      final csamKeys = <String>{..._csamCooldowns.keys, ..._csamStrikes.keys};
-      store.replaceArea(areaCsam, {
-        for (final k in csamKeys)
-          k: {
-            if (_csamCooldowns[k] != null)
-              'cooldown': _csamCooldowns[k]!.millisecondsSinceEpoch,
-            if (_csamStrikes[k] != null) 'strikes': _csamStrikes[k],
+    final s = d.store;
+    final frames = <String, Uint8List>{};
+    final open = <rep.ChannelReport>[];
+    for (final o in s.heldOf(ModerationKind.report)) {
+      final r = rep.ChannelReport.read(o.bytes);
+      if (r == null ||
+          r.type != rep.ReportType.post ||
+          bytesToHex(r.channelId) != channelIdHex) {
+        continue;
+      }
+      frames[bytesToHex(r.hash)] = o.bytes;
+      open.add(r);
+    }
+    if (open.isEmpty) return const [];
+    final settled = resolvedBy(
+        resolutions: [
+          for (final o in s.heldOf(ModerationKind.resolution))
+            ?Resolution.parse(o.body),
+        ],
+        reportOf: (h) => frames[bytesToHex(h)],
+        entries: [
+          for (final o in s.heldOf(ModerationKind.directoryEntry))
+            ?DirectoryEntry.parse(o.body),
+        ]);
+    final messageOf = <String, String>{
+      for (final e
+          in (sharedKeyOf?.call(channelIdHex)?.postRefs ?? const {}).entries)
+        e.value: e.key,
+    };
+    return [
+      for (final r in open)
+        if (!settled(r.hash))
+          {
+            'reportId': bytesToHex(r.hash).substring(0, 16),
+            'category': _categoryToString(r.category),
+            if (r.post != null) 'postId': ?messageOf[bytesToHex(r.post!)],
           },
-      });
-    } catch (e) {
-      _log.warn('Failed to save moderation state: $e');
-    }
+    ];
   }
 
-  void loadModeration() {
-    try {
-      final store = _ctx.store;
-      for (final e in store.loadArea(areaChannelReports).entries) {
-        try {
-          channelReports[e.key] = ChannelReport.fromJson(e.value);
-        } catch (err) {
-          _log.warn('Skipping corrupt channel report ${e.key}: $err');
-        }
+  /// Settles the individual-post report [reportId] (hex of its SHA-256, or
+  /// a prefix of it) on [channelIdHex] with a resolution object (§16.4
+  /// "Reports"): signed by [_settler] — the channel key of the owner, the
+  /// publisher pseudonym of an admin —, deposited.
+  Future<bool> dismissPostReport(String channelIdHex, String reportId) async {
+    final d = desk;
+    if (d == null) return false;
+    final entry = _entryOf(channelIdHex);
+    if (entry == null) return false;
+    final signer = _settler(channelIdHex, entry);
+    if (signer == null) return false;
+    rep.ChannelReport? target;
+    for (final o in d.store.heldOf(ModerationKind.report)) {
+      final r = rep.ChannelReport.read(o.bytes);
+      if (r == null ||
+          r.type != rep.ReportType.post ||
+          bytesToHex(r.channelId) != channelIdHex ||
+          !bytesToHex(r.hash).startsWith(reportId.toLowerCase())) {
+        continue;
       }
-      for (final e in store.loadArea(areaPostReports).entries) {
-        try {
-          postReports[e.key] = PostReport.fromJson(e.value);
-        } catch (err) {
-          _log.warn('Skipping corrupt post report ${e.key}: $err');
-        }
-      }
-      for (final e in store.loadArea(areaJury).entries) {
-        try {
-          pendingJuryRequests[e.key] = JuryRequest.fromJson(e.value);
-        } catch (err) {
-          _log.warn('Skipping corrupt jury request ${e.key}: $err');
-        }
-      }
-      for (final e in store.loadArea(areaCsam).entries) {
-        final cooldown = e.value['cooldown'];
-        if (cooldown is int) {
-          _csamCooldowns[e.key] = DateTime.fromMillisecondsSinceEpoch(cooldown);
-        }
-        final strikes = e.value['strikes'];
-        if (strikes is int) _csamStrikes[e.key] = strikes;
-      }
-      _moderationLoaded = true;
-      _log.info('Loaded ${channelReports.length} channel reports, '
-          '${postReports.length} post reports, '
-          '${pendingJuryRequests.length} jury requests');
-    } catch (e) {
-      _log.warn('Failed to load moderation state: $e');
+      target = r;
+      break;
     }
+    if (target == null) return false;
+    final res = Resolution.settle(
+        channelId: entry.channelId,
+        reportHash: target.hash,
+        signerPk: signer.pk,
+        sign: signer.sign);
+    if (d.store.isHeld(res.object.hash)) return true;
+    final ok = d.deposit(res.object);
+    if (ok) _log.info('moderation: post report settled');
+    return ok;
   }
+
+  // ── Consequences (§16.4) ───────────────────────────────────────
+
+  /// The consequences of the verdicts this device holds — on a phone only
+  /// those it checked against their case (D-148, `verdictEffective`). Read
+  /// at every asking event, never stored (B13 F-2).
+  ConsequenceView? _consequences() {
+    final d = desk;
+    if (d == null) return null;
+    final s = d.store;
+    final verdicts = <ActionVerdict>[];
+    for (final o in s.heldOf(ModerationKind.verdict)) {
+      final v = Verdict.parse(o.body);
+      final age = s.attestedMinuteOf(o.hash);
+      if (v == null || age == null || !d.verdictEffective(o.hash)) continue;
+      final held = d.heldCase(v.caseId);
+      if (held == null) continue;
+      try {
+        verdicts.add(ActionVerdict.of(v, held.file,
+            ageMinute: age, caseStartMinute: held.ref.caseStartMinute));
+      } on ArgumentError {
+        continue;
+      }
+    }
+    final entries = <DirectoryEntry>[];
+    final versions = <String, List<EntryVersion>>{};
+    for (final o in s.heldOf(ModerationKind.directoryEntry)) {
+      final e = DirectoryEntry.parse(o.body);
+      final age = s.attestedMinuteOf(o.hash);
+      if (e == null) continue;
+      entries.add(e);
+      if (age != null) {
+        (versions[e.channelIdHex] ??= []).add(EntryVersion.of(e, age));
+      }
+    }
+    final objections = <String, List<HeldObjection>>{};
+    for (final o in s.heldOf(ModerationKind.objection)) {
+      final x = Objection.parse(o.body);
+      final age = s.attestedMinuteOf(o.hash);
+      if (x == null || age == null) continue;
+      final h = heldObjectionOf(x, ageMinute: age, entries: entries);
+      if (h != null) (objections[x.channelIdHex] ??= []).add(h);
+    }
+    return ConsequenceView(
+        verdicts: verdicts, objections: objections, entries: versions);
+  }
+
+  /// Whether the verdicts this device holds tombstone [channelIdHex] now
+  /// (§16.4 "Verdict": a tombstone ends collecting). Read at every asking
+  /// event, never stored.
+  bool tombstonedNow(String channelIdHex) =>
+      _desk != null &&
+      (_consequences()?.tombstonedAt(_nowMinute)(channelIdHex) ?? false);
 
   Map<String, dynamic> getChannelModerationInfo(String channelIdHex) {
     final channel = _ctx.channels[channelIdHex];
-    final reports = channelReports.values
-        .where((r) => r.channelIdHex == channelIdHex)
-        .map((r) => <String, dynamic>{
-          'reportId': r.reportId,
-          'channelId': r.channelIdHex,
-          'category': _categoryToString(r.category),
-          'reporterCount': 1,
-          'status': r.state.name,
-          'juryResult': null,
-        }).toList();
-
+    _liftExpiredPreD146CsamHide(channel);
+    final csam = csamDesk?.stateOf(hexToBytes(channelIdHex),
+        csamEventMinute(DateTime.now()));
+    final view = _desk == null ? null : _consequences();
+    final now = _nowMinute;
+    final badge = view?.badgeOfAt(now)(channelIdHex);
+    final tombstoned =
+        view?.tombstonedAt(now)(channelIdHex) ?? channel?.tombstoned ?? false;
+    final ownReports = <Map<String, dynamic>>[];
+    for (final e in _ownReports.entries) {
+      final r = rep.ChannelReport.read(e.value);
+      if (r == null || bytesToHex(r.channelId) != channelIdHex) continue;
+      ownReports.add({
+        'reportId': e.key.substring(0, 16),
+        'category': _categoryToString(r.category),
+        'type': r.type.name,
+        'state': _ownReportState(e.key),
+      });
+    }
+    final entry = _desk == null ? null : _entryOf(channelIdHex);
+    final objectable = entry != null && _operates(entry)
+        ? _objectable(channelIdHex)
+        : null;
+    final ages = RegistrationAges.active;
+    final postReports = _openPostReports(channelIdHex, entry);
     return {
       'channelId': channelIdHex,
       'isPublic': channel?.isPublic ?? false,
-      'isAdultContent': channel?.isAdult ?? false,
-      'badBadgeLevel': _badgeLevelToString(channel?.badBadgeLevel ?? 0),
+      'isAdultContent': (channel?.isAdult ?? false) ||
+          (view?.nsfw(channelIdHex, now) ?? false),
+      'badBadgeLevel':
+          _badgeLevelToString(badge ?? channel?.badBadgeLevel ?? 0),
       if (channel?.badBadgeSince != null) 'badBadgeSince': channel!.badBadgeSince!.millisecondsSinceEpoch,
       if (channel?.correctionSubmitted == true) 'correctionSubmitted': channel!.correctionSubmitted,
-      'pendingReports': reports,
-      'isTempHidden': channel?.isCsamHidden ?? false,
+      'inDirectory': entry != null,
+      'ownReports': ownReports,
+      if (postReports.isNotEmpty) 'postReports': postReports,
+      if (objectable != null && now < objectable.until)
+        'objectionUntil': attestedStart(objectable.until,
+                inMinutes: ages.ageInMinutes)
+            .millisecondsSinceEpoch,
+      'isTempHidden': (channel?.isCsamHidden ?? false) || (csam?.hidden ?? false),
       if (channel?.csamHiddenSince != null) 'tempHiddenSince': channel!.csamHiddenSince!.millisecondsSinceEpoch,
-      'tombstoned': channel?.tombstoned ?? false,
+      if (csam != null) 'csam': csam.toJson(),
+      'tombstoned': tombstoned,
     };
+  }
+
+  /// S444 F-17 (owner E-7 a; BUGFIX_CURRENT S443): the stage-2 hiding a
+  /// profile carries from before D-146 was lifted by the moderation timer
+  /// that fell with B12; it is now lifted at the next event that reads it,
+  /// once its temp-hide window has ended (§16.6, no timer). Stage 3 of that
+  /// era has its own end ([_liftExpiredPreD146CsamStage3]).
+  void _liftExpiredPreD146CsamHide(ChannelInfo? channel) {
+    if (channel == null) return;
+    if (channel.csamStage3Active) {
+      _liftExpiredPreD146CsamStage3(channel);
+      return;
+    }
+    if (!channel.isCsamHidden) return;
+    final since = channel.csamHiddenSince;
+    if (since == null || !legacyCsamHideExpired(since, DateTime.now())) return;
+    channel.isCsamHidden = false;
+    channel.csamHiddenSince = null;
+    _ctx.saveChannels();
+    _log.info(csamEventLine('pre-d146-hide-lifted',
+        hexToBytes(channel.channelIdHex),
+        {'since': since.millisecondsSinceEpoch}));
+  }
+
+  /// S444 F-8 (B9 question 8, owner E-18): stage 3 a profile carries from
+  /// before D-146 has no quorum proof, and "no tombstone is applied without
+  /// this proof" (§16.6) — the timer that would have tombstoned it fell
+  /// with B12, and nothing may do so now. Its hiding is lifted at the next
+  /// event that reads it, once the latest end of a §16.6 stage 3 has passed
+  /// ([preD146CsamStage3Expired], as F-17 for stage 2, no timer). A channel
+  /// already tombstoned is not touched here.
+  void _liftExpiredPreD146CsamStage3(ChannelInfo channel) {
+    if (channel.tombstoned) return;
+    final since = channel.csamHiddenSince;
+    if (since == null || !preD146CsamStage3Expired(since, DateTime.now())) {
+      return;
+    }
+    final windowEnd = channel.csamObjectionWindowEnd;
+    channel.isCsamHidden = false;
+    channel.csamHiddenSince = null;
+    channel.csamStage3Active = false;
+    channel.csamObjectionWindowEnd = null;
+    channel.csamObjectionJuryId = null;
+    _ctx.saveChannels();
+    _log.info(csamEventLine('pre-d146-stage3-lifted',
+        hexToBytes(channel.channelIdHex), {
+      'since': since.millisecondsSinceEpoch,
+      if (windowEnd != null) 'windowEnd': windowEnd.millisecondsSinceEpoch,
+      'reason': 'no-quorum-proof',
+    }));
   }
 
   String _categoryToString(ReportCategory cat) {
@@ -516,19 +1236,6 @@ class ChannelModerationService {
       case 3: return 'permanent';
       default: return 'none';
     }
-  }
-
-  Future<bool> dismissPostReport(String channelIdHex, String reportId) async {
-    final report = postReports[reportId];
-    if (report == null || report.channelIdHex != channelIdHex) return false;
-
-    final channel = _ctx.channels[channelIdHex];
-    if (channel == null || !_ctx.hasChannelPermission(channel, 'config')) return false;
-
-    postReports.remove(reportId);
-    persistPostReport(reportId);
-    _log.info('Post report $reportId dismissed');
-    return true;
   }
 
   Future<bool> submitBadgeCorrection(String channelIdHex, {String? newName, String? newDescription}) async {
@@ -566,73 +1273,153 @@ class ChannelModerationService {
     return true;
   }
 
-  Future<bool> contestCsamHide(String channelIdHex) async {
-    final channel = _ctx.channels[channelIdHex];
-    if (channel == null) return false;
-    if (channel.ownerNodeIdHex != _ctx.identity.userIdHex) return false;
-    if (!channel.isCsamHidden) return false;
+  // ── CSAM (§16.6) ───────────────────────────────────────────────
 
-    // Create a plausibility jury (jurors see only metadata, not content)
-    final report = channelReports.values
-        .where((r) => r.channelIdHex == channelIdHex && r.category == ReportCategory.illegalCSAM)
-        .firstOrNull;
-    if (report == null) return false;
-
-    final juryId = bytesToHex(SodiumFFI().randomBytes(16));
-    final session = _createJurySession(
-      juryId: juryId,
-      reportId: report.reportId,
-      channelIdHex: channelIdHex,
-      category: ReportCategory.illegalCSAM,
-      isPlausibilityJury: true,
+  /// The CSAM desk over the held objects of [d] (S444 B9): its inputs are
+  /// the holdings; an own appeal is signed under the operator's publisher
+  /// pseudonym and deposited.
+  CsamProcedureDesk _buildCsamDesk(ModerationDesk d) {
+    final s = d.store;
+    return HeldCsamDesk(
+      held: () => [
+        for (final o in s.heldOf(ModerationKind.csam))
+          if (s.attestedMinuteOf(o.hash) case final m?) Aged(o, m),
+      ],
+      votesOf: (Uint8List caseId) => [
+        for (final o in s.heldOf(ModerationKind.vote))
+          if (JuryVote.parse(o.body) case final v?
+              when bytesToHex(v.caseId) == bytesToHex(caseId))
+            if (s.attestedMinuteOf(o.hash) case final m?) HeldVote(v, m),
+      ],
+      reading: CsamReading(
+          report: (Uint8List reportHash) {
+            final id16 = reportHash.length > kIdentifierHashBytes
+                ? Uint8List.fromList(reportHash.sublist(0, kIdentifierHashBytes))
+                : reportHash;
+            final frame = s.objectOf(id16);
+            final o = frame == null ? null : ModerationObject.parse(frame);
+            if (o == null) return null;
+            final carried = CarriedReport(
+                frame!, [for (final a in s.attestationsOf(o.id())) a.bytes]);
+            return bytesToHex(carried.hash) == bytesToHex(reportHash)
+                ? carried
+                : null;
+          },
+          ageMinute: attestedReportMinute),
+      authorized: (Uint8List channelId, Uint8List signer) {
+        if (bytesToHex(directoryChannelIdOf(signer)) == bytesToHex(channelId)) {
+          return true;
+        }
+        final e = _entryOf(bytesToHex(channelId));
+        final k = bytesToHex(signer);
+        return e != null &&
+            (bytesToHex(e.owner) == k || e.admins.any((a) => bytesToHex(a) == k));
+      },
+      signerOf: (Uint8List channelId) {
+        final p = rolePseudonym;
+        final e = _entryOf(bytesToHex(channelId));
+        if (p == null || e == null || !_operates(e)) return null;
+        return (publicKey: p.publicKey, sign: p.sign);
+      },
+      deposit: (ModerationObject o) => d.deposit(o),
+      log: _log.info,
     );
-    if (session == null) {
-      _log.warn('Cannot form plausibility jury — not enough eligible jurors');
+  }
+
+  /// Files the operator's §16.6 appeal against the CSAM hiding of the
+  /// channel (S444 B9). `true` when an appeal of the current stage is filed
+  /// now or was filed before; the verdict of the plausibility jury it
+  /// convenes shows later in [getChannelModerationInfo] (`csam.appeals`).
+  /// Who may appeal (channel key, owner, admin of the directory entry) the
+  /// desk decides, not the 3.x owner field.
+  Future<bool> contestCsamHide(String channelIdHex) async {
+    _liftExpiredPreD146CsamHide(_ctx.channels[channelIdHex]);
+    final desk = csamDesk;
+    if (desk == null) {
+      _log.info('CSAM appeal for channel ${channelIdHex.length > 16 ? channelIdHex.substring(0, 16) : channelIdHex} '
+          'not filed — the moderation channel is not attached');
       return false;
     }
+    final outcome = desk.fileAppeal(
+        hexToBytes(channelIdHex), csamEventMinute(DateTime.now()));
+    return outcome == CsamAppealOutcome.filed ||
+        outcome == CsamAppealOutcome.alreadyFiled;
+  }
 
-    _log.info('CSAM plausibility jury $juryId formed for channel "${channel.name}" — ${session.jurorNodeIds.length} jurors');
-    return true;
+  // ── Storage (S366, §21.4.1) ────────────────────────────────────────
+  //
+  // ONE row per entry in the identity's encrypted store. S444 K5: the four
+  // 3.x areas (`moderation`, `moderation_posts`, `moderation_csam` and the
+  // 3.x rows of `moderation_jury`) held JSON reports kept on the device and
+  // the 3.x cooldowns; a report is now an object of the moderation channel,
+  // and its count is the ledger's (`channel_report_ledger.dart`). Left are
+  // the own reports (to follow them and to count the own rate) and the
+  // drawn requests with the own vote.
+  static const String areaOwnReports = 'moderation_reports';
+  static const String areaJury = 'moderation_jury';
+
+  /// Writes ONE own report (with its consumption object) — or deletes it.
+  void _persistOwnReport(String key) {
+    try {
+      final r = _ownReports[key];
+      if (r == null) {
+        _ctx.store.removeEntry(areaOwnReports, key);
+        return;
+      }
+      final c = _ownConsumptions[key];
+      _ctx.store.putEntry(areaOwnReports, key, {
+        'r': base64Encode(r),
+        if (c != null) 'c': base64Encode(c),
+      });
+    } catch (e) {
+      _log.warn('Failed to persist own report: $e');
+    }
+  }
+
+  /// Writes ONE drawn request — or deletes it.
+  void persistJuryRequest(String key) {
+    try {
+      final r = pendingJuryRequests[key];
+      if (r == null) {
+        _ctx.store.removeEntry(areaJury, key);
+        return;
+      }
+      _ctx.store.putEntry(areaJury, key, r.toJson());
+    } catch (e) {
+      _log.warn('Failed to persist jury request: $e');
+    }
+  }
+
+  void loadModeration() {
+    try {
+      final store = _ctx.store;
+      for (final e in store.loadArea(areaOwnReports).entries) {
+        final r = e.value['r'], c = e.value['c'];
+        if (r is String) _ownReports[e.key] = base64Decode(r);
+        if (c is String) _ownConsumptions[e.key] = base64Decode(c);
+      }
+      for (final e in store.loadArea(areaJury).entries) {
+        try {
+          pendingJuryRequests[e.key] = JuryRequest.fromJson(e.value);
+        } catch (err) {
+          _log.warn('Skipping corrupt jury request: $err');
+        }
+      }
+      _log.info('Loaded ${_ownReports.length} own reports, '
+          '${pendingJuryRequests.length} jury requests');
+    } catch (e) {
+      _log.warn('Failed to load moderation state: $e');
+    }
   }
 
   // ── THE CHANNEL INDEX GOSSIP IS GONE (2026-08-31, CUT) ─────────────
   //
-  // WHAT STOOD HERE. `startChannelIndexGossip` set up a timer every 5 minutes
-  // (`cleona_service.dart:1072`), `doChannelIndexGossip` then drew
-  // from `_ctx.node.routingTable.allPeers` up to THREE arbitrary, most recently
-  // seen nodes and sent them the complete channel index as an
-  // InfrastructureFrame. On that hung via `onGossipTargets`
-  // (`cleona_service.dart:1071`) the §9.5.7 piggyback delivery of the
-  // system channel summaries.
-  //
-  // WHY IT FALLS. The construction presupposes a set of ARBITRARY
-  // network nodes to which one may send unasked — the
-  // Kademlia routing table. That no longer exists in V4.1, and indeed
-  // not as a missing component, but as an abandoned model: the
-  // peer is either a pair (`K_AB`) or a responsible
-  // relay of a tag family. A "random peer" is in both
-  // cases not addressable.
-  //
-  // WHAT V4.1 PROVIDES INSTEAD — AND WHAT OF IT IS MISSING.
-  // `Cleona_Chat_Architecture_v4_1.md` §16.0 introduces for exactly this
-  // purpose the PERMANENT OBJECT CLASS: public, verifiable
-  // objects (directory, moderation cases, system channels) lie with
-  // the responsible relays and reconcile via anti-entropy between
-  // RELAY PAIRS — not via broadcast to strangers. This class is
-  // NOT built; there is no producer for it in the tree. That is the
-  // open gap, and it is NOT covered up here with a substitute broadcast.
-  //
-  // FIELD FINDING ON THIS (S357, 2026-08-31): this path was the carrier of the
-  // measured 3.17 GB/day of system channel traffic with useful share ZERO. It
-  // thus does not only fall away because its carrier is missing — it was also
-  // defective in the shipped form.
-  //
-  // THE RECEIVE SIDE FELL TOO (S398 P1): `handleChannelIndexExchange`
-  // merged V3 `ChannelIndexExchange` entries (with a subscriber count) and
-  // had no caller — no `case` in the receive switch, no sender. v4_2 §16.3
-  // makes the directory a durable object per channel, reconciled by
-  // anti-entropy between relay pairs (§16.0), and states "A subscriber
-  // count does not exist"; the V3 gossip format is not that carrier.
+  // `startChannelIndexGossip` sent the complete channel index every 5
+  // minutes to three arbitrary peers of the Kademlia routing table — the
+  // measured carrier of 3.17 GB/day of system-channel traffic with useful
+  // share zero (S357). v4_2 §16.3 makes the directory a durable object per
+  // channel of the moderation channel (§16.0); the receive side fell in
+  // S398 P1.
 
   // ── Channel Join Request (owner side) ─────────────────────────
 
@@ -742,18 +1529,32 @@ class ChannelModerationService {
   }
 
   Future<bool> joinPublicChannel(String channelIdHex) async {
-    final entry = _ctx.channelIndex.get(channelIdHex);
-    if (entry == null) return false;
+    // §16.4 "Verdict": a tombstone ends collecting and creates no new
+    // subscription.
+    if (_desk != null && (_consequences()?.tombstonedAt(_nowMinute)(channelIdHex) ?? false)) {
+      _log.info('Public channel not joined — tombstoned (§16.4)');
+      return false;
+    }
+    // S444 K6: a public channel is joined by its held directory entry
+    // (§16.3). The entry names publisher pseudonyms, no identity: a reader
+    // takes the reading material and collects through its own fixed
+    // neighbour (§16.2.5 step 4, package K8); it sends no join request and
+    // is known to no one in the channel.
+    final entry = directory.entryOf(channelIdHex);
+    if (entry == null) {
+      _log.info('Public channel not joined — no held directory entry');
+      return false;
+    }
 
     // Create local channel + conversation
     if (!_ctx.channels.containsKey(channelIdHex)) {
       final channel = ChannelInfo(
         channelIdHex: channelIdHex,
         name: entry.name,
-        description: entry.description,
-        ownerNodeIdHex: entry.ownerNodeIdHex,
+        description: entry.description.isEmpty ? null : entry.description,
+        ownerNodeIdHex: '',
         isPublic: true,
-        isAdult: entry.isAdult,
+        isAdult: entry.nsfw,
         language: entry.language,
       );
       channel.members[_ctx.identity.userIdHex] = ChannelMemberInfo(
@@ -764,7 +1565,12 @@ class ChannelModerationService {
         x25519Pk: _ctx.identity.x25519PublicKey,
         mlKemPk: _ctx.identity.mlKemPublicKey,
       );
-      _ctx.channels[channelIdHex] = channel;
+      final add = channelAdd;
+      if (add != null) {
+        add(channel);
+      } else {
+        _ctx.channels[channelIdHex] = channel;
+      }
       _ctx.saveChannels();
       _ctx.mirrorChannelToOwnDevices(channel);
 
@@ -777,1164 +1583,36 @@ class ChannelModerationService {
       _ctx.notifyStateChanged();
     }
 
-    // Send join request to channel owner via V3 sendToUser. Owner is
-    // (per §10.2) a contact for any public channel we discovered, so
-    // sendToUser handles per-device fan-out + KEM/Sig.
-    final ownerContact = _ctx.contacts[entry.ownerNodeIdHex];
-    if (ownerContact?.x25519Pk != null && ownerContact?.mlKemPk != null) {
-      final joinReq = proto.ChannelJoinRequest()
-        ..channelId = hexToBytes(entry.channelIdHex)
-        ..displayName = _ctx.displayName
-        ..ed25519Pk = _ctx.identity.ed25519PublicKey
-        ..x25519Pk = _ctx.identity.x25519PublicKey
-        ..mlKemPk = _ctx.identity.mlKemPublicKey;
-      unawaited(_ctx.sendToUser(
-        recipientUserId: hexToBytes(entry.ownerNodeIdHex),
-        messageType: proto.MessageType.MT_CHANNEL_JOIN_REQUEST,
-        payload: Uint8List.fromList(joinReq.writeToBuffer()),
-      ));
-      _log.info('CHANNEL_JOIN_REQUEST sent for "${entry.name}" to owner '
-          '${entry.ownerNodeIdHex.substring(0, 8)}');
-    } else {
-      _log.info('Joined public channel "${entry.name}" locally — owner keys not yet known');
-    }
+    // S446 K8b: the reading material of the entry goes into the reader's
+    // shared-key state, and the reader collects (joining is an edge of its
+    // collection, as opening the channel is). A member — owner, admin, or a
+    // subscriber served by 1:1 deliveries — keeps its own keys.
+    final reads = readFrom?.call(channelIdHex, entry) ?? false;
+    _log.info('Joined public channel ${channelIdHex.substring(0, 16)} from '
+        'its directory entry (counter ${entry.counter}'
+        '${reads ? ', reads from its reading material' : ''})');
     return true;
   }
 
-  // ── Moderation Timer ─────────────────────────────────────────
-
-  /// Start (or restart) the periodic moderation timer.
-  /// Interval adapts to config: ~1/6 of the shortest timeout, clamped to [5s, 5min].
-  void startModerationTimer() {
-    _moderationTimer?.cancel();
-    final shortest = [
-      moderationConfig.juryVoteTimeout,
-      moderationConfig.badgeProbationLevel1,
-      moderationConfig.csamTempHideDuration,
-      moderationConfig.singlePostEscalationTimeout,
-    ].reduce((a, b) => a < b ? a : b);
-    var intervalMs = (shortest.inMilliseconds ~/ 6).clamp(5000, 300000);
-    // For very short test timeouts (<5s), tick every second
-    if (shortest.inSeconds < 5) intervalMs = 1000;
-    _moderationTimer = Timer.periodic(Duration(milliseconds: intervalMs), (_) => _runModerationChecks());
-    _log.debug('Moderation timer started: interval=${intervalMs}ms (shortest timeout=${shortest.inSeconds}s)');
-  }
-
-  /// Periodic check of all time-based moderation limits.
-  Future<void> _runModerationChecks() async {
-    final now = DateTime.now();
-    final config = moderationConfig;
-    var changed = false;
-
-    // 1. Jury vote timeouts — attempt replacement jurors or resolve
-    for (final session in _activeSessions.values.toList()) {
-      if (session.isComplete) continue;
-      if (now.difference(session.createdAt) > config.juryVoteTimeout) {
-        _log.info('Moderation timer: jury ${session.juryId} timed out');
-        _handleJuryTimeout(session);
-        changed = true;
-      }
-    }
-
-    // 2. Badge probation — remove badge after successful probation
-    for (final channel in _ctx.channels.values) {
-      if (channel.badBadgeLevel <= 0 || channel.badBadgeLevel >= 3) continue;
-      if (!channel.correctionSubmitted) continue;
-      if (channel.badBadgeSince == null) continue;
-
-      final probation = channel.badBadgeLevel == 1
-          ? config.badgeProbationLevel1
-          : config.badgeProbationLevel2;
-      if (now.difference(channel.badBadgeSince!) >= probation) {
-        final oldLevel = channel.badBadgeLevel;
-        channel.badBadgeLevel = (channel.badBadgeLevel - 1).clamp(0, 3);
-        channel.correctionSubmitted = false;
-        if (channel.badBadgeLevel == 0) {
-          channel.badBadgeSince = null;
-        }
-        _log.info('Moderation timer: badge probation complete for "${channel.name}" ($oldLevel → ${channel.badBadgeLevel})');
-        if (channel.isPublic) await _ctx.publishChannelToIndex(channel.channelIdHex);
-        changed = true;
-      }
-    }
-
-    // 3. CSAM temp-hide — lift hide after duration expires (only Stage 2)
-    for (final channel in _ctx.channels.values) {
-      if (!channel.isCsamHidden) continue;
-      if (channel.csamStage3Active) continue; // Stage 3 manages its own lifecycle
-      if (channel.csamHiddenSince == null) continue;
-      if (now.difference(channel.csamHiddenSince!) >= config.csamTempHideDuration) {
-        channel.isCsamHidden = false;
-        channel.csamHiddenSince = null;
-        _log.info('Moderation timer: CSAM temp-hide lifted for "${channel.name}"');
-        if (channel.isPublic) await _ctx.publishChannelToIndex(channel.channelIdHex);
-        changed = true;
-      }
-    }
-
-    // 3b. CSAM Stage 3 objection window expiry → finalize tombstone
-    for (final channel in _ctx.channels.values.toList()) {
-      if (!channel.csamStage3Active) continue;
-      if (channel.tombstoned) continue;
-      if (channel.csamObjectionWindowEnd == null) continue;
-      if (now.isAfter(channel.csamObjectionWindowEnd!)) {
-        // Check if plausibility jury objected (resolved as NOT approved = objection succeeded)
-        final juryId = channel.csamObjectionJuryId;
-        if (juryId != null) {
-          final session = _activeSessions[juryId];
-          if (session != null && session.isComplete) {
-            // Plausibility jury completed — if it was NOT approved,
-            // the objection succeeded and hide should be lifted
-            // (this is handled in _resolveJury already)
-          }
-        }
-        _log.info('Moderation timer: CSAM Stage 3 objection window expired for "${channel.name}"');
-        _finalizeCsamStage3(channel);
-        changed = true;
-      }
-    }
-
-    // 4. Single-post escalation — pending post reports escalate to channel reports
-    for (final report in postReports.values.toList()) {
-      if (report.state != PostReportState.pending) continue;
-      if (now.difference(report.createdAt) >= config.singlePostEscalationTimeout) {
-        report.state = PostReportState.escalated;
-        // Create a channel-level report from the post report
-        final channelReport = ChannelReport(
-          reportId: report.reportId,
-          channelIdHex: report.channelIdHex,
-          reporterNodeIdHex: report.reporterNodeIdHex,
-          category: report.category,
-          evidencePostIds: [report.postId],
-          description: report.description,
-        );
-        channelReports[report.reportId] = channelReport;
-        _checkJuryThreshold(report.channelIdHex);
-        _log.info('Moderation timer: post report ${report.reportId} escalated to channel report');
-        changed = true;
-      }
-    }
-
-    // Clean up completed jury sessions (keep for 1 hour, then discard)
-    _activeSessions.removeWhere((id, s) =>
-        s.isComplete && now.difference(s.createdAt) > const Duration(hours: 1));
-
-    if (changed) {
-      _ctx.saveChannels();
-      // HERE the full state stays right: the pass changes at five
-      // places states across ALL reports and channels
-      // (CSAM levels, badge probation, jury deadlines, escalation), and it
-      // runs by the clock, not by a user action. Individual
-      // `persist…` calls at five nested places would here be
-      // the more error-prone variant, not the cheaper one.
-      saveModeration();
-      _ctx.notifyStateChanged();
-    }
-  }
-
-  // ── Jury selection + distribution ─────────────────────────────
-
-  /// Check if reports for a channel have reached the jury threshold.
-  void _checkJuryThreshold(String channelIdHex) {
-    final config = moderationConfig;
-    final channel = _ctx.channels[channelIdHex];
-    // Count unique reporters per category for this channel
-    final reportsByCategory = <ReportCategory, Set<String>>{};
-    for (final r in channelReports.values) {
-      if (r.channelIdHex != channelIdHex || r.state != ReportState.pending) continue;
-      reportsByCategory.putIfAbsent(r.category, () => {}).add(r.reporterNodeIdHex);
-    }
-
-    for (final entry in reportsByCategory.entries) {
-      // CSAM has special procedure — no standard jury
-      if (entry.key == ReportCategory.illegalCSAM) {
-        if (channel == null) continue;
-        final subscriberCount = channel.members.length;
-        _checkCsamThresholds(channel, entry.value.length, subscriberCount);
-        continue;
-      }
-
-      if (entry.value.length >= config.reportThresholdForJury) {
-        // Check if jury already active for this channel+category
-        final alreadyActive = _activeSessions.values.any((s) =>
-            s.channelIdHex == channelIdHex && s.category == entry.key && !s.isComplete);
-        if (alreadyActive) continue;
-
-        _initiateJury(channelIdHex, entry.key);
-      }
-    }
-  }
-
-  /// CSAM special procedure: check Stage 2 (temp-hide) and Stage 3
-  /// (extended-hide + objection window) thresholds.
-  void _checkCsamThresholds(ChannelInfo channel, int uniqueReporters, int subscriberCount) {
-    final config = moderationConfig;
-
-    // Stage 3: extended-hiding + objection window → eventual tombstone
-    final stage3Threshold = config.csamStage3Threshold(subscriberCount);
-    if (uniqueReporters >= stage3Threshold && !channel.csamStage3Active && !channel.tombstoned) {
-      _triggerCsamStage3(channel);
-      return;
-    }
-
-    // Stage 2: temporary hiding
-    final stage2Threshold = config.csamStage2Threshold(subscriberCount);
-    if (uniqueReporters >= stage2Threshold && !channel.isCsamHidden && !channel.csamStage3Active) {
-      channel.isCsamHidden = true;
-      channel.csamHiddenSince = DateTime.now();
-      _ctx.saveChannels();
-      _log.info('CSAM Stage 2: channel "${channel.name}" temporarily hidden '
-          '($uniqueReporters reporters ≥ threshold $stage2Threshold)');
-
-      // Start plausibility jury for Stage 2
-      final juryId = bytesToHex(SodiumFFI().randomBytes(16));
-      final report = channelReports.values
-          .where((r) => r.channelIdHex == channel.channelIdHex &&
-              r.category == ReportCategory.illegalCSAM)
-          .firstOrNull;
-      if (report != null) {
-        _createJurySession(
-          juryId: juryId,
-          reportId: report.reportId,
-          channelIdHex: channel.channelIdHex,
-          category: ReportCategory.illegalCSAM,
-          isPlausibilityJury: true,
-        );
-      }
-    }
-  }
-
-  /// CSAM Stage 3: extended-hide the channel and start the mandatory
-  /// objection window (§9.3.3). Tombstone is NOT written immediately —
-  /// only after the window expires without a successful objection.
-  void _triggerCsamStage3(ChannelInfo channel) {
-    final config = moderationConfig;
-
-    channel.isCsamHidden = true;
-    channel.csamHiddenSince ??= DateTime.now();
-    channel.csamStage3Active = true;
-    channel.csamObjectionWindowEnd = DateTime.now().add(config.csamObjectionWindow);
-
-    _ctx.saveChannels();
-    _log.info('CSAM Stage 3: channel "${channel.name}" extended-hidden, '
-        'objection window until ${channel.csamObjectionWindowEnd}');
-
-    // Start mandatory plausibility jury (same as Stage 2, metadata-only)
-    final juryId = bytesToHex(SodiumFFI().randomBytes(16));
-    channel.csamObjectionJuryId = juryId;
-
-    final report = channelReports.values
-        .where((r) => r.channelIdHex == channel.channelIdHex &&
-            r.category == ReportCategory.illegalCSAM)
-        .firstOrNull;
-    if (report != null) {
-      _createJurySession(
-        juryId: juryId,
-        reportId: report.reportId,
-        channelIdHex: channel.channelIdHex,
-        category: ReportCategory.illegalCSAM,
-        isPlausibilityJury: true,
-      );
-      _log.info('CSAM Stage 3: plausibility jury $juryId started for "${channel.name}"');
-    }
-
-    _ctx.saveChannels();
-    if (channel.isPublic) _ctx.publishChannelToIndex(channel.channelIdHex);
-  }
-
-  /// Finalize CSAM Stage 3: write Tombstone with reporter-quorum proof.
-  /// Called when the objection window expires without a successful objection.
-  void _finalizeCsamStage3(ChannelInfo channel) {
-    // Collect CSAM reports for this channel and build quorum proof
-    final csamReports = channelReports.values
-        .where((r) => r.channelIdHex == channel.channelIdHex &&
-            r.category == ReportCategory.illegalCSAM)
-        .toList();
-
-    final subscriberCount = channel.members.length;
-    final threshold = moderationConfig.csamStage3Threshold(subscriberCount);
-
-    // Verify we have enough unique reporters
-    final uniqueReporters = csamReports.map((r) => r.reporterNodeIdHex).toSet();
-    if (uniqueReporters.length < threshold) {
-      _log.warn('CSAM Stage 3: cannot finalize "${channel.name}" — '
-          'only ${uniqueReporters.length} reporters, need $threshold');
-      channel.csamStage3Active = false;
-      channel.csamObjectionWindowEnd = null;
-      channel.csamObjectionJuryId = null;
-      _ctx.saveChannels();
-      return;
-    }
-
-    // Build reporter-quorum proof (CsamReporterQuorumProof proto)
-    final proof = proto.CsamReporterQuorumProof()
-      ..channelId = hexToBytes(channel.channelIdHex);
-    for (final r in csamReports) {
-      proof.reporterSigs.add(proto.CsamReportSig()
-        ..reporterUserId = hexToBytes(r.reporterNodeIdHex)
-        ..reportId = hexToBytes(r.reportId)
-        ..reportedAtMs = Int64(r.createdAt.millisecondsSinceEpoch));
-    }
-
-    // Write Tombstone
-    channel.tombstoned = true;
-    channel.badBadgeLevel = 3;
-    channel.badBadgeSince = DateTime.now();
-    // S366: `remove` deletes its ONE row itself.
-    _ctx.channelIndex.remove(channel.channelIdHex);
-
-    // Store proof locally (served on-demand via DHT/gossip)
-    final proofBytes = Uint8List.fromList(proof.writeToBuffer());
-    final sodium = SodiumFFI();
-    final proofHash = computeModerationProofHash(proofBytes, sodium);
-    moderationProofs[channel.channelIdHex] = proofBytes;
-
-    _ctx.saveChannels();
-    _log.info('CSAM Stage 3: channel "${channel.name}" TOMBSTONED with '
-        '${uniqueReporters.length}-reporter quorum proof '
-        '(hash=${bytesToHex(proofHash).substring(0, 16)})');
-  }
-
-  /// Start a jury process for a channel+category.
-  void _initiateJury(String channelIdHex, ReportCategory category) {
-    final report = channelReports.values
-        .where((r) => r.channelIdHex == channelIdHex && r.category == category)
-        .firstOrNull;
-    if (report == null) return;
-
-    final juryId = bytesToHex(SodiumFFI().randomBytes(16));
-    final session = _createJurySession(
-      juryId: juryId,
-      reportId: report.reportId,
-      channelIdHex: channelIdHex,
-      category: category,
-    );
-    if (session == null) {
-      _log.warn('Cannot form jury for $channelIdHex — not enough eligible jurors');
-      return;
-    }
-
-    // Mark all pending reports as jury-active
-    for (final r in channelReports.values) {
-      if (r.channelIdHex == channelIdHex && r.category == category && r.state == ReportState.pending) {
-        r.state = ReportState.juryActive;
-        // Only the reports actually switched — those are the ones
-        // of one channel in one category, not the whole stock.
-        persistChannelReport(r.reportId);
-      }
-    }
-    _log.info('Jury $juryId initiated for $channelIdHex (${category.name}) — ${session.jurorNodeIds.length} jurors');
-  }
-
-  /// Create a jury session, select jurors, and send JuryRequests.
-  JurySession? _createJurySession({
-    required String juryId,
-    required String reportId,
-    required String channelIdHex,
-    required ReportCategory category,
-    bool isPlausibilityJury = false,
-    int juryRound = 0,
-  }) {
-    final config = moderationConfig;
-    final channel = _ctx.channels[channelIdHex];
-    final sodium = SodiumFFI();
-    final now = DateTime.now();
-    final epochDay = utcEpochDay(now);
-
-    // Select eligible jurors from accepted contacts
-    final eligible = <ContactInfo>[];
-    for (final c in _ctx.contacts.values) {
-      if (c.status != 'accepted') continue;
-      if (c.nodeIdHex == _ctx.identity.userIdHex) continue;
-      // Skip channel members (independence)
-      if (channel != null && channel.members.containsKey(c.nodeIdHex)) continue;
-      // Skip reporters for this channel
-      if (channelReports.values.any((r) => r.channelIdHex == channelIdHex && r.reporterNodeIdHex == c.nodeIdHex)) continue;
-      eligible.add(c);
-    }
-
-    if (eligible.length < config.juryMinSize) return null;
-
-    // Deterministic selection via DHT-style XOR distance (§9.3.1a).
-    // Build JurorRecords from eligible contacts and select XOR-closest to H.
-    final jurorRecords = eligible.map((c) => JurorRecord(
-      recordId: computeJurorRecordId(c.ed25519Pk!, sodium),
-      userPubKeyEd25519: c.ed25519Pk!,
-      userPubKeyMlDsa: c.mlDsaPk ?? Uint8List(0),
-      creationEpochMs: 0,
-      selfSigEd25519: Uint8List(0),
-      selfSigMlDsa: Uint8List(0),
-    )).toList();
-
-    final selectionPoint = computeSelectionPoint(
-      channelId: hexToBytes(channelIdHex),
-      categoryIndex: category.index,
-      epochDay: epochDay,
-      juryRound: juryRound,
-      sodium: sodium,
-    );
-
-    final jurySize = config.effectiveJurySize(eligible.length);
-    final selected = selectJurors(
-      selectionPoint: selectionPoint,
-      registeredJurors: jurorRecords,
-      jurySize: jurySize,
-    );
-
-    final snapshotHash = computeEligibilitySnapshotHash(
-      jurorRecords.map((j) => j.recordId).toList(),
-      sodium,
-    );
-
-    final session = JurySession(
-      juryId: juryId,
-      reportId: reportId,
-      channelIdHex: channelIdHex,
-      category: category,
-      jurorNodeIds: selected.map((j) => j.userIdHex).toList(),
-      isPlausibilityJury: isPlausibilityJury,
-      createdAt: now,
-      epochDay: epochDay,
-      juryRound: juryRound,
-      eligibilitySnapshotHash: snapshotHash,
-    );
-    _activeSessions[juryId] = session;
-
-    // Send JuryRequest to each selected juror
-    for (final j in selected) {
-      final contact = _ctx.contacts[j.userIdHex];
-      if (contact != null) _sendJuryRequest(session, contact);
-    }
-
-    return session;
-  }
-
-  /// Rebuilds the local candidate pool for [channelIdHex] — same filter as
-  /// jury creation/replacement (`_createJurySession`/`_handleJuryTimeout`)
-  /// — as [JurorRecord]s for [verifyJuryVerdict]'s tolerance-set lookup
-  /// (§9.3.1a).
-  ///
-  /// This is inherently the VERIFIER's OWN local view: own contacts, own
-  /// channel/report state, evaluated at verification time rather than at
-  /// original jury-selection time. That is exactly what
-  /// `config.jurorSetToleranceFactor` (top `factor × jurySize` records,
-  /// not just the exact jurySize) exists to absorb — see
-  /// `jury_selection.dart:isWithinToleranceSet`. Used both by the
-  /// initiator (verifying its own resolution before applying a
-  /// consequence) and by a receiving juror (verifying the initiator's
-  /// broadcast claim); both call sites necessarily see a candidate pool
-  /// that can have drifted slightly from the one at jury creation, which
-  /// is the whole reason the tolerance set is wider than the jury itself.
-  List<JurorRecord> _eligibleJurorRecordsForVerification(
-      String channelIdHex, SodiumFFI sodium) {
-    final channel = _ctx.channels[channelIdHex];
-    final eligible = <ContactInfo>[];
-    for (final c in _ctx.contacts.values) {
-      if (c.status != 'accepted') continue;
-      if (c.nodeIdHex == _ctx.identity.userIdHex) continue;
-      if (c.ed25519Pk == null) continue;
-      if (channel != null && channel.members.containsKey(c.nodeIdHex)) continue;
-      if (channelReports.values.any((r) =>
-          r.channelIdHex == channelIdHex && r.reporterNodeIdHex == c.nodeIdHex)) {
-        continue;
-      }
-      eligible.add(c);
-    }
-    return eligible
-        .map((c) => JurorRecord(
-              recordId: computeJurorRecordId(c.ed25519Pk!, sodium),
-              userPubKeyEd25519: c.ed25519Pk!,
-              userPubKeyMlDsa: c.mlDsaPk ?? Uint8List(0),
-              creationEpochMs: 0,
-              selfSigEd25519: Uint8List(0),
-              selfSigMlDsa: Uint8List(0),
-            ))
-        .toList();
-  }
-
-  /// Send an encrypted JuryRequest to a juror.
-  void _sendJuryRequest(JurySession session, ContactInfo juror) {
-    final channel = _ctx.channels[session.channelIdHex];
-    final juryReq = proto.JuryRequestMsg()
-      ..juryId = hexToBytes(session.juryId)
-      ..channelId = hexToBytes(session.channelIdHex)
-      ..reportId = hexToBytes(session.reportId)
-      ..category = session.category.index
-      ..channelName = channel?.name ?? 'Unknown'
-      ..channelLanguage = channel?.language ?? ''
-      ..epochDay = session.epochDay
-      ..juryRound = session.juryRound
-      ..eligibilitySnapshotHash = session.eligibilitySnapshotHash;
-
-    final report = channelReports[session.reportId];
-    if (report != null) {
-      juryReq.reportDescription = report.description ?? '';
-      for (final eid in report.evidencePostIds) {
-        juryReq.evidencePostIds.add(hexToBytes(eid));
-      }
-    }
-
-    if (juror.x25519Pk == null || juror.mlKemPk == null) return;
-    // V3: JURY_REQUEST routes via CHANNEL_JURY_VOTE (V3 enum has no
-    // JURY_REQUEST — same Sub-Message-Bump TODO as Channel-Join).
-    _ctx.sendToUser(
-      recipientUserId: hexToBytes(juror.nodeIdHex),
-      messageType: proto.MessageType.MT_CHANNEL_JURY_VOTE,
-      payload: Uint8List.fromList(juryReq.writeToBuffer()),
-      groupId: hexToBytes(session.channelIdHex),
-    );
-  }
-
-  /// Handle incoming JuryRequest (we've been selected as juror).
-  ///
-  /// V3-direct: [payload] is the already-decrypted+authenticated
-  /// `JuryRequestMsg` proto bytes (V3 receive pipeline). [senderUserId]
-  /// is the jury initiator's user-id (`frame.senderUserId`) — recorded
-  /// as `requesterNodeIdHex` for the vote-back routing.
-  void handleIncomingJuryRequest(Uint8List payload, Uint8List senderUserId) {
-    try {
-      final msg = proto.JuryRequestMsg.fromBuffer(payload);
-      final juryId = bytesToHex(Uint8List.fromList(msg.juryId));
-      final reportId = bytesToHex(Uint8List.fromList(msg.reportId));
-      final channelIdHex = bytesToHex(Uint8List.fromList(msg.channelId));
-      final senderHex = bytesToHex(senderUserId);
-
-      final request = JuryRequest(
-        juryId: juryId,
-        reportId: reportId,
-        channelIdHex: channelIdHex,
-        category: ReportCategory.values[msg.category],
-        channelName: msg.channelName,
-        channelLanguage: msg.channelLanguage,
-        reportDescription: msg.reportDescription.isNotEmpty ? msg.reportDescription : null,
-        requesterNodeIdHex: senderHex,
-        epochDay: msg.epochDay,
-        juryRound: msg.juryRound,
-      );
-
-      pendingJuryRequests[juryId] = request;
-      persistJuryRequest(juryId);
-      onJuryRequestReceived?.call(request);
-      _ctx.notifyStateChanged();
-      // Identifier instead of name: `msg.channelName` comes FROM THE NETWORK and
-      // thus belongs to no local `ChannelInfo` whose constructor
-      // would register it with `LogRedaction` — it would stand here as the
-      // only channel name in plaintext, while every local one is
-      // redacted. The jury speaks about the identifier anyway.
-      _log.info('Received jury request $juryId for channel $channelIdHex');
-    } catch (e) {
-      _log.debug('Jury request error: $e');
-    }
-  }
-
-  /// Handle vote submission — also sends vote back to requester.
-  Future<bool> submitJuryVote(String juryId, String reportId, int vote, {String? reason}) async {
-    final request = pendingJuryRequests[juryId];
-    if (request == null) return false;
-
-    request.vote = JuryVoteResult.values[vote];
-    request.votedAt = DateTime.now();
-    persistJuryRequest(juryId);
-
-    // Send vote back to the jury initiator
-    if (request.requesterNodeIdHex != null) {
-      final contact = _ctx.contacts[request.requesterNodeIdHex!];
-      if (contact?.x25519Pk != null && contact?.mlKemPk != null) {
-        final sodium = SodiumFFI();
-        final consequence = consequenceForCategory(request.category);
-
-        // Hybrid-sign the canonical verdict core (§9.3.1a)
-        final verdictCore = computeVerdictCoreHash(
-          juryId: hexToBytes(juryId),
-          channelId: hexToBytes(request.channelIdHex),
-          reportId: hexToBytes(reportId),
-          vote: vote,
-          consequence: consequence.index,
-          epochDay: request.epochDay,
-          juryRound: request.juryRound,
-          sodium: sodium,
-        );
-
-        final voteMsg = proto.JuryVoteMsg()
-          ..juryId = hexToBytes(juryId)
-          ..reportId = hexToBytes(reportId)
-          ..vote = vote
-          ..reason = reason ?? ''
-          ..sigEd25519 = sodium.signEd25519(verdictCore, _ctx.identity.ed25519SecretKey)
-          ..sigMlDsa = OqsFFI().mlDsaSign(verdictCore, _ctx.identity.mlDsaSecretKey)
-          ..juryRound = request.juryRound
-          ..epochDay = request.epochDay;
-        await _ctx.sendToUser(
-          recipientUserId: hexToBytes(request.requesterNodeIdHex!),
-          messageType: proto.MessageType.MT_CHANNEL_JURY_VOTE,
-          payload: Uint8List.fromList(voteMsg.writeToBuffer()),
-          groupId: hexToBytes(request.channelIdHex),
-        );
-      }
-    }
-
-    _log.info('Jury vote submitted for $juryId: ${JuryVoteResult.values[vote].name}');
-    return true;
-  }
-
-  /// Handle incoming jury vote (we initiated this jury).
-  ///
-  /// V3-direct: [payload] is the already-decrypted+authenticated
-  /// `JuryVoteMsg` proto bytes (V3 receive pipeline). [senderUserId] is
-  /// the voter's user-id (`frame.senderUserId`) — recorded in the
-  /// session's vote map.
-  void handleIncomingJuryVote(Uint8List payload, Uint8List senderUserId) {
-    try {
-      final msg = proto.JuryVoteMsg.fromBuffer(payload);
-      final juryId = bytesToHex(Uint8List.fromList(msg.juryId));
-      final voterHex = bytesToHex(senderUserId);
-
-      final session = _activeSessions[juryId];
-      if (session == null) return;
-
-      // Only selected jurors may vote — anyone who learns the juryId could
-      // otherwise stuff the vote map and force early resolution (§9.3.1).
-      if (!session.jurorNodeIds.contains(voterHex)) {
-        _log.warn('Jury $juryId: vote from non-juror $voterHex dropped');
-        return;
-      }
-
-      session.votes[voterHex] = JuryVoteResult.values[msg.vote];
-
-      // Store hybrid signature for verdict proof (§9.3.1a)
-      if (msg.sigEd25519.isNotEmpty && msg.sigMlDsa.isNotEmpty) {
-        session.verdictSigs[voterHex] = JurorVerdictSigData(
-          sigEd25519: Uint8List.fromList(msg.sigEd25519),
-          sigMlDsa: Uint8List.fromList(msg.sigMlDsa),
-          vote: msg.vote,
-        );
-      }
-
-      _log.info('Jury $juryId: vote from $voterHex = ${JuryVoteResult.values[msg.vote].name} (sig=${msg.sigEd25519.isNotEmpty ? "yes" : "no"})');
-
-      // Check if all votes are in
-      _checkJuryCompletion(session);
-    } catch (e) {
-      _log.debug('Jury vote error: $e');
-    }
-  }
-
-  /// Check if a jury has enough votes to reach a decision.
-  void _checkJuryCompletion(JurySession session) {
-    final config = moderationConfig;
-    final totalJurors = session.jurorNodeIds.length;
-    final voteCount = session.votes.length;
-
-    if (voteCount < totalJurors) {
-      // Check for timeout
-      if (DateTime.now().difference(session.createdAt) > config.juryVoteTimeout) {
-        _log.info('Jury ${session.juryId} timed out with $voteCount/$totalJurors votes');
-        _handleJuryTimeout(session);
-      }
-      return;
-    }
-
-    _resolveJury(session);
-  }
-
-  /// Handle jury timeout — attempt deterministic replacement jurors
-  /// (§9.3.1a: next-closest records to H with juryRound+1, max 2 rounds).
-  void _handleJuryTimeout(JurySession session) {
-    final config = moderationConfig;
-
-    // Identify non-responding jurors
-    final nonResponders = session.jurorNodeIds
-        .where((id) => !session.votes.containsKey(id))
-        .toList();
-
-    if (nonResponders.isEmpty || session.juryRound >= config.juryReplacementRounds) {
-      _log.info('Jury ${session.juryId}: no more replacement rounds '
-          '(round=${session.juryRound}, max=${config.juryReplacementRounds}) — resolving');
-      _resolveJury(session);
-      return;
-    }
-
-    // Build candidate pool (same filter as _createJurySession)
-    final channel = _ctx.channels[session.channelIdHex];
-    final sodium = SodiumFFI();
-    final eligible = <ContactInfo>[];
-    for (final c in _ctx.contacts.values) {
-      if (c.status != 'accepted') continue;
-      if (c.nodeIdHex == _ctx.identity.userIdHex) continue;
-      if (c.ed25519Pk == null) continue;
-      if (channel != null && channel.members.containsKey(c.nodeIdHex)) continue;
-      if (channelReports.values.any((r) =>
-          r.channelIdHex == session.channelIdHex &&
-          r.reporterNodeIdHex == c.nodeIdHex)) {
-        continue;
-      }
-      // Exclude already-selected jurors (both responded and non-responded)
-      if (session.jurorNodeIds.contains(c.nodeIdHex)) continue;
-      eligible.add(c);
-    }
-
-    if (eligible.isEmpty) {
-      _log.info('Jury ${session.juryId}: no replacement candidates available — resolving');
-      _resolveJury(session);
-      return;
-    }
-
-    // Compute new selection point with incremented round
-    final nextRound = session.juryRound + 1;
-    final newH = computeSelectionPoint(
-      channelId: hexToBytes(session.channelIdHex),
-      categoryIndex: session.category.index,
-      epochDay: session.epochDay,
-      juryRound: nextRound,
-      sodium: sodium,
-    );
-
-    final jurorRecords = eligible.map((c) => JurorRecord(
-      recordId: computeJurorRecordId(c.ed25519Pk!, sodium),
-      userPubKeyEd25519: c.ed25519Pk!,
-      userPubKeyMlDsa: c.mlDsaPk ?? Uint8List(0),
-      creationEpochMs: 0,
-      selfSigEd25519: Uint8List(0),
-      selfSigMlDsa: Uint8List(0),
-    )).toList();
-
-    // Select replacements for non-responders (XOR-closest to new H)
-    final replacements = selectJurors(
-      selectionPoint: newH,
-      registeredJurors: jurorRecords,
-      jurySize: nonResponders.length,
-    );
-
-    if (replacements.isEmpty) {
-      _log.info('Jury ${session.juryId}: replacement selection empty — resolving');
-      _resolveJury(session);
-      return;
-    }
-
-    // Swap non-responders for replacements in the session
-    for (var i = 0; i < nonResponders.length && i < replacements.length; i++) {
-      final oldIdx = session.jurorNodeIds.indexOf(nonResponders[i]);
-      if (oldIdx >= 0) {
-        session.jurorNodeIds[oldIdx] = replacements[i].userIdHex;
-      }
-    }
-
-    // Update session metadata (recreate with new round via mutable fields)
-    // Note: juryRound is final, so we create a replacement session
-    final newSession = JurySession(
-      juryId: session.juryId,
-      reportId: session.reportId,
-      channelIdHex: session.channelIdHex,
-      category: session.category,
-      jurorNodeIds: session.jurorNodeIds,
-      isPlausibilityJury: session.isPlausibilityJury,
-      createdAt: DateTime.now(),
-      epochDay: session.epochDay,
-      juryRound: nextRound,
-      eligibilitySnapshotHash: session.eligibilitySnapshotHash,
-    );
-    // Carry over existing votes and sigs
-    newSession.votes.addAll(session.votes);
-    newSession.verdictSigs.addAll(session.verdictSigs);
-    _activeSessions[session.juryId] = newSession;
-
-    // Send JuryRequest to replacement jurors
-    for (final j in replacements) {
-      final contact = _ctx.contacts[j.userIdHex];
-      if (contact != null) _sendJuryRequest(newSession, contact);
-    }
-
-    _log.info('Jury ${session.juryId}: replaced ${replacements.length} '
-        'non-responders in round $nextRound '
-        '(jurors: ${newSession.jurorNodeIds.length})');
-    // HERE STOOD `saveModeration()` AND WROTE NOTHING NEW. This
-    // body changes exclusively `_activeSessions` — a map that lies
-    // in NONE of the four areas and was never persisted (it
-    // is discarded in the timer after an hour anyway). The call was
-    // a full write of unchanged data. It is dropped; whoever wants to make the
-    // running sessions of a day survivable needs
-    // an own area for that, not this call.
-  }
-
-  /// Resolve a jury — compute result and apply consequences.
-  void _resolveJury(JurySession session) {
-    final config = moderationConfig;
-    var approve = 0;
-    var reject = 0;
-    var abstain = 0;
-
-    for (final v in session.votes.values) {
-      switch (v) {
-        case JuryVoteResult.approve: approve++;
-        case JuryVoteResult.reject: reject++;
-        case JuryVoteResult.abstain: abstain++;
-      }
-    }
-
-    // Hard quorum (§9.3.4): approvals are measured against the NOMINAL
-    // jury size (number of selected jurors), never against the number of
-    // responders — rejections, abstentions and timeouts do not lower the
-    // bar. A session that misses the quorum resolves with no consequence.
-    final nominalJurySize = session.jurorNodeIds.length;
-    final approved = config.juryApproved(
-        approvals: approve, nominalJurySize: nominalJurySize);
-    session.isComplete = true;
-
-    _log.info('Jury ${session.juryId} resolved: approve=$approve reject=$reject abstain=$abstain quorum=${config.juryHardQuorum(nominalJurySize)}/$nominalJurySize → ${approved ? "APPROVED" : "REJECTED"}');
-
-    if (approved) {
-      // §9.3.1a: verify BEFORE applying — the collected juror signatures
-      // must actually check out against the tolerance set, not just the
-      // initiator's own local vote tally. Deliberately runs for
-      // SELF-INITIATED juries too, not only for verdicts received from
-      // elsewhere: `_applyJuryConsequence` is the one place that mutates
-      // `badBadgeLevel`/`tombstoned`, and the initiator's local
-      // `session.votes`/`jurorNodeIds` are exactly the state a bug (the
-      // replacement-round mutation in `_handleJuryTimeout` rewrites
-      // `jurorNodeIds` in place) or a compromised initiator could corrupt
-      // without any external check ever catching it — "the network
-      // validates, not the app" (`sybil_transport_validator.dart`) is
-      // read here as "not even the app that happens to be the initiator
-      // is exempt". Running the same check on both sides also guarantees
-      // the initiator can never apply a consequence locally that it could
-      // not also prove to a juror that received the broadcast result.
-      final sodium = SodiumFFI();
-      final oqs = OqsFFI();
-      final resultForVerification = proto.JuryResultMsg()
-        ..juryId = hexToBytes(session.juryId)
-        ..reportId = hexToBytes(session.reportId)
-        ..channelId = hexToBytes(session.channelIdHex)
-        ..consequence = consequenceForCategory(session.category).index
-        ..votesApprove = approve
-        ..votesReject = reject
-        ..votesAbstain = abstain
-        ..eligibilitySnapshotHash = session.eligibilitySnapshotHash
-        ..epochDay = session.epochDay
-        ..juryRound = session.juryRound;
-      for (final entry in session.verdictSigs.entries) {
-        resultForVerification.jurorSigs.add(proto.JurorVerdictSig()
-          ..jurorUserId = hexToBytes(entry.key)
-          ..sigEd25519 = entry.value.sigEd25519
-          ..sigMlDsa = entry.value.sigMlDsa
-          ..vote = entry.value.vote);
-      }
-
-      final verification = verifyJuryVerdict(
-        result: resultForVerification,
-        registeredJurors:
-            _eligibleJurorRecordsForVerification(session.channelIdHex, sodium),
-        category: session.category,
-        config: config,
-        sodium: sodium,
-        oqs: oqs,
-      );
-
-      switch (verification) {
-        case VerdictVerification.failed:
-          // Signatures were present but did not check out (forged, too
-          // few, or outside the tolerance set) — never silently dropped:
-          // counted AND logged, matching the "dropped: reason" pattern
-          // used elsewhere in this file (e.g. `handleIncomingChannelReport`).
-          verdictVerificationFailures++;
-          _log.warn('Jury ${session.juryId}: verdict verification FAILED '
-              '(${session.verdictSigs.length} sig(s) collected, need '
-              '${config.juryHardQuorum(nominalJurySize)}/$nominalJurySize valid '
-              'within tolerance set) — consequence NOT applied');
-        case VerdictVerification.legacyUnproven:
-          // No juror attached a hybrid signature at all — Phase 1
-          // observe-only: accepted, but flagged.
-          _log.warn('Jury ${session.juryId}: verdict has NO juror '
-              'signatures — applying unproven (Phase 1 observe-only, §9.3.1a)');
-          _applyJuryConsequence(session);
-        case VerdictVerification.verified:
-          _applyJuryConsequence(session);
-      }
-    } else if (session.isPlausibilityJury) {
-      // Plausibility jury rejected = CSAM hide was unjustified → lift hide
-      final channel = _ctx.channels[session.channelIdHex];
-      if (channel != null && channel.isCsamHidden) {
-        channel.isCsamHidden = false;
-        channel.csamHiddenSince = null;
-        if (channel.badBadgeLevel > 0) {
-          channel.badBadgeLevel--;
-        }
-        // Also cancel Stage 3 if active
-        if (channel.csamStage3Active) {
-          channel.csamStage3Active = false;
-          channel.csamObjectionWindowEnd = null;
-          channel.csamObjectionJuryId = null;
-          _log.info('CSAM Stage 3 cancelled for "${channel.name}" — objection upheld');
-        }
-        _ctx.saveChannels();
-        _log.info('CSAM hide lifted for "${channel.name}" after plausibility jury rejection');
-      }
-    }
-
-    // Mark reports as resolved
-    for (final r in channelReports.values) {
-      if (r.channelIdHex == session.channelIdHex && r.state == ReportState.juryActive) {
-        r.state = ReportState.resolved;
-        persistChannelReport(r.reportId);
-      }
-    }
-
-    // Send result to all jurors
-    _broadcastJuryResult(session, approve, reject, abstain);
-  }
-
-  /// Apply the consequence of an approved jury verdict.
-  void _applyJuryConsequence(JurySession session) {
-    final channel = _ctx.channels[session.channelIdHex];
-    if (channel == null) return;
-
-    final consequence = consequenceForCategory(session.category);
-
-    switch (consequence) {
-      case JuryConsequence.reclassifyNsfw:
-        channel.isAdult = true;
-        channel.badBadgeLevel = (channel.badBadgeLevel + 1).clamp(0, 3);
-        channel.badBadgeSince = DateTime.now();
-        _log.info('Channel "${channel.name}" relabeled as NSFW, badge level ${channel.badBadgeLevel}');
-        break;
-      case JuryConsequence.addBadBadge:
-        channel.badBadgeLevel = (channel.badBadgeLevel + 1).clamp(0, 3);
-        channel.badBadgeSince = DateTime.now();
-        _log.info('Channel "${channel.name}" badge escalated to level ${channel.badBadgeLevel}');
-        break;
-      case JuryConsequence.deleteChannel:
-        channel.badBadgeLevel = 3;
-        channel.badBadgeSince = DateTime.now();
-        channel.tombstoned = true;
-        // S366: `remove` deletes its ONE row itself.
-        _ctx.channelIndex.remove(session.channelIdHex);
-        _log.info('Channel "${channel.name}" tombstoned (permanent badge)');
-        break;
-      case JuryConsequence.noAction:
-        _log.info('Channel "${channel.name}" no action (CSAM has special procedure)');
-        break;
-    }
-
-    _ctx.saveChannels();
-    // Update index
-    if (channel.isPublic) {
-      _ctx.publishChannelToIndex(channel.channelIdHex);
-    }
-  }
-
-  /// Send jury result to all jurors.
-  void _broadcastJuryResult(JurySession session, int approve, int reject, int abstain) {
-    final channel = _ctx.channels[session.channelIdHex];
-
-    final resultMsg = proto.JuryResultMsg()
-      ..juryId = hexToBytes(session.juryId)
-      ..reportId = hexToBytes(session.reportId)
-      ..channelId = hexToBytes(session.channelIdHex)
-      ..consequence = consequenceForCategory(session.category).index
-      ..votesApprove = approve
-      ..votesReject = reject
-      ..votesAbstain = abstain
-      ..newBadBadgeLevel = channel?.badBadgeLevel ?? 0
-      ..eligibilitySnapshotHash = session.eligibilitySnapshotHash
-      ..epochDay = session.epochDay
-      ..juryRound = session.juryRound;
-
-    // Attach collected juror verdict signatures (§9.3.1a)
-    for (final entry in session.verdictSigs.entries) {
-      resultMsg.jurorSigs.add(proto.JurorVerdictSig()
-        ..jurorUserId = hexToBytes(entry.key)
-        ..sigEd25519 = entry.value.sigEd25519
-        ..sigMlDsa = entry.value.sigMlDsa
-        ..vote = entry.value.vote);
-    }
-
-    final payload = Uint8List.fromList(resultMsg.writeToBuffer());
-    final channelIdBytes = hexToBytes(session.channelIdHex);
-
-    for (final jurorId in session.jurorNodeIds) {
-      final contact = _ctx.contacts[jurorId];
-      if (contact?.x25519Pk == null || contact?.mlKemPk == null) continue;
-      _ctx.sendToUser(
-        recipientUserId: hexToBytes(jurorId),
-        messageType: proto.MessageType.MT_CHANNEL_MOD_DECISION,
-        payload: payload,
-        groupId: channelIdBytes,
-      );
-    }
-  }
-
-  /// Handle incoming jury result (we were a juror).
-  ///
-  /// V3-direct: [payload] is the already-decrypted+authenticated
-  /// `JuryResultMsg` proto bytes (V3 receive pipeline). The handler only
-  /// removes the local pending entry and logs the tally — no sender
-  /// argument is needed (sender authenticity is already enforced by the
-  /// V3 outer Device-Sig + inner User-Sig chain).
-  void handleIncomingJuryResult(Uint8List payload) {
-    try {
-      final msg = proto.JuryResultMsg.fromBuffer(payload);
-      final juryId = bytesToHex(Uint8List.fromList(msg.juryId));
-
-      // §9.3.1a: cross-check the initiator's claimed verdict against the
-      // hybrid signatures it attached — closes the gap where WE, having
-      // actually cast a vote in this jury, had no way to detect an
-      // initiator that is lying (or just buggy) about the tally or
-      // consequence it claims the jury reached. `verifyJuryVerdict` needs
-      // the original ReportCategory to recompute the same selection point
-      // used at jury creation (`JuryResultMsg` itself carries only the
-      // post-mapped `consequence`, a lossy many-to-one map — see
-      // `verdict_verifier.dart`); read from our own still-pending
-      // `JuryRequest` for this juryId, BEFORE it is cleared below.
-      final pending = pendingJuryRequests[juryId];
-      if (pending == null) {
-        // Every recipient of MT_CHANNEL_MOD_DECISION is a juror the
-        // initiator addressed directly (`_broadcastJuryResult` sends only
-        // to `session.jurorNodeIds`) — so an honest, first delivery
-        // always finds a pending entry here. A missing one is far more
-        // likely a harmless duplicate/retransmit of a result we already
-        // processed (and already removed from `pendingJuryRequests`) than
-        // an attack — this handler applies no local consequence either
-        // way, so there is nothing at risk from skipping. Logged (not
-        // silently ignored) and kept in its own bucket, not counted as a
-        // verification FAILURE: that count is reserved for a verdict we
-        // could actually check and that did not check out.
-        _log.info('Jury result for $juryId: no matching local JuryRequest '
-            '(already processed, or never a participant) — skipping '
-            'verification');
-      } else {
-        final sodium = SodiumFFI();
-        final oqs = OqsFFI();
-        final verification = verifyJuryVerdict(
-          result: msg,
-          registeredJurors: _eligibleJurorRecordsForVerification(
-              pending.channelIdHex, sodium),
-          category: pending.category,
-          config: moderationConfig,
-          sodium: sodium,
-          oqs: oqs,
-        );
-        switch (verification) {
-          case VerdictVerification.failed:
-            verdictVerificationFailures++;
-            _log.warn('Jury result for $juryId: verdict verification '
-                'FAILED — initiator\'s claimed tally/consequence does not '
-                'check out against the attached juror signatures');
-          case VerdictVerification.legacyUnproven:
-            _log.warn('Jury result for $juryId: no juror signatures '
-                'attached — unproven (Phase 1 observe-only, §9.3.1a)');
-          case VerdictVerification.verified:
-            _log.info('Jury result for $juryId: verdict verification OK');
-        }
-      }
-
-      // Remove from pending requests
-      pendingJuryRequests.remove(juryId);
-      persistJuryRequest(juryId);
-      _ctx.notifyStateChanged();
-
-      _log.info('Jury result for $juryId: approve=${msg.votesApprove} reject=${msg.votesReject} abstain=${msg.votesAbstain}');
-    } catch (e) {
-      _log.debug('Jury result error: $e');
-    }
-  }
-
-  /// Handle incoming channel report (forwarded from reporter).
-  ///
-  /// V3-direct: [payload] is the already-decrypted+authenticated
-  /// `ChannelReportMsg` proto bytes (V3 receive pipeline). [senderUserId]
-  /// is the reporter's user-id (`frame.senderUserId`) — recorded as
-  /// `reporterNodeIdHex` on the stored `ChannelReport`.
-  void handleIncomingChannelReport(Uint8List payload, Uint8List senderUserId) {
-    try {
-      final msg = proto.ChannelReportMsg.fromBuffer(payload);
-      final channelIdHex = bytesToHex(Uint8List.fromList(msg.channelId));
-      final reportId = bytesToHex(Uint8List.fromList(msg.reportId));
-      final reporterHex = bytesToHex(senderUserId);
-
-      // reportId is sender-chosen — never let it overwrite someone else's
-      // stored report (report censorship via id collision).
-      final existing = channelReports[reportId];
-      if (existing != null && existing.reporterNodeIdHex != reporterHex) {
-        _log.warn('Channel report $reportId from $reporterHex dropped: '
-            'id collision with report from ${existing.reporterNodeIdHex}');
-        return;
-      }
-
-      // Evidence sanity (§9.3.1): 1-10 evidence posts, valid category.
-      if (msg.evidencePostIds.isEmpty || msg.evidencePostIds.length > 10) {
-        _log.warn('Channel report $reportId from $reporterHex dropped: '
-            'evidence count ${msg.evidencePostIds.length} outside 1-10');
-        return;
-      }
-      if (msg.category < 0 || msg.category >= ReportCategory.values.length) {
-        _log.warn('Channel report $reportId from $reporterHex dropped: '
-            'invalid category ${msg.category}');
-        return;
-      }
-
-      // ── THE SECOND HALF OF THIS CHECK IS GONE (2026-08-31, CUT) ─
-      //
-      // Until now it said (v3_0 §9.4.1): "reporter must be known to us —
-      // either as contact OR visible in the routing table", the
-      // second member as `_ctx.node.routingTable.getPeerByUserId(...)`.
-      // The routing table has been deleted with `lib/core/dht/`; in V4.1
-      // there is no set of strangers "somehow seen in the network" from
-      // which this question could be answered.
-      //
-      // NOT REPLACED, BUT NARROWER: the branch falls without replacement, thus
-      // the contact condition alone remains. That is STRICTER than
-      // before (reports of unknown parties now always fall), not
-      // looser — a silent weakening would be the worse thing here.
-      //
-      // WHAT V4.1 PROVIDES AT THIS PLACE IS SOMETHING ELSE and is missing:
-      // §16.4 qualifies the reporter via "registration >= 7 days" and
-      // a role pseudonym from the juror list (§16.5), not
-      // via reachability. Both are unbuilt. Until then
-      // report reception is restricted to contacts, and that stands here.
-      final knownContact = _ctx.contacts.containsKey(reporterHex);
-      if (!knownContact) {
-        _log.warn('Channel report $reportId from $reporterHex dropped: '
-            'reporter is not a contact (V4.1 §16.4 reporter qualification '
-            'via registration age is not built yet)');
-        return;
-      }
-
-      // Receive-side rate limit (§9.4): sender-side checks are not
-      // enforceable on a remote node.
-      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
-      final recentFromReporter = channelReports.values.where((r) =>
-          r.reporterNodeIdHex == reporterHex &&
-          r.createdAt.isAfter(cutoff)).length;
-      if (recentFromReporter >= moderationConfig.maxReportsPerIdentityPerDay) {
-        _log.warn('Channel report from $reporterHex dropped: '
-            'daily report limit reached');
-        return;
-      }
-
-      // Store the report
-      final report = ChannelReport(
-        reportId: reportId,
-        channelIdHex: channelIdHex,
-        reporterNodeIdHex: reporterHex,
-        category: ReportCategory.values[msg.category],
-        evidencePostIds: msg.evidencePostIds.map((e) => bytesToHex(Uint8List.fromList(e))).toList(),
-        description: msg.description.isNotEmpty ? msg.description : null,
-      );
-      channelReports[reportId] = report;
-      persistChannelReport(reportId);
-
-      // Check if jury threshold is now reached
-      _checkJuryThreshold(channelIdHex);
-
-      _log.info('Received channel report $reportId for $channelIdHex from $reporterHex');
-    } catch (e) {
-      _log.debug('Channel report error: $e');
-    }
-  }
-
-  // ── V3 Dispatch Handlers ──────────────────────────────────────
-
-  /// §9.3.1 Bad Badge Reporting (moderation Phase 2, not yet implemented).
-  void handleChannelBadBadgeReport(HarvestEvent event) {}
+  // ── THE 3.x PUSH JURY IS GONE (S443, moderation block B12) ──────────
+  //
+  // A periodic moderation timer, the jury trigger, the CSAM stages counted
+  // against the member list and a named Ed25519 + ML-DSA vote sent as
+  // `MT_CHANNEL_JURY_VOTE` / `MT_CHANNEL_MOD_DECISION` fell with v4_2 §16.4
+  // after D-146 (S442 E-30): "Pull instead of push. No one addresses the
+  // drawn candidates"; the vote is a ring-signed object
+  // (`mycelium/berichte/S440-PRUEFUNG-JURY-CODE.md` A-1 … A-14). The blocks
+  // in `lib/core/moderation/` replace it; this service files the own
+  // objects over the desk.
+
+  // ── Dispatch Handlers ─────────────────────────────────────────
+  //
+  // S443 B12: the handlers of MT_CHANNEL_BAD_BADGE_REPORT (65, empty),
+  // MT_CHANNEL_JURY_VOTE (66), MT_CHANNEL_MOD_DECISION (67) and
+  // MT_CHANNEL_SUBSCRIBE_PROBE (68, empty) fell with the push jury; the four
+  // numbers are reserved in `proto/transport.proto`. A frame of one of them
+  // from 4.2.8/4.2.9 is discarded as an unknown type
+  // (`handleApplicationFrame`, S398 R-1) — no handler, no answer.
 
   /// V3-direct handler for MT_CHANNEL_JOIN_REQUEST (Wave 2B.3, §10.2).
   /// Owner-bound AppFrame; payload is the `ChannelJoinRequest` proto
@@ -1946,88 +1624,20 @@ class ChannelModerationService {
     );
   }
 
-  /// V3-direct handler for MT_CHANNEL_REPORT (Wave 2B.3, §10.2). No
-  /// active V3 sender today (reportChannel mutates local state only) —
-  /// handler in place so future moderator-fanout can land without a
-  /// silent drop. Payload is the `ChannelReportMsg` proto already
-  /// decrypted+authenticated by the V3 receive pipeline.
+  /// MT_CHANNEL_REPORT (Wave 2B.3, §10.2): no 4.2 device sends one — a
+  /// report is an object of the moderation channel, never a message
+  /// (§16.0, §16.4 "Reports"; S444 K5). A frame of a 4.2.8/4.2.9 device is
+  /// discarded here; until S444 it was kept as a 3.x report of a contact.
   void handleChannelReport(HarvestEvent event) {
-    handleIncomingChannelReport(
-      Uint8List.fromList(event.payload),
-      Uint8List.fromList(event.senderUserId),
-    );
+    _log.debug('MT_CHANNEL_REPORT discarded — reports are objects of the '
+        'moderation channel (§16.4)');
   }
-
-  // S368: here stood `handleChannelIndexExchangeInfra` — the V3 entrance for
-  // MT_CHANNEL_INDEX_EXCHANGE on the InfrastructureFrame. It had
-  // ZERO callers in `lib/`+`bin/`, on this branch as on `v4/knoten-host`,
-  // and only passed `frame.payload` through to `handleChannelIndexExchange`.
-  // The frame type itself falls with it. `handleChannelIndexExchange` (without
-  // `Infra`) followed in S398 P1 — it had no caller either.
-
-  /// V3-direct dispatcher for MT_CHANNEL_JURY_VOTE. The wire-type is
-  /// overloaded by the V3 sender (cleona_service Z.~5023) — it carries
-  /// either a `JuryRequestMsg` (initiator → juror, "you've been selected")
-  /// or a `JuryVoteMsg` (juror → initiator, "here's my vote"). Both
-  /// proto-bodies share the leading `juryId` field, so we early-parse as
-  /// `JuryVoteMsg` and discriminate by initiator-side state: if we hold an
-  /// `_activeSessions[juryId]` entry, this incoming frame is a vote-back
-  /// for that session; otherwise it's a fresh request to participate.
-  void handleChannelJuryVote(HarvestEvent event) {
-    try {
-      final payload = Uint8List.fromList(event.payload);
-      final senderUserId = Uint8List.fromList(event.senderUserId);
-      // Try parsing as JuryVoteMsg first (vote-back from juror to initiator).
-      // If we hold an active session for this juryId, it's a vote; otherwise
-      // parse as JuryRequestMsg (initiator → juror selection).
-      try {
-        final voteCandidate = proto.JuryVoteMsg.fromBuffer(payload);
-        final juryIdHex = bytesToHex(Uint8List.fromList(voteCandidate.juryId));
-        if (_activeSessions.containsKey(juryIdHex)) {
-          handleIncomingJuryVote(payload, senderUserId);
-          return;
-        }
-      } catch (_) {
-        // Not a valid JuryVoteMsg — fall through to JuryRequestMsg parse
-      }
-      handleIncomingJuryRequest(payload, senderUserId);
-    } catch (e) {
-      _log.warn('handleChannelJuryVote: dispatch fail: $e '
-          '(sender=${_hexShort(Uint8List.fromList(event.senderUserId))})');
-    }
-  }
-
-  /// V3-direct handler for MT_CHANNEL_MOD_DECISION (jury verdict
-  /// broadcast). Payload is the `JuryResultMsg` proto already
-  /// decrypted+authenticated by the V3 receive pipeline. The handler is
-  /// sender-agnostic (only updates local state from the result tally), so
-  /// no senderUserId is forwarded.
-  void handleChannelModDecision(HarvestEvent event) {
-    handleIncomingJuryResult(Uint8List.fromList(event.payload));
-  }
-
-  /// §9.3.1a Subscribe Probe (moderation reachability check, not yet implemented).
-  void handleChannelSubscribeProbe(HarvestEvent event) {}
 
   // ── Dispose ───────────────────────────────────────────────────
 
+  /// Leaves the desk link (another identity may run on).
   void dispose() {
-    _moderationTimer?.cancel();
-    _moderationTimer = null;
-  }
-
-  // ── Private helpers ───────────────────────────────────────────
-
-  /// Short form for log lines. Tolerates `null`, since the device identifier
-  /// is optional (§14.1: the V4.1 path knows no device) — a
-  /// log line is no reason to insert an untruth.
-  static String _hexShort(Uint8List? bytes) {
-    if (bytes == null) return 'no-device';
-    final n = bytes.length < 4 ? bytes.length : 4;
-    final sb = StringBuffer();
-    for (var i = 0; i < n; i++) {
-      sb.write(bytes[i].toRadixString(16).padLeft(2, '0'));
-    }
-    return sb.toString();
+    final d = _desk;
+    if (d != null) _links[d]?.services.remove(this);
   }
 }

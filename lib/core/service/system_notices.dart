@@ -42,6 +42,16 @@ const String kNoticeGroupMemberUnconfirmed =
 /// sender before they were acknowledged. Its argument is the number.
 const String kNoticeExpiredBeforeRead = 'system_notice_expired_before_read';
 
+/// v4_2 §13.5.1 (D-147): "{name} has set up a new device." — shown in the
+/// conversation with a contact whose restore request arrived: "a recovery is
+/// made visible, never adopted silently". Its argument is the display name.
+const String kNoticeNewDevice = 'system_notice_new_device';
+
+/// v4_2 §13.4.4 step 3 (D-160): "{name} is restoring on a new device" —
+/// shown in the conversation with a contact whose distress call this device
+/// opened and checked, whether it answers by itself or asks its user.
+const String kNoticeDistressRestoring = 'distress_contact_restoring';
+
 /// §18.1.7 (S410): the calendar lines of a group chat. Each is written by
 /// the RECEIVING service from the calendar cell (`calendar_protocol_
 /// service.dart`); nothing of it travels on the wire, so a 4.2.3 counterpart
@@ -74,6 +84,8 @@ const Set<String> kSystemNoticeKeys = {
   kNoticeGroupMemberUnreachable,
   kNoticeGroupMemberUnconfirmed,
   kNoticeExpiredBeforeRead,
+  kNoticeNewDevice,
+  kNoticeDistressRestoring,
   ...kNoticeKeysWithTitle,
   kNoticeCalendarAccepted,
   kNoticeCalendarDeclined,

@@ -1,19 +1,21 @@
-// B-4b (§13.0, §14.6.1, D-39, D-40): what a fresh install from the 24 words
-// shows while its case is undecided. It searches only and collects no post;
-// the banner says so, points to "Add another device" on the other device,
-// and offers recovery — the recovery case begins only with that choice.
+// §13.0, §14.6.1 (S449 E-10 way a, E-12 K-1 b / K-2 a): the 24 words on a
+// new device make it a further device — without a window and without the
+// user's approval on the other device.
 //
-// D-102/D-103 (§13.0, §13.3.4, §13.6): while a recovery runs, the banner
-// says how many restored contacts are back, that old devices can read along,
-// and offers "finish and renew keys"; after a few days the opening of the
-// app reminds once. It names identities this device removed because a
-// recovery elsewhere retired them (dismissable, marked as read locally), and
-// copies of the bundle whose chains fork. Without a window it says that a
-// second device comes later and recovery moves the identity here.
+// On the new device the banner says where it stands: no recovery bundle
+// found yet (the search goes on), waiting for the other device, the other
+// device runs an earlier version and must be updated first, or the user has
+// five devices already. Except in the last case it offers "Lock out other
+// devices" — with a bundle the takeover and the immediate rotation (K-2 a),
+// without one the recovery case of §13.2.2.
 //
-// D-107 (§14.6.3): a device whose keys another own device changed, and which
-// found no key package for it, says it was offline too long and must be
-// enrolled again.
+// On every own device it shows "New device ‹name› (platform) has joined"
+// with "Lock out" until the user dismisses it (§14.6.1 step 4, §14.9.2).
+//
+// §13.3.4: identities this device removed (dismissable, marked as read
+// locally), and copies of the bundle whose chains fork. D-107 (§14.6.3): a
+// device whose keys another own device changed, and which found no key
+// package for it, says it was offline too long and must be enrolled again.
 
 import 'package:flutter/material.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
@@ -23,10 +25,6 @@ import 'package:cleona/core/service/service_types.dart';
 class EnrolmentBanner extends StatefulWidget {
   final ICleonaService service;
   const EnrolmentBanner({super.key, required this.service});
-
-  /// §13.6 "a reminder after a few days at the opening of the app": asked
-  /// once per run of the app, not at every rebuild. A test resets it.
-  static bool reminderAsked = false;
 
   @override
   State<EnrolmentBanner> createState() => _EnrolmentBannerState();
@@ -40,52 +38,33 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
     final view = service.enrolmentView;
     final locale = AppLocale.read(context);
     final theme = Theme.of(context);
-    if (view.recoveryOpen &&
-        view.recoveryReminder &&
-        !EnrolmentBanner.reminderAsked) {
-      EnrolmentBanner.reminderAsked = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _remind(context, locale, view);
-      });
-    }
     final String? text;
-    // S398, lab B-4b note H-2: the device notices the other device's window
-    // and its approval only at its next edge — one of them is the user
-    // opening the app (§8.2, never on a timer). The banner says so: no
-    // clock, no traffic, a text only.
+    // S398, lab B-4b note H-2: the new device notices that the other device
+    // added it only at its next edge — one of them is the user opening the
+    // app (§8.2, never on a timer). The banner says so: no clock, no
+    // traffic, a text only.
     String? reopenHint;
-    String? movesHere;
-    var offerRecovery = true;
-    var offerFinish = false;
+    var offerLockOut = true;
     switch (view.phase) {
       case EnrolmentPhase.searching:
-        text = locale.get('enrol_searching');
-        reopenHint = locale.get('enrol_reopen_hint_searching');
-      case EnrolmentPhase.noWindow:
-        final at = view.bundleAt;
-        final days = at == null ? 0 : DateTime.now().difference(at).inDays;
-        text = locale.tr('enrol_no_window', {'days': '$days'});
-        // F-3 = A (D-103): enrolment is locked; recovery moves the identity.
-        movesHere = locale.get('enrolment_moves_here');
+        text = locale.get('join_searching');
       case EnrolmentPhase.waiting:
-        text = locale.get('enrol_waiting');
-        reopenHint = locale.get('enrol_reopen_hint_waiting');
-        offerRecovery = false;
+        text = locale.get('join_waiting');
+        reopenHint = locale.get('join_reopen_hint_waiting');
+      case EnrolmentPhase.noWindow:
+        // S449: the bundle is of an earlier 4.2 version (4.2.8/4.2.9).
+        text = locale.get('join_update_other_first');
       case EnrolmentPhase.rejected:
-        text = locale.get('enrol_rejected');
+        // S449: the living device refused — five devices already (§14.8).
+        // Locking every other device out is no answer to that.
+        text = locale.get('join_refused_at_cap_here');
+        offerLockOut = false;
       case EnrolmentPhase.none:
       case EnrolmentPhase.recovering:
-        offerRecovery = false;
-        if (view.recoveryOpen) {
-          text = locale.tr('recovery_running', {
-            'back': '${view.recoveryBack}',
-            'total': '${view.recoveryTotal}',
-          });
-          offerFinish = true;
-        } else {
-          text = null;
-        }
+        text = null;
+        offerLockOut = false;
     }
+    final joined = view.joined;
     // §13.7: the search for the other identities of the words runs on after
     // the first bundle is decided — never ended automatically.
     final run = view.identityRunOpen;
@@ -95,7 +74,12 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
     // found no key package for it — it says so plainly instead of running
     // on silently. Nothing was deleted.
     final tooLong = view.offlineTooLong;
-    if (text == null && !run && !fork && retired.isEmpty && !tooLong) {
+    if (text == null &&
+        joined.isEmpty &&
+        !run &&
+        !fork &&
+        retired.isEmpty &&
+        !tooLong) {
       return const SizedBox.shrink();
     }
     final onBanner = theme.textTheme.bodyMedium
@@ -111,6 +95,36 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // §14.6.1 step 4: one line per joined device, each with its own
+            // "Lock out" and its own dismiss.
+            for (final j in joined)
+              Row(
+                key: Key('enrol_joined_${j.deviceIdHex}'),
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                        locale.tr('join_joined_notice', {
+                          'name': j.deviceName,
+                          'platform': j.platform,
+                        }),
+                        style: onBanner),
+                  ),
+                  TextButton(
+                    key: Key('enrol_joined_lock_out_${j.deviceIdHex}'),
+                    onPressed: () => _lockOutJoined(context, locale, j),
+                    child: Text(locale.get('join_lock_out'),
+                        style: TextStyle(color: theme.colorScheme.error)),
+                  ),
+                  IconButton(
+                    key: Key('enrol_joined_seen_${j.deviceIdHex}'),
+                    icon: const Icon(Icons.close),
+                    tooltip: material.closeButtonTooltip,
+                    onPressed: () =>
+                        service.enrolmentJoinedSeen(j.deviceIdHex),
+                  ),
+                ],
+              ),
             for (var i = 0; i < retired.length; i++)
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -140,19 +154,7 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
               Text(locale.get('bundle_fork_seen'),
                   key: const Key('bundle_fork_seen'), style: onBanner),
             if (text != null)
-              Text(text,
-                  key: offerFinish ? const Key('recovery_running') : null,
-                  style: onBanner),
-            if (offerFinish) ...[
-              const SizedBox(height: 4),
-              Text(locale.get('recovery_read_along'),
-                  key: const Key('recovery_read_along'), style: small),
-            ],
-            if (movesHere != null) ...[
-              const SizedBox(height: 4),
-              Text(movesHere,
-                  key: const Key('enrolment_moves_here'), style: small),
-            ],
+              Text(text, key: const Key('enrol_phase_text'), style: onBanner),
             if (run) ...[
               if (text != null) const SizedBox(height: 6),
               Text(
@@ -182,22 +184,13 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
               Text(reopenHint,
                   key: const Key('enrol_reopen_hint'), style: small),
             ],
-            if (offerRecovery)
+            if (offerLockOut)
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
                   key: const Key('enrol_recover_now'),
-                  onPressed: () => _confirm(context, locale),
-                  child: Text(locale.get('enrol_recover_now')),
-                ),
-              ),
-            if (offerFinish)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  key: const Key('recovery_finish'),
-                  onPressed: () => service.enrolmentRecoveryFinish(),
-                  child: Text(locale.get('recovery_finish')),
+                  onPressed: () => _confirmLockOutOthers(context, locale),
+                  child: Text(locale.get('join_lock_out_others')),
                 ),
               ),
           ],
@@ -206,21 +199,51 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
     );
   }
 
-  Future<void> _confirm(BuildContext context, AppLocale locale) async {
+  /// K-2 a: "Lock out other devices" from the new device — with a bundle the
+  /// takeover and the immediate rotation, without one §13.2.2.
+  Future<void> _confirmLockOutOthers(
+      BuildContext context, AppLocale locale) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(locale.get('enrol_recover_now')),
+        title: Text(locale.get('join_lock_out_others')),
+        content: SingleChildScrollView(
+          child: Text(locale.get('join_lock_out_others_warning')),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(locale.get('cancel'))),
+          FilledButton(
+              key: const Key('enrol_recover_confirm'),
+              style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(ctx).colorScheme.error),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(locale.get('join_lock_out_others'))),
+        ],
+      ),
+    );
+    if (ok == true) await service.enrolmentRecoverNow();
+  }
+
+  /// §14.9.2: "Lock out" on the joined-device notice — the same lock-out as
+  /// in the device list (§14.4); the notice ends with it.
+  Future<void> _lockOutJoined(
+      BuildContext context, AppLocale locale, EnrolmentJoinedView j) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(locale.get('join_lock_out')),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(locale.get('enrol_recover_warning')),
-              const SizedBox(height: 8),
-              // F-3 = A (D-103): what recovery means while enrolment is locked.
-              Text(locale.get('enrolment_moves_here'),
-                  key: const Key('enrol_recover_moves_here')),
+              Text(locale.tr('device_revoke_confirm', {'name': j.deviceName})),
+              const SizedBox(height: 12),
+              // The limit of the lock-out: the 24 words stay valid (§14.10,
+              // §14.4, D-158).
+              Text(locale.get('device_revoke_words_limit')),
             ],
           ),
         ),
@@ -229,42 +252,23 @@ class _EnrolmentBannerState extends State<EnrolmentBanner> {
               onPressed: () => Navigator.pop(ctx, false),
               child: Text(locale.get('cancel'))),
           FilledButton(
-              key: const Key('enrol_recover_confirm'),
+              key: const Key('enrol_joined_lock_out_confirm'),
+              style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(ctx).colorScheme.error),
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text(locale.get('enrol_recover_now'))),
+              child: Text(locale.get('join_lock_out'))),
         ],
       ),
     );
-    if (ok == true) await service.enrolmentRecoverNow();
-  }
-
-  /// §13.6: the reminder at the opening of the app, once per run.
-  Future<void> _remind(
-      BuildContext context, AppLocale locale, EnrolmentView view) async {
-    final since = view.recoverySince;
-    final days = since == null ? 0 : DateTime.now().difference(since).inDays;
-    final finish = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        key: const Key('recovery_reminder_dialog'),
-        content: Text(locale.tr('recovery_reminder', {
-          'days': '$days',
-          'back': '${view.recoveryBack}',
-          'total': '${view.recoveryTotal}',
-        })),
-        actions: [
-          TextButton(
-              key: const Key('recovery_later'),
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(locale.get('recovery_later'))),
-          FilledButton(
-              key: const Key('recovery_reminder_finish'),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(locale.get('recovery_finish'))),
-        ],
-      ),
-    );
-    if (finish == true) await service.enrolmentRecoveryFinish();
+    if (ok != true) return;
+    final started = await service.revokeDevice(j.deviceIdHex);
+    if (!mounted) return;
+    // R-6: the lock-out did not begin — a device of the set names no signing
+    // key. Said plainly instead of a silent no-op (as in the device list).
+    if (!started) {
+      ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(
+          content: Text(locale.get('device_revoke_not_started'))));
+    }
   }
 
   /// §13.7, §13.2.2: the user names the index of an identity they had.

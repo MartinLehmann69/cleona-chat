@@ -23,6 +23,8 @@
 #   ./scripts/build-ios-libs.sh --sim-only            # arm64-iphonesimulator
 #   ./scripts/build-ios-libs.sh sodium                # only libsodium
 #   ./scripts/build-ios-libs.sh sodium oqs            # only libsodium + liboqs
+#   ./scripts/build-ios-libs.sh smb2                  # only smb2.framework (DYNAMIC,
+#                                                     #   LGPL; not in "all", see build_smb2)
 ###############################################################################
 set -euo pipefail
 
@@ -473,6 +475,75 @@ build_cleona_video() {
     cd "$PROJECT_DIR"
 }
 
+# libsmb2 — the SMB2/3 client of the media archive (owner S437 E-6 "3 b",
+# vendored under native/cleona_smb/vendor/libsmb2, LGPL-2.1+).
+#
+# The ONE library of this script that is NOT static and NOT merged into
+# libcleona_all.a: LGPL-2.1 section 6 lets the user replace the library, which
+# a static link into the Runner binary would not allow. CMake builds a
+# DYNAMIC smb2.framework (FRAMEWORK TRUE in native/cleona_smb/cmake/
+# CMakeLists.txt, install name @rpath/smb2.framework/smb2); Dart opens it by
+# name (lib/core/archive/smb2_ffi.dart, `smb2.framework/smb2`).
+#
+# NOT in ALL_LIBS and not embedded in the app yet: the iOS build of this
+# target has not run on a macOS runner (S437-N09-LIBSMB2-BAU.md, "Offen").
+# Embedding needs a pod with `vendored_frameworks` (ios/Podfile) that exists
+# BEFORE `pod install` in .github/workflows/ios-build.yml — the workflow
+# installs the pods while the native build still runs. Until then the archive
+# reports SMB on iOS as "libsmb2 could not be loaded".
+build_smb2() {
+    local platform="$1"
+    echo "── smb2.framework (libsmb2, dynamic) ($platform) ──────────────"
+    setup_env "$platform"
+    local src="$PROJECT_DIR/native/cleona_smb/cmake"
+    local build="$BUILD_DIR/cleona_smb"
+    rm -rf "$build" && mkdir -p "$build" && cd "$build"
+
+    cmake -GNinja \
+        -DCMAKE_SYSTEM_NAME=iOS \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
+        -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+        -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
+        -DCMAKE_BUILD_TYPE=Release \
+        "$src"
+    ninja -j"$NPROC"
+    if [ ! -f smb2.framework/smb2 ]; then
+        echo "  [!] smb2.framework/smb2 was not produced"
+        exit 1
+    fi
+    # Dynamic, not an archive — fail closed if CMake produced anything else.
+    if ! file smb2.framework/smb2 | grep -q 'dynamically linked shared library'; then
+        echo "  [!] smb2.framework/smb2 is not a dynamic library"
+        exit 1
+    fi
+    for sym in _smb2_init_context _smb2_connect_share _smb2_open _smb2_write _smb2_rename; do
+        if ! nm -gU smb2.framework/smb2 2>/dev/null | grep -q " $sym\$"; then
+            echo "  [!] smb2.framework does not export $sym"
+            exit 1
+        fi
+    done
+    mkdir -p "$INSTALL_DIR/smb2"
+    rm -rf "$INSTALL_DIR/smb2/smb2.framework"
+    cp -R smb2.framework "$INSTALL_DIR/smb2/"
+    echo "  -> $INSTALL_DIR/smb2/smb2.framework ($(du -sh "$INSTALL_DIR/smb2/smb2.framework" | cut -f1))"
+    cd "$PROJECT_DIR"
+}
+
+# XCFramework of the DYNAMIC smb2.framework (both slices when built).
+create_smb2_xcframework() {
+    local outdir="$XCFW_DIR/smb2.xcframework"
+    local args=()
+    [ -d "$DEVICE_INSTALL/smb2/smb2.framework" ] && args+=(-framework "$DEVICE_INSTALL/smb2/smb2.framework")
+    [ -d "$SIM_INSTALL/smb2/smb2.framework" ] && args+=(-framework "$SIM_INSTALL/smb2/smb2.framework")
+    if [ ${#args[@]} -eq 0 ]; then
+        echo "  [!] smb2: no framework built — skipped"
+        return 1
+    fi
+    rm -rf "$outdir"
+    xcodebuild -create-xcframework "${args[@]}" -output "$outdir"
+    echo "  ✓ $outdir"
+}
+
 # ── Build orchestrator ───────────────────────────────────────────────────────
 PLATFORMS=()
 [ "$BUILD_DEVICE" -eq 1 ] && PLATFORMS+=(iphoneos)
@@ -504,6 +575,7 @@ for platform in "${PLATFORMS[@]}"; do
             cleona_link)   build_cleona_link "$platform" ;;
             cleona_voice)  build_cleona_voice "$platform" ;;
             cleona_video)  build_cleona_video "$platform" ;;
+            smb2)          build_smb2 "$platform" ;;
             *) echo "Unknown target: $t"; exit 1 ;;
         esac
     done
@@ -556,6 +628,8 @@ for t in "${WANTED[@]}"; do
         cleona_link)   make_xcfw libcleona_link cleona_link libcleona_link.a ;;
         cleona_voice)  make_xcfw CleonaVoice cleona_voice libcleona_voice.a include ;;
         cleona_video)  make_xcfw CleonaVideo cleona_video libcleona_video.a include ;;
+        # Dynamic framework, its own XCFramework, NOT on the merge list below.
+        smb2)          create_smb2_xcframework ;;
     esac
 done
 

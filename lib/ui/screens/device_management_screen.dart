@@ -8,6 +8,7 @@ import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/main.dart' show CleonaAppState;
 import 'package:cleona/ui/components/app_screenshot_button.dart';
 import 'package:cleona/ui/screens/settings_screen.dart' show recoveryBundleText;
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// Device Management Screen (§26) — list, rename, revoke twin devices.
 /// §7.1 LD-9/LD-10/LD-11: Cert-Status, Renewal, Kopplung.
@@ -136,8 +137,7 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
 
   String _formatSince(BuildContext context, DateTime date) {
     final locale = AppLocale.read(context);
-    final day = '${date.day}.${date.month}.${date.year}';
-    return locale.tr('device_since', {'date': day});
+    return locale.tr('device_since', {'date': df.formatDateNumeric(date, locale)});
   }
 
   void _showRenameDialog(DeviceRecord device) {
@@ -181,9 +181,19 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(locale.get('device_revoke_title')),
-        content: Text(locale.tr('device_revoke_confirm', {
-          'name': device.deviceName,
-        })),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(locale.tr('device_revoke_confirm', {
+              'name': device.deviceName,
+            })),
+            const SizedBox(height: 12),
+            // Names the limit of the lock-out: the 24 words stay valid
+            // (§14.10, §14.4, D-158, Q6).
+            Text(locale.get('device_revoke_words_limit')),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
@@ -195,7 +205,17 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
             ),
             onPressed: () async {
               Navigator.of(ctx).pop();
-              await widget.service.revokeDevice(device.deviceId);
+              final started =
+                  await widget.service.revokeDevice(device.deviceId);
+              if (!mounted) return;
+              // R-6: the lock-out did not begin — a device of the set names
+              // no signing key, so no co-signing round can be opened. Said
+              // plainly instead of a silent no-op.
+              if (!started) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content:
+                        Text(locale.get('device_revoke_not_started'))));
+              }
               _refresh();
             },
             child: Text(locale.get('device_revoke_button')),
@@ -306,16 +326,13 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
     );
   }
 
-  /// B-4b (§14.6.1, D-39): "Add another device" — the 24-hour enrolment
-  /// window, and its end while it is open. Behind the E7 lock the button
-  /// says "not available yet" and does nothing. There is no primary
-  /// device (§14.4): the V3 status section (Primary/Linked, delegation
-  /// certificate) is gone.
+  /// §14.6.1, §14.9.2 (S449 E-10 way a): "Add another device" — nothing is
+  /// opened or approved here: the user enters the 24 words on the new
+  /// device, and a device of the set adds it by itself. The section only
+  /// says so. There is no primary device (§14.4).
   Widget _buildEnrolmentSection(BuildContext context) {
     final locale = AppLocale.read(context);
     final theme = Theme.of(context);
-    final view = widget.service.enrolmentView;
-    final until = view.windowUntil;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
@@ -323,60 +340,21 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.add_link, color: theme.colorScheme.primary),
+              Icon(Icons.devices_other, color: theme.colorScheme.primary),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(locale.get('enrol_add_device'),
+                child: Text(locale.get('join_add_device_title'),
                     style: theme.textTheme.titleSmall),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            locale.get(view.available
-                ? 'enrol_add_device_subtitle'
-                : 'enrol_not_available'),
+            locale.get('join_add_device_hint'),
+            key: const Key('join_add_device_hint'),
             style: theme.textTheme.bodySmall
                 ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),
-          const SizedBox(height: 8),
-          if (until == null)
-            OutlinedButton.icon(
-              key: const Key('enrol_window_open'),
-              onPressed: view.available
-                  ? () async {
-                      final ok = await widget.service.enrolmentWindowOpen();
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                          content: Text(locale.get(ok
-                              ? 'enrol_window_opened'
-                              : 'enrol_not_available'))));
-                      setState(() {});
-                    }
-                  : null,
-              icon: const Icon(Icons.add_link, size: 16),
-              label: Text(locale.get('enrol_add_device')),
-            )
-          else ...[
-            Text(
-              locale.tr('enrol_window_open_until', {
-                'time': '${until.day}.${until.month}.${until.year} '
-                    '${until.hour.toString().padLeft(2, '0')}:'
-                    '${until.minute.toString().padLeft(2, '0')}'
-              }),
-              style: theme.textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              key: const Key('enrol_window_cancel'),
-              onPressed: () async {
-                await widget.service.enrolmentWindowCancel();
-                if (context.mounted) setState(() {});
-              },
-              icon: const Icon(Icons.link_off, size: 16),
-              label: Text(locale.get('enrol_window_cancel')),
-            ),
-          ],
         ],
       ),
     );
@@ -808,7 +786,7 @@ class _DeviceManagementScreenState extends State<DeviceManagementScreen> {
                 ),
               ),
 
-            // B-4b (§14.6.1): add another device over the 24 words
+            // §14.6.1 (S449 way a): add another device over the 24 words
             const Divider(height: 32),
             _buildEnrolmentSection(context),
 

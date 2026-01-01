@@ -33,6 +33,7 @@ import 'package:mycelium/wire.dart';
 import 'package:mycelium/shell_start.dart';
 import 'package:mycelium/shell_counterpart.dart';
 import 'package:mycelium/shell_link.dart';
+import 'package:mycelium/shell_replaced.dart';
 import 'package:mycelium/shell_roam.dart';
 import 'package:mycelium/trace.dart' show traceOn;
 
@@ -48,6 +49,7 @@ class Shell implements PacketRoute {
   final DateTime Function() _now;
 
   final Map<String, Link> _links = {};
+  final DroppedForRenewal _renewal = DroppedForRenewal(); // §11.8.7, D-163 (`shell_replaced.dart`)
   late final UnopenedTrace _unopened = UnopenedTrace(_now); // S425 N5-1 trace
   final Map<String, Start> _running = {};
   final Map<String, List<Uint8List>> _waiting = {};
@@ -97,15 +99,15 @@ class Shell implements PacketRoute {
       !(_links[shellWho(target, targetPort)]?.heard ?? DateTime(0))
           .isBefore(_now().subtract(silence));
 
-  /// Before a request that expects an answer (post box `0x32`): a link not
-  /// heard for > [kCompanionAfter] is dropped, so a gone counterpart ends
-  /// `unreachable` after the handshake (S399 step 4, finding 7, variant A).
+  /// Before a request that expects an answer (post box `0x32`): a link not heard for > [kCompanionAfter] is
+  /// dropped, so a gone counterpart ends `unreachable` after the handshake (S399 step 4, finding 7, variant A).
   void renewIfSilent(InternetAddress target, int targetPort) {
     final w = shellWho(target, targetPort);
     final l = _links[w];
     if (l == null || _now().difference(l.heard) <= kCompanionAfter) return;
-    linkDrop(_links, l, _answered.remove); // nothing re-sent under the new key (§11.3a, S407)
+    linkDrop(_links, l, _renewal.dropping(l, _answered.remove)); // nothing re-sent under the new key (§11.3a, S407)
     _report('Shell: $w silent for > 2 s — new handshake for a request');
+    if (traceOn) _report(_unopened.keys.renewed(w, l)); // S431 L6C-1F05: packets under the dropped key
   }
 
   /// Whether packets to [target]:[targetPort] wait for a handshake.
@@ -154,7 +156,7 @@ class Shell implements PacketRoute {
       // branch below takes the old key again. What went out under the old
       // key is NOT sent again (S407, §11.3a): the one repeat path is the
       // transport's silence rule, for the packets that expect an answer.
-      linkDrop(_links, l, _answered.remove); // under every address (D-92)
+      linkDrop(_links, l, _renewal.dropping(l, _answered.remove)); // under every address (D-92)
       _report('Shell: key to $w has been unconfirmed for ${silence.inSeconds} s '
           '— new handshake');
     }
@@ -179,11 +181,8 @@ class Shell implements PacketRoute {
   void close() {
     _to = true;
     for (final t in _deadlines.values) { t.cancel(); }
-    _deadlines.clear();
-    _running.clear();
-    _oneShot.clear();
-    _waiting.clear();
-    _unclear.clear();
+    for (final m in [_deadlines, _running, _waiting, _unclear]) { m.clear(); }
+    _oneShot.clear(); _renewal.clear();
   }
 
   // ── Sending ─────────────────────────────────────────────────────────────
@@ -219,7 +218,7 @@ class Shell implements PacketRoute {
     _deadlines[w] = Timer(kAnswerDeadline, () {
       _deadlines.remove(w);
       if (!_oneShot.remove(w)) return; // answered or upgraded
-      _forget(w);
+      _forget(w); _renewal.end(w); // ended without a link: the key a renewal dropped goes too (§11.8.7)
       // Not repeated (§11.6), so nothing is declared failed (§11.3a).
     });
   }
@@ -248,7 +247,7 @@ class Shell implements PacketRoute {
   /// [w]'s start ended without a link: the address has failed (§11.3a).
   void _fail(String w, InternetAddress target, int targetPort, String why, {bool self = false}) {
     if (self) onSelf?.call(target, targetPort);
-    _forget(w);
+    _forget(w); _renewal.end(w); // the key a renewal dropped leaves with the failed handshake (§11.8.7)
     final q = _waiting.remove(w);
     dropped += q?.length ?? 0;
     _report('Shell: $w $why — ${q?.length ?? 0} packet(s) '
@@ -268,7 +267,7 @@ class Shell implements PacketRoute {
     if (l != null) {
       final content = unpack(p, l.receiveKey);
       if (content != null) {
-        l.heard = _now();
+        l.heard = _now(); l.replaced = null; // §11.8.7: the first packet under the new key ends the replaced one
         l.last = l.heard;
         l.companionSpent = false; // a new silence starts ([kCompanionAfter])
         onHeard?.call(from, fromPort); // authenticated: only under this address's key
@@ -276,9 +275,10 @@ class Shell implements PacketRoute {
         if (content.isNotEmpty) _further?.call(content, from, fromPort);
         return;
       }
-      // D-92 A.5, once per key: "nothing arrived" is not "nothing opened".
-      if (traceOn && l.unopenedFirst()) _report('TRACE shell packet from $w does not open under the key that stands there');
     }
+    if (openReplaced(l, _renewal, p, w, (c) => _further?.call(c, from, fromPort), traceOn ? _report : null)) return; // §11.8.7, D-163: read; no `heard`, no [onHeard], no roaming, no fresh start
+    // D-92 A.5, once per key: "nothing arrived" is not "nothing opened".
+    if (traceOn && l != null && l.unopenedFirst()) _report('TRACE shell packet from $w does not open under the key that stands there');
     final b = _running[w];
     final k = b == null ? null : complete(b, p);
     // §11.8.7: the answer is bound to its handshake, not to an address (D-92 A.2).
@@ -301,7 +301,7 @@ class Shell implements PacketRoute {
       }
       return;
     }
-    if (traceOn) { final t = _unopened.note(w, _links.length); if (t != null) _report(t); _unopened.keys.match(p, w, _report); }
+    if (traceOn) { final t = _unopened.note(w, _links.length); if (t != null) _report(t); _unopened.keys.match(p, w, _report, standing: _links.containsKey(w), running: _running.containsKey(w)); }
     _assemble(w, p, from, fromPort);
   }
 
@@ -386,7 +386,7 @@ class Shell implements PacketRoute {
     final resp = LinkKdf.deriveCellKeyResp(linkKey);
     final n = Link(caller ? init : resp, caller ? resp : init, _now());
     final gave = !traceOn ? null : (Link o, List<String> at) => _report(_unopened.keys.replaced(o, at, caller ? 'caller' : 'callee', [for (final a in at) if (a != w && a != also && _running.containsKey(a)) a])); // S426 AVM-M1, S427 AVM-K1
-    linkPutAlso(_links, w, also, n, gave); // under every address of the counterpart (D-92)
+    linkPutAlso(_links, w, also, n, _renewal, gave); // under every address of the counterpart (D-92); the replaced key (§11.8.7)
     handshakesDone++;
     if (traceOn) _report(_unopened.keys.setUp(n, w, caller ? 'caller' : 'callee'));
     capLinks(_links, _answered.remove, !traceOn ? null : (k, l, e) => _report(_unopened.keys.dropped(k, l, e)));

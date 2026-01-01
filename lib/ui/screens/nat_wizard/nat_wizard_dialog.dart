@@ -11,6 +11,11 @@
 /// depending on theme. Skipping the QR block on Android restores the
 /// rest of the dialog (text + chips + actions) and keeps the Desktop
 /// experience unchanged.
+///
+/// S447 B-9: in every debug build the QR code threw a layout assertion
+/// inside the AlertDialog (intrinsic sizes of a LayoutBuilder); it now sits
+/// in a fixed-size box. Whether that assertion was the blank Android dialog
+/// above is not measured, so the Android skip stays.
 library;
 
 import 'dart:io' show Platform;
@@ -22,12 +27,75 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:cleona/core/i18n/app_locale.dart';
 
+/// The note "your connection runs over CGNAT — a forward at the own router
+/// does not help here, only IPv6" (`nat_wizard_cgnat_info`, S447 B-2). Shown
+/// only where IPv4 is EVIDENCED behind CGNAT/DS-Lite
+/// (`carrierSharedIpv4Evidenced`), in the dialog and in the instructions.
+class NatCarrierNatNote extends StatelessWidget {
+  const NatCarrierNatNote({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      const NatNote(textKey: 'nat_wizard_cgnat_info');
+}
+
+/// "Your router refused the automatic port forwarding" (S447 B-2), shown
+/// where the router's answer (`RouterReport.refused`) says so.
+class NatRouterRefusedNote extends StatelessWidget {
+  const NatRouterRefusedNote({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      const NatNote(textKey: 'nat_wizard_router_refused');
+}
+
+/// One hint card of the NAT assistant: an info icon and one translated text.
+class NatNote extends StatelessWidget {
+  final String textKey;
+
+  const NatNote({super.key, required this.textKey});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final locale = AppLocale.of(context);
+    return Card(
+      color: theme.colorScheme.tertiaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.info_outline,
+                size: 18, color: theme.colorScheme.onTertiaryContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                locale.get(textKey),
+                style: TextStyle(color: theme.colorScheme.onTertiaryContainer),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class NatWizardDialog extends StatelessWidget {
   final int currentPort;
   final String? localIp;
   final VoidCallback onShowInstructions;
   final VoidCallback onLater;
   final VoidCallback onNeverAgain;
+
+  /// IPv4 is evidenced behind CGNAT/DS-Lite (`RouterReport.carrierNat`,
+  /// S447 B-2): the dialog says that a forward at the own router does not
+  /// help over IPv4 and that IPv6 carries.
+  final bool carrierNat;
+
+  /// The own router refused the forward (`RouterReport.refused`, S447 B-2).
+  final bool routerRefused;
 
   const NatWizardDialog({
     super.key,
@@ -36,6 +104,8 @@ class NatWizardDialog extends StatelessWidget {
     required this.onShowInstructions,
     required this.onLater,
     required this.onNeverAgain,
+    this.carrierNat = false,
+    this.routerRefused = false,
   });
 
   String _qrPayload() {
@@ -116,6 +186,15 @@ class NatWizardDialog extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(locale.get('nat_wizard_diagnose_body')),
+            if (carrierNat) ...[
+              const SizedBox(height: 12),
+              NatCarrierNatNote(key: const ValueKey('nat-wizard-cgnat')),
+            ],
+            if (routerRefused) ...[
+              const SizedBox(height: 12),
+              const NatRouterRefusedNote(
+                  key: ValueKey('nat-wizard-router-refused')),
+            ],
             const SizedBox(height: 16),
             _chip(
               context,
@@ -137,12 +216,22 @@ class NatWizardDialog extends StatelessWidget {
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: QrImageView(
-                    data: qrData,
-                    version: QrVersions.auto,
-                    errorCorrectionLevel: QrErrorCorrectLevel.L,
-                    size: 140,
-                    backgroundColor: Colors.white,
+                  // A FIXED SIZE around the QR code (S447 B-9): QrImageView
+                  // is a LayoutBuilder, which cannot report intrinsic sizes,
+                  // and the AlertDialog asks its content for them
+                  // (IntrinsicWidth) — every debug build threw "LayoutBuilder
+                  // does not support returning intrinsic dimensions". A tight
+                  // SizedBox answers them itself without asking its child.
+                  child: SizedBox(
+                    width: 140,
+                    height: 140,
+                    child: QrImageView(
+                      data: qrData,
+                      version: QrVersions.auto,
+                      errorCorrectionLevel: QrErrorCorrectLevel.L,
+                      size: 140,
+                      backgroundColor: Colors.white,
+                    ),
                   ),
                 ),
               ),

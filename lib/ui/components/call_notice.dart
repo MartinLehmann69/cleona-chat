@@ -2,8 +2,9 @@
 //
 // The short hint after a 1:1 call that ended for a reason the user did not
 // cause (§17.4 "UI: connection lost"), or that did not come about because
-// Plane D carries no media (§17.3 "clear message") or because the user
-// switched calls off for that contact (§17 principle, RL-7).
+// Plane D carries no media (§17.3 "clear message"), because the user
+// switched calls off for that contact (§17 principle, RL-7), or because a
+// group call is still running (S425 N4-1).
 //
 // A SnackBar on the app's root messenger, reached through the navigator's
 // context: the call screen closes itself when the call ends, and a refused
@@ -34,6 +35,8 @@ String callUnavailableNoticeKey(CallUnavailableReason reason) {
       return 'call_unavailable_no_common_type';
     case CallUnavailableReason.noMediaPath:
       return 'call_unavailable_no_path';
+    case CallUnavailableReason.groupCallActive:
+      return 'call_unavailable_group_call_active';
   }
 }
 

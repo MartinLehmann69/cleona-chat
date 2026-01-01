@@ -23,31 +23,28 @@ library;
 
 import 'package:mycelium/card.dart';
 
-/// How much remaining validity a card still has before the reader is warned.
+/// How much remaining validity, in seconds, a card still has before the
+/// reader is warned: one day.
 ///
-/// `v42/kap/ch15.md:253-254`: "When less than 7 days of validity remain,
-/// reading the card warns ... rather than proceeding without comment."
+/// v4_2 §15.3 "Checks at the requester" (D-165): "When less than one day of
+/// validity remains, reading the invitation warns ("expires in X hours — an
+/// answer may no longer be possible") rather than proceeding without
+/// comment; with more left, the request goes without a warning."
 ///
-/// Seven days, the same number as the issuer's grace period
-/// (`invitation.dart` `kGracePeriodDays`) — but DELIBERATELY a separate
-/// constant and not a shared one. These are two different rules at two
-/// different places: the grace period says how long the ISSUER still
-/// listens; the warning period says from when on the READER had better ask for a new
-/// card. That both are seven days today is an agreement
-/// of the document, not a derivation — a shared constant would
-/// claim that one follows from the other.
-const int kWarningPeriodDays = 7;
-
-/// Seconds of the warning period.
-const int kWarningPeriodSeconds = kWarningPeriodDays * 86400;
+/// DELIBERATELY not tied to the issuer's grace period (`invitation.dart`
+/// `kGracePeriodDays`): the grace period says how long the ISSUER still
+/// listens; the warning period says from when on the READER had better ask
+/// for a new card. Until D-165 the warning period was seven days — the
+/// default validity, so every fresh card warned.
+const int kWarningPeriodSeconds = 86400;
 
 /// What the clock says about a card.
 enum ExpiryState {
-  /// Valid, and for longer than [kWarningPeriodDays] days.
+  /// Valid, and for at least [kWarningPeriodSeconds] seconds.
   valid,
 
-  /// Still valid, but for fewer than [kWarningPeriodDays] days — the reader is
-  /// warned, not prevented.
+  /// Still valid, but for fewer than [kWarningPeriodSeconds] seconds — the
+  /// reader is warned, not prevented.
   expiresSoon,
 
   /// The expiry time is past. The card stays readable.
@@ -77,7 +74,8 @@ extension CardExpiry on Card {
   bool isExpiredAt(int nowUnixSeconds) =>
       expiryStateAt(nowUnixSeconds) == ExpiryState.expired;
 
-  /// Is it still valid, but expires in fewer than [kWarningPeriodDays] days?
+  /// Is it still valid, but expires in fewer than [kWarningPeriodSeconds]
+  /// seconds?
   /// Deliberately separate from [isExpiredAt]: these are two different
   /// pieces of information, and a UI says two different
   /// sentences for them.

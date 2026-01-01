@@ -670,8 +670,15 @@ extension CleonaServiceChannelList on CleonaService {
     if (c == null) return;
     if (!_channelIsRole(c.members[senderHex])) {
       _log.warn('CHANNEL_MEMBERS_CHANGE from ${senderHex.substring(0, 8)}, '
-          'no owner/admin of "${c.name}" — discarded');
-      _groupAuthorityRefused(cid);
+          'no owner/admin of "${c.name}" — refused');
+      // §16.2.2 (D-152): the change names its epochs in its content — an
+      // owner or admin compares the membership epoch, a subscriber the
+      // role epoch, as the change below is compared.
+      final roleHere = _channelIsRole(c.members[identity.userIdHex]);
+      _roleRefused(cid, event,
+          named: roleHere ? ch.membersEpoch.toInt() : ch.roleEpoch.toInt(),
+          held: roleHere ? c.membershipEpoch : c.roleEpoch,
+          gate: true);
       return;
     }
     final meHex = identity.userIdHex;

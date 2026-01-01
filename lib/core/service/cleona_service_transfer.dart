@@ -132,8 +132,12 @@ extension CleonaServiceTransfer on CleonaService {
   /// The ONE place that marks a file failed (§9.3, §9.4 "Reasons").
   /// Outgoing: the delivery state goes to `failed` — unless a receipt
   /// already proved delivery (§9.2). Incoming: the media state.
+  ///
+  /// [requestAgain] (S437 N-10, incoming only): the file waits for the
+  /// user's tap (`cleona_service_image_again.dart`); every other failure
+  /// takes the offer away.
   void _mediaFail(UiMessage msg, FailureReason reason, String why,
-      {String? detail}) {
+      {String? detail, bool requestAgain = false}) {
     _log.warn('[E2E media-failed] msgId=${msg.id.substring(0, 8)} '
         '${msg.isOutgoing ? 'out' : 'in'} reason=${reason.wireName}'
         '${detail == null ? '' : ' ($detail)'} — $why');
@@ -149,7 +153,9 @@ extension CleonaServiceTransfer on CleonaService {
       }
       msg.status = MessageStatus.failed;
     } else {
-      msg.mediaState = MediaDownloadState.failed;
+      msg
+        ..mediaState = MediaDownloadState.failed
+        ..requestAgain = requestAgain;
     }
     msg
       ..failureReason = reason
@@ -306,8 +312,12 @@ extension CleonaServiceTransfer on CleonaService {
       _transferRecordDrop(r);
       return _mediaFail(msg, FailureReason.noRoute, 'no recipient with keys');
     }
+    // S437 N-10: a placement asked for by ONE party goes to that party
+    // alone (`cleona_service_image_again.dart`).
+    final onlyTo = (r['onlyTo'] as List?)?.cast<String>();
     final sends = <(ContactInfo, Uint8List)>[];
     for (final c in t.recipients) {
+      if (onlyTo != null && !onlyTo.contains(bytesToHex(c.nodeId))) continue;
       if (!t.fanout) {
         sends.add((c, hexToBytes(msg.id)));
         continue;
@@ -328,20 +338,33 @@ extension CleonaServiceTransfer on CleonaService {
       _mediaFail(msg, reason, why);
     }
 
+    if (sends.isEmpty) {
+      // The asking party is no recipient any more (left the group).
+      _transferRecordDrop(r);
+      _log.info('[E2E media-send-path] lane mass msgId=$short: the asking '
+          'party is no recipient any more — nothing placed');
+      return;
+    }
+    final was = _mediaSent[tag];
     _mediaSentPut(tag, {
+      // What the entry already knows stays: the requests counted
+      // ([kAskedKey]), who failed (`failedBy`).
+      ...?was,
       'conv': conversationId,
       'msg': msg.id,
-      'to': [for (final (c, _) in sends) bytesToHex(c.nodeId)],
+      // A placement for one party keeps the parties of the transfer.
+      'to': onlyTo != null && was != null
+          ? was['to']
+          : [for (final (c, _) in sends) bytesToHex(c.nodeId)],
       'at': DateTime.now().millisecondsSinceEpoch,
       'net': false,
-      // D-34 exception (`cleona_service_image_again.dart`): an image's
-      // recipient may ask once for stripes it lost — `K_T` and where the
-      // object lies outlive this record; [kImageAgainKey] marks that it did.
+      // S437 N-10 (`cleona_service_image_again.dart`): a recipient may ask
+      // for the stripes it lacks — `K_T` and where the object lies outlive
+      // this record.
       'kt': r['kt'],
       'object': r['object'],
       'own': r['own'],
       'sha': r['sha'],
-      if (_mediaSent[tag]?[kImageAgainKey] == true) kImageAgainKey: true,
     });
     final remainder = streamRemainderForTesting;
     if (r['only'] == null && remainder != null) {
@@ -368,8 +391,10 @@ extension CleonaServiceTransfer on CleonaService {
           // S407 M-2: after a stream, only what the recipient still lacks.
           only: (r['only'] as List?)?.cast<int>().toSet(),
           progress: (sent, total) {
+            final parts = _piecesAsParts(sent, total);
             _transferProgress(conversationId, msg.id, TransferPhase.seeding,
-                total == 0 ? 0 : sent * 100 ~/ total);
+                total == 0 ? 0 : sent * 100 ~/ total,
+                done: parts.done, total: parts.total);
             if (sent - saved >= (total ~/ 100 > 64 ? total ~/ 100 : 64)) {
               saved = sent;
               r['sent'] = sent;

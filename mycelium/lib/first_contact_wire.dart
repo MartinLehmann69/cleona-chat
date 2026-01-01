@@ -28,11 +28,21 @@ import 'dart:typed_data';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:mycelium/card.dart';
 import 'package:mycelium/envelope.dart';
+import 'package:mycelium/envelope_prekey.dart' show EnvelopeFormIdentity, envelopeFormStage3;
 import 'package:mycelium/first_contact.dart' show Join;
 import 'package:mycelium/first_contact_pair.dart';
+import 'package:mycelium/first_contact_prekey.dart' show firstContactRequestBatch;
 import 'package:mycelium/introduction.dart';
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/proof_of_work.dart';
+
+/// Both sides reach the one-time prekeys of first contact through here.
+export 'package:mycelium/first_contact_prekey.dart'
+    show firstContactUnseal, firstContactRequestRead, firstContactAnswerSeal, firstContactAcceptanceRead;
+
+/// The request (2), the decline (3) and the receipt (4) are sealed on stage 3
+/// (S449 RC-1/RC-3): each may reach a side that has ended the pair.
+export 'package:mycelium/envelope_prekey.dart' show envelopeFormStage3;
 
 /// Length of the visible proof header before the envelope in packet (2):
 /// random value (8 B) + counter (8 B) + time window (4 B). The type byte
@@ -117,10 +127,24 @@ Uint8List requestBuild({
   final (randomValue, counter) = proof != null && proof.window == window
       ? (proof.randomValue, proof.counter)
       : ProofOfWork.generate(card.code, card.difficulty, timeWindow: window);
-  final content = requestContentBuild(card.code, answerCode, neighbour,
-      dayKeysBuild(me, dayOfWindow(window)), introduction);
-  final envelope =
-      Envelope.seal(plaintext: content, recipient: counterpart, sender: me);
+  // A distress answer carries the pair secret (§13.4.3, [requestPairSecret])
+  // and is sealed in form 2 against the call's own key pair: it is a first
+  // contact, whatever one-time prekeys the pair showed before (§13.4.4 4).
+  final pairSecret = requestPairSecret[card];
+  // U-0 P7: a prekey batch where the line shows `.p` (`first_contact_prekey.dart`).
+  final content = firstContactRequestBatch(me, card, counterpart, requestContentBuild(
+      card.code, answerCode, neighbour, dayKeysBuild(me, dayOfWindow(window)), introduction,
+      pairSecret: pairSecret,
+      parts: pairSecret == null ? null : requestParts[card])); // D-161
+  final envelope = Envelope.seal(
+      plaintext: content,
+      recipient: counterpart,
+      sender: me,
+      // Never against a one-time prekey: the issuer may have ended the pair
+      // and dropped its stock (S449 RC-1, `envelopeFormStage3`).
+      form: pairSecret == null
+          ? envelopeFormStage3(me, counterpart)
+          : const EnvelopeFormIdentity());
   final b = Uint8List(1 + proofOfWorkHeaderLength + envelope.length);
   b[0] = kinds.kRequest;
   b.setRange(1, 1 + ProofOfWork.randomValueLength, randomValue);

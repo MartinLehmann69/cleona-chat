@@ -13,7 +13,7 @@
 /// no present-day neighbour. Whoever looks for the path only finds it in the
 /// history.
 ///
-/// Moving them here is part of AP-1a (docs/MIGRATION_V3_TO_V4_0_MYZEL.md §9.15.5):
+/// Moving them here is part of AP-1a (architecture v4_2 §30.4, WP-2):
 /// replacing the network layer must not take the project's hex helpers with
 /// it. See also V4 architecture §15.4.5.
 library;

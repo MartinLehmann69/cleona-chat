@@ -114,6 +114,8 @@ class TwinSyncType extends $pb.ProtobufEnum {
   static const TwinSyncType TWIN_DEVICE_REVOKED = TwinSyncType._(11, _omitEnumNames ? '' : 'TWIN_DEVICE_REVOKED');
   static const TwinSyncType ROTATION_APPROVAL_REQUEST = TwinSyncType._(12, _omitEnumNames ? '' : 'ROTATION_APPROVAL_REQUEST');
   static const TwinSyncType ROTATION_APPROVAL_RESPONSE = TwinSyncType._(13, _omitEnumNames ? '' : 'ROTATION_APPROVAL_RESPONSE');
+  static const TwinSyncType INVITE_LIST = TwinSyncType._(14, _omitEnumNames ? '' : 'INVITE_LIST');
+  static const TwinSyncType PREKEY_STOCK = TwinSyncType._(15, _omitEnumNames ? '' : 'PREKEY_STOCK');
   static const TwinSyncType DEVICE_SET_CHANGED = TwinSyncType._(16, _omitEnumNames ? '' : 'DEVICE_SET_CHANGED');
   static const TwinSyncType TWIN_IDENTITY_DELETED = TwinSyncType._(17, _omitEnumNames ? '' : 'TWIN_IDENTITY_DELETED');
   static const TwinSyncType DELIVERY_MIRROR = TwinSyncType._(18, _omitEnumNames ? '' : 'DELIVERY_MIRROR');
@@ -138,6 +140,8 @@ class TwinSyncType extends $pb.ProtobufEnum {
     TWIN_DEVICE_REVOKED,
     ROTATION_APPROVAL_REQUEST,
     ROTATION_APPROVAL_RESPONSE,
+    INVITE_LIST,
+    PREKEY_STOCK,
     DEVICE_SET_CHANGED,
     TWIN_IDENTITY_DELETED,
     DELIVERY_MIRROR,
@@ -234,6 +238,23 @@ class RsvpStatus extends $pb.ProtobufEnum {
   const RsvpStatus._($core.int v, $core.String n) : super(v, n);
 }
 
+/// §18.1.5 (S439): the calendar copy at contacts. The Free/Busy request and
+/// response messages are removed with their types (194/195 reserved).
+class CalendarCopyKind extends $pb.ProtobufEnum {
+  static const CalendarCopyKind CC_FREE_BUSY = CalendarCopyKind._(0, _omitEnumNames ? '' : 'CC_FREE_BUSY');
+  static const CalendarCopyKind CC_FULL = CalendarCopyKind._(1, _omitEnumNames ? '' : 'CC_FULL');
+
+  static const $core.List<CalendarCopyKind> values = <CalendarCopyKind> [
+    CC_FREE_BUSY,
+    CC_FULL,
+  ];
+
+  static final $core.Map<$core.int, CalendarCopyKind> _byValue = $pb.ProtobufEnum.initByValue(values);
+  static CalendarCopyKind? valueOf($core.int value) => _byValue[value];
+
+  const CalendarCopyKind._($core.int v, $core.String n) : super(v, n);
+}
+
 class PollType extends $pb.ProtobufEnum {
   static const PollType POLL_SINGLE_CHOICE = PollType._(0, _omitEnumNames ? '' : 'POLL_SINGLE_CHOICE');
   static const PollType POLL_MULTIPLE_CHOICE = PollType._(1, _omitEnumNames ? '' : 'POLL_MULTIPLE_CHOICE');
@@ -293,32 +314,6 @@ class DateAvailability extends $pb.ProtobufEnum {
   static DateAvailability? valueOf($core.int value) => _byValue[value];
 
   const DateAvailability._($core.int v, $core.String n) : super(v, n);
-}
-
-/// Capabilities bitmask for DeviceDelegationCert. Primary-only ops (rotate,
-/// revoke, pair, sign-manifest) are NOT representable — they require the
-/// master seed which linked devices never hold.
-class DeviceDelegationCapability extends $pb.ProtobufEnum {
-  static const DeviceDelegationCapability DDC_UNSPECIFIED = DeviceDelegationCapability._(0, _omitEnumNames ? '' : 'DDC_UNSPECIFIED');
-  static const DeviceDelegationCapability DDC_SEND_MESSAGES = DeviceDelegationCapability._(1, _omitEnumNames ? '' : 'DDC_SEND_MESSAGES');
-  static const DeviceDelegationCapability DDC_MANAGE_CONTACTS = DeviceDelegationCapability._(2, _omitEnumNames ? '' : 'DDC_MANAGE_CONTACTS');
-  static const DeviceDelegationCapability DDC_MANAGE_GROUPS = DeviceDelegationCapability._(4, _omitEnumNames ? '' : 'DDC_MANAGE_GROUPS');
-  static const DeviceDelegationCapability DDC_MANAGE_CHANNELS = DeviceDelegationCapability._(8, _omitEnumNames ? '' : 'DDC_MANAGE_CHANNELS');
-  static const DeviceDelegationCapability DDC_ALL_STANDARD = DeviceDelegationCapability._(15, _omitEnumNames ? '' : 'DDC_ALL_STANDARD');
-
-  static const $core.List<DeviceDelegationCapability> values = <DeviceDelegationCapability> [
-    DDC_UNSPECIFIED,
-    DDC_SEND_MESSAGES,
-    DDC_MANAGE_CONTACTS,
-    DDC_MANAGE_GROUPS,
-    DDC_MANAGE_CHANNELS,
-    DDC_ALL_STANDARD,
-  ];
-
-  static final $core.Map<$core.int, DeviceDelegationCapability> _byValue = $pb.ProtobufEnum.initByValue(values);
-  static DeviceDelegationCapability? valueOf($core.int value) => _byValue[value];
-
-  const DeviceDelegationCapability._($core.int v, $core.String n) : super(v, n);
 }
 
 /// TwinSync payload for ROTATION_APPROVAL_REQUEST (Primary → Linked).

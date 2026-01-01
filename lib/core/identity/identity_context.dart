@@ -3,8 +3,6 @@ import 'dart:typed_data';
 import 'package:cleona/core/crypto/device_keys_store.dart';
 import 'package:cleona/core/crypto/file_encryption.dart';
 import 'package:cleona/core/crypto/hd_wallet.dart';
-import 'package:cleona/core/crypto/key_migration.dart';
-import 'package:cleona/core/crypto/legacy_key_purge.dart';
 import 'package:cleona/core/crypto/keyring_service.dart';
 import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/crypto/oqs_ffi.dart';
@@ -20,6 +18,7 @@ import 'package:cleona/core/platform/first_start_wipe.dart';
 import 'package:cleona/core/storage/device_store.dart';
 import 'package:cleona/core/storage/message_store.dart';
 import 'package:cleona/core/storage/superseded_device_files.dart';
+import 'package:mycelium/start_step.dart';
 
 /// One persisted soft-re-key link old→new (§7.4b / SR-2). Plain data holder
 /// in this file. The reason for this stood here until S368 as
@@ -146,6 +145,34 @@ class IdentityContext {
   Uint8List? previousMlKemSk;
   DateTime? keyRotatedAt;
   DateTime? keysCreatedAt;
+
+  /// V4.2 §4.3 "Renewal of the pair secret" (D-161): the renewal root in
+  /// force — drawn at an Emergency Key Rotation or a lock-out, never from the
+  /// seed or a key — with the number of its rotation (the links of the chain
+  /// then). Every own part follows from it; it goes to the remaining own
+  /// devices in Type 16 and into the recovery bundle (§13.3.2). `null`: this
+  /// identity never renewed.
+  Uint8List? renewalRoot;
+  int renewalRootNumber = 0;
+
+  /// A root drawn at a rotation that did not renew, because not every
+  /// remaining own device had sent a Type 15 (§4.3 "Within 4.2"): it takes
+  /// effect once that holds (`CleonaService._pairRenewalSettle`).
+  Uint8List? renewalRootPending;
+
+  /// Keeps [root] (number [number]) as the root in force and clears a
+  /// pending one; or, with [pending], only notes a root waiting for the own
+  /// devices. Written with the key row.
+  void renewalRootKeep(Uint8List root, {int number = 0, bool pending = false}) {
+    if (pending) {
+      renewalRootPending = Uint8List.fromList(root);
+    } else {
+      renewalRoot = Uint8List.fromList(root);
+      renewalRootNumber = number;
+      renewalRootPending = null;
+    }
+    _saveKeys(FileEncryption(baseDir: _baseDir, key: _fileEncKeyEffective));
+  }
 
   // Inner-sig signing keys: every device signs with the identity signing
   // keys (v4_2 §14.6.2 "There is no delegation certificate", D-39).
@@ -464,21 +491,9 @@ class IdentityContext {
     // stays untouched — otherwise the first start of a freshly created
     // identity would take away its own seed.
     //
-    // MERGE S370 — WHAT CHANGES COMPARED TO BOTH SIDES.
-    // The version this block stems from additionally justified its place
-    // with "still BEFORE `KeyMigration.migrateIfNeeded`". This reasoning
-    // has been DROPPED, not skipped: the two migration calls no longer
-    // exist on this line (removal of the legacy profile takeover, reasoning
-    // below). What remains is the order relative to
-    // `reconcileKeyringDeposit`, and that is necessarily the other way
-    // round than the migration was: FIRST clear the V3 seed out of the
-    // keyring, THEN put today's in. Swapped, the wipe would take away the
-    // deposit just made.
     if (wipeReport != null) {
       FirstStartWipe.wipeKeyringSecrets(keyring, baseDir, report: wipeReport);
     }
-
-    IdentityManager(baseDir: baseDir).reconcileKeyringDeposit();
 
     // ── THE DEVICE FILES THE DEVICE DATABASE SUPERSEDED (S403) ──────────
     //
@@ -487,61 +502,32 @@ class IdentityContext {
     // left under the old file names is removed here, at every start, and
     // not read (`superseded_device_files.dart`).
     //
-    // BEFORE `migrateDeviceScopedFiles` and `LegacyKeyPurge`: neither
-    // should spend a look at a file that is about to go, and the cleaner
-    // must not keep a legacy key alive for one.
-    removeSupersededDeviceFiles(baseDir,
-        log: CLogger.get('identity', profileDir: baseDir));
+    // S451: from the line above on, each step says its duration
+    // ([startStep], a measurement — `mycelium/berichte/S451-RCA-WIN-START.md`
+    // W-2: 39 s between that line and "Keys loaded", no step named).
+    final steps = CLogger.get('identity', profileDir: baseDir).info;
+    startStep('superseded device files', steps, () =>
+        removeSupersededDeviceFiles(baseDir,
+            log: CLogger.get('identity', profileDir: baseDir)));
 
-    // ── HERE STOOD `migrateIfNeeded` AND `repairIfNeeded` (S368) ─────
+    // ── NO LEGACY KEY PATH (S438, inventory W3 C7, v4_2 §4.5.2) ─────────
     //
-    // Both are removed. They took over a profile from the time before the
-    // keyring — under the owner invariant ("V4.1 is not backward
-    // compatible", "There are no legacy profiles") dead code. And since
-    // S363 they could no longer hit their set anyway: the line above this
-    // one has already deleted a profile without the V4.1 marker at this
-    // moment, a profile WITH the marker was never a legacy profile.
-    //
-    // Both decided "new or old?" by the mere EXISTENCE of a file
-    // (`db.key` or `.keyring_migrated`/`.db.key.migrated`) — a proxy the
-    // application creates itself. Reasoning and measurement: header of
-    // `lib/core/crypto/key_migration.dart`.
+    // Here stood, until S438, the file-to-keyring reconciliation
+    // (`reconcileKeyringDeposit`), the re-sealing of device-wide files that
+    // lay under a found `db.key` (`KeyMigration.migrateDeviceScopedFiles`)
+    // and the cleaner of that key (`LegacyKeyPurge`). All three worked on a
+    // `db.key` or on files under it. No profile a 4.2 build can load
+    // carries one: the last writer fell in S368 (05.09.2026), profiles of
+    // store schema 2 are refused since S393, and a profile without the
+    // marker of this line is wiped above. §4.5.2: no code path creates or
+    // reads a `db.key`.
 
-    // S362: the device-wide V4.1 storages at the profile root directory
-    // (`node_keys.enc`, `v41_entries.json.enc`, `v41_ages.json.enc`) lay
-    // until now under the legacy random key `db.key`, which lies NEXT TO
-    // the ciphertext. MUST stand before the first reader: `NodeKeys
-    // .loadOrCreate` is fail-loud (`node_keys.dart:455-459`) and throws
-    // if the container is there but does not open — a key change without
-    // this step would no longer have let the daemon start.
-    KeyMigration.migrateDeviceScopedFiles(baseDir);
-
-    // ── THE RAW KEY FROM THE REMOVED TAKEOVER (S368) ─────
-    //
-    // `.db.key.migrated` — 32 key bytes in plaintext that the old
-    // `migrateIfNeeded` left behind on EVERY freshly created profile,
-    // because it wrongly considered it a legacy profile. After the removal
-    // the file can no longer come into existence anew; the profiles that
-    // already carry it are cleaned up here. `LegacyKeyPurge` DELETES only
-    // when demonstrably nothing hangs on it any more — otherwise it
-    // touches nothing.
-    //
-    // MUST STAND AFTER `migrateDeviceScopedFiles`: that first takes the
-    // device-wide files off this key. The other way round, the cleaner
-    // would find them still hanging on it and would leave the key lying
-    // forever.
-    LegacyKeyPurge.purge(baseDir);
-
-    // S363, measurement question 1: a leftover FILE copy of the 24 words
-    // (`seed_phrase.json.enc` under the raw `db.key`) leads past the
-    // device code lock, and nothing ever moved it over. MUST stand AFTER
-    // the keyring and the cleaner, because both can still change the
-    // storage place of the words, and `MobileKeyringService.init` — the
-    // only other place where takeover happens — runs in `main.dart`
-    // BEFORE this sequence. Without this call a migrated phrase would lie
-    // ungated until the next start. Without a lock (every non-Android
-    // platform, thus also the daemon) the call is a no-op.
-    await IdentityManager(baseDir: baseDir).reconcileSeedPhraseGate();
+    // S363: a twin of the 24 words that a keyring holds ungated is moved
+    // behind the device code lock as soon as it is open. Without a lock
+    // (every non-Android platform, thus also the daemon) the call is a
+    // no-op.
+    await startStepAsync('seed phrase gate', steps,
+        () => IdentityManager(baseDir: baseDir).reconcileSeedPhraseGate());
   }
 
   /// The key under which the files of THIS identity lie:
@@ -612,6 +598,8 @@ class IdentityContext {
     required Uint8List? masterSeed,
     String? overrideDisplayName,
   }) async {
+    // S451 (W-2): the build is said once the context's own log exists.
+    final watch = Stopwatch()..start();
     final ctx = IdentityContext(
       profileDir: identity.profileDir,
       baseDir: baseDir,
@@ -624,6 +612,8 @@ class IdentityContext {
       reviewEnabled: identity.reviewEnabled,
       restoredFromPhrase: identity.restoredFromPhrase,
     );
+    ctx._log.info('${kStartStepPrefix}identity context build: '
+        '${watch.elapsedMilliseconds} ms');
     await ctx.initKeys();
     identity.nodeIdHex = ctx.userIdHex;
     return ctx;
@@ -783,13 +773,16 @@ class IdentityContext {
   Future<void> initKeys() async {
     // The key comes from the seed alone ([_dissolveFileEncKey]); without a
     // seed this throws before anything is read or written (S407).
-    final fileEnc =
-        FileEncryption(baseDir: _baseDir, key: await _dissolveFileEncKey());
-    final deposit = storeOrNull!;
-    final Map<String, dynamic>? json = _readKeysOutDeposit(deposit);
+    // S451 (W-2): each step says its duration ([startStep], a measurement).
+    final fileEnc = FileEncryption(baseDir: _baseDir,
+        key: await startStepAsync('file key', _log.info, _dissolveFileEncKey));
+    final deposit =
+        startStep('messages.db open', _log.info, () => storeOrNull!);
+    final Map<String, dynamic>? json = startStep(
+        'keys read', _log.info, () => _readKeysOutDeposit(deposit));
 
     if (json != null) {
-      _keysApply(json);
+      startStep('keys apply', _log.info, () => _keysApply(json));
       if (json['keys_created_at'] != null) {
         keysCreatedAt = DateTime.fromMillisecondsSinceEpoch(json['keys_created_at'] as int);
       } else {
@@ -799,7 +792,8 @@ class IdentityContext {
       }
       // SR-2: the rotation chain, from its own area of the storage.
       rotationChain.clear();
-      _readRotationChainOutDeposit(deposit);
+      startStep('rotation chain read', _log.info,
+          () => _readRotationChainOutDeposit(deposit));
       _log.info('Keys loaded'
           '${rotationChain.isNotEmpty ? ' (rotation chain: ${rotationChain.length} link(s))' : ''}');
     } else {
@@ -904,6 +898,11 @@ class IdentityContext {
       keysCreatedAt =
           DateTime.fromMillisecondsSinceEpoch(json['keys_created_at'] as int);
     }
+    // D-161: the renewal root — a row of 4.2.8/4.2.9 has none.
+    final root = json['renewal_root'], pending = json['renewal_pending'];
+    renewalRoot = root is String ? hexToBytes(root) : null;
+    renewalRootNumber = json['renewal_number'] as int? ?? 0;
+    renewalRootPending = pending is String ? hexToBytes(pending) : null;
   }
 
   /// B-4b (§14.6.2, D-39): the key state an existing own device handed
@@ -1021,6 +1020,15 @@ class IdentityContext {
     if (previousMlKemSk != null) data['prev_ml_kem_sk'] = bytesToHex(previousMlKemSk!);
     if (keyRotatedAt != null) data['key_rotated_at'] = keyRotatedAt!.millisecondsSinceEpoch;
     if (keysCreatedAt != null) data['keys_created_at'] = keysCreatedAt!.millisecondsSinceEpoch;
+    // D-161 (§4.3): only once this identity drew a root — the row stays the
+    // row of 4.2.8/4.2.9 otherwise, and an older reader passes the keys over.
+    if (renewalRoot != null) {
+      data['renewal_root'] = bytesToHex(renewalRoot!);
+      data['renewal_number'] = renewalRootNumber;
+    }
+    if (renewalRootPending != null) {
+      data['renewal_pending'] = bytesToHex(renewalRootPending!);
+    }
 
     final deposit = storeOrNull;
     if (deposit == null) throw StateError(_noSeedMessage);
@@ -1367,7 +1375,8 @@ class IdentityContext {
   // V4.1 has no counterpart at this place and needs none: the own
   // reachability is no longer scattered as a node record into a routing
   // table, but published pairwise via the rendezvous (§4.1/§23) —
-  // `lib/core/rendezvous/` reads the addresses there via
-  // `RendezvousAddress`, not via `PeerInfo`.
+  // `lib/core/rendezvous/` read the addresses there via
+  // `RendezvousAddress`, not via `PeerInfo` (that directory is deleted,
+  // S438; 4.2 carries it in `mycelium/lib/outside_*.dart`, §11.9).
   // Hence (T) and not (G): without replacement, no gap.
 }

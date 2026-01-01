@@ -427,6 +427,61 @@ extension DeviceSetAnnouncementOps on CleonaService {
   String _short(String hex) =>
       hex.length >= 8 ? hex.substring(0, 8) : hex;
 
+  // ── RENEWAL OF THE PAIR SECRET AND THE OWN DEVICES (§4.3 "Within 4.2") ──
+
+  /// Whether [d] has sent a Type 15 PREKEY_STOCK (§14.3, §14.7) — kept by
+  /// the shared stock (`cleona_service_prekey_line.dart`) from what it
+  /// received; a device of 4.2.8/4.2.9 never sends one.
+  bool _prekeyStockSentBy(DeviceRecord d) => _prekeyLineSentBy(d.deviceId);
+
+  /// §14.3 "Return", §8.2: the last answered collection of this identity
+  /// lies more than 7 days back (a deposit lives 7 days) — `false` without a
+  /// stored moment (a new profile has missed nothing). The one condition of
+  /// "back" for Type 15 (`cleona_service_prekey_line.dart`) and Type 14
+  /// (`cleona_service_invite_line.dart`).
+  bool _collectedNothingLong() {
+    final last = catchUpLastCollection;
+    return last != null &&
+        DateTime.now().difference(last) > const Duration(days: 7);
+  }
+
+  /// V4.2 §4.3 "Within 4.2", word for word: "an identity renews only while
+  /// every remaining device of its set has sent a Type 15 (§14.3): an own
+  /// device of an earlier version does not read the root and would lose
+  /// every pair." The remaining devices are the other devices of the set
+  /// after the change — [only] (DeviceIDs) at a co-signed rotation (D-109).
+  /// With one device there is none, and the identity renews.
+  bool _pairRenewalAllowed({List<String>? only}) => _devices.values
+      .where((d) =>
+          !d.isThisDevice && (only == null || only.contains(d.deviceId)))
+      .every(_prekeyStockSentBy);
+
+  /// A root drawn at a rotation that did not renew takes effect once every
+  /// remaining own device has sent a Type 15 — "the part follows … after the
+  /// last own device has sent its Type 15" (§4.3). Asked when the device set
+  /// changes; a set that shrank to this device renews here.
+  void _pairRenewalSettle() {
+    // §14.3: the shared stock follows the same set, asked at the same two
+    // moments (attach, change) — first, so that a set change has discarded
+    // the batches of peers before anything else runs.
+    _prekeyLineSettle();
+    // §14.7 Type 14, §15.3 (S449 G-4): at the attach a device back after
+    // more than 7 days sends its invitation list and waits for the answer.
+    _inviteLineSettle();
+    final root = identity.renewalRootPending;
+    final box = myceliumMailbox;
+    if (root == null || box == null || !_pairRenewalAllowed()) return;
+    try {
+      box.pairRenew(root);
+      identity.renewalRootKeep(root,
+          number: identity.rotationChain.length);
+      _log.info('§4.3: the deferred renewal of the pair secret takes effect '
+          '— every remaining own device has sent a Type 15');
+    } catch (e) {
+      _log.warn('§4.3: the deferred renewal did not take effect: $e');
+    }
+  }
+
   bool _bytesSame(Uint8List a, Uint8List b) {
     if (a.length != b.length) return false;
     var diff = 0;

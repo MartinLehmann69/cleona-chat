@@ -124,6 +124,14 @@ class Memory {
   OwnKept? _kept;
   final Map<String, Contact> _contacts = {};
 
+  /// The identifiers (hex) of the contacts and group pairs that showed the
+  /// bit for signed key changes in a SIGNED capability notice (V4.2 §16.2.5,
+  /// §4.5.4 "Within 4.2", D-161). Never cleared: otherwise a holder of `K_AB`
+  /// could step a peer back to the exceptions. Trailing section, still
+  /// version 17: written only when not empty, so a file of 4.2.8/4.2.9 —
+  /// and every file until a peer shows the bit — reads and writes as before.
+  final Set<String> keyChangesSigned = {};
+
   Memory._(this._enc, this._path, this.secretKeys);
 
   /// Loads what lies in the directory, or creates an empty [Memory].
@@ -190,7 +198,7 @@ class Memory {
 
   /// Remembers [k] — new, or as a replacement for the contact with the same
   /// IDENTIFIER. Name, route and `since` apply as passed; the ADDRESS goes
-  /// via the adoption rule ([Address.adopt]): only a higher
+  /// via the adoption rule ([Address.adoptStored]): only a higher
   /// state replaces it, a straggler or a replay does not.
   /// The ONE place for every path that writes an address. Says whether
   /// the remembered address has changed.
@@ -198,7 +206,7 @@ class Memory {
     final key = _keyFor(k.address);
     final soFar = _contacts[key];
     final fresh =
-        soFar == null || Address.adopt(soFar.address, k.address);
+        soFar == null || Address.adoptStored(soFar.address, k.address);
     _contacts[key] = fresh
         ? k
         : k.withAddress(soFar.address);
@@ -261,6 +269,13 @@ class Memory {
     final invitationBlock = invitationsEncode(rememberedInvitations);
     b.add(_u32(invitationBlock.length));
     b.add(invitationBlock);
+    if (keyChangesSigned.isNotEmpty) {
+      final ids = keyChangesSigned.toList()..sort();
+      b.add(_u32(ids.length));
+      for (final id in ids) {
+        b.add([for (var i = 0; i < 64; i += 2) int.parse(id.substring(i, i + 2), radix: 16)]);
+      }
+    }
     return b.toBytes();
   }
 
@@ -280,12 +295,19 @@ class Memory {
       }
       final invitations =
           invitationsDecode(l.bytes(l.u32()), now: now);
+      final signed = <String>{};
+      for (var n = l.atEnd ? 0 : l.u32(); n > 0; n--) {
+        signed.add(_hex(l.bytes(32)));
+      }
       l.done();
       _postBox = bk;
       _kept = kept;
       _contacts
         ..clear()
         ..addAll(contacts);
+      keyChangesSigned
+        ..clear()
+        ..addAll(signed);
       rememberedInvitations
         ..clear()
         ..addAll(invitations);
@@ -300,9 +322,11 @@ class Memory {
 /// Addresses carry no `==`/`hashCode` — the map key is the
 /// hex text of their IDENTIFIER: a contact stays the same entry across every KEM rotation
 /// (S385, E1).
-String _keyFor(Address a) {
+String _keyFor(Address a) => _hex(a.identifier);
+
+String _hex(Uint8List b) {
   final buf = StringBuffer();
-  for (final byte in a.identifier) {
+  for (final byte in b) {
     buf.write(byte.toRadixString(16).padLeft(2, '0'));
   }
   return buf.toString();

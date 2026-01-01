@@ -45,6 +45,24 @@ const int kCoverAgeHours = 24;
 const int kChannelBugLog = 1;
 const int kChannelFeatureRequests = 2;
 
+/// The moderation channel (§16.0, §16.3–§16.6; S442 B1, owner E-9 "B1=a"):
+/// ONE channel for every moderation object — registration, directory entry,
+/// report, consumption object, case, vote, verdict, closure, tombstone. The
+/// kind and its share of the budget ride in the kind byte of the identifier
+/// (`lib/core/moderation/moderation_object.dart`). 4.2.8 and 4.2.9 do not
+/// know it: they pass its identifiers over, answer a deposit in it with
+/// `0x94` and stay silent to a stock question about it — so a node counts as
+/// capable for it only once it showed this channel
+/// (`durable_channel_capability.dart`).
+const int kChannelModeration = 3;
+
+/// The recovery channel (v4_2 §13.4, §16.0 "The recovery channel"; D-160):
+/// distress calls (`distress_call.dart`). No attestations, no feed-in
+/// through the cover stream; a call is deposited (`0x90`). Like channel 3 it
+/// is unknown to 4.2.8 and 4.2.9 and has a capability of its own
+/// (`durable_channel_capability.dart`).
+const int kChannelRecovery = 4;
+
 class DurableId {
   final int channel;
 

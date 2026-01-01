@@ -272,12 +272,15 @@ extension CleonaServiceIdentitySet on CleonaService {
   /// Random state of this identity that the seed does not give (§14.6.2).
   /// A KEM rotation counts by [IdentityContext.keyRotatedAt], not by the
   /// predecessor: the predecessor goes after 7 days (§4.5.4), the random
-  /// current generation stays.
+  /// current generation stays. The system channels are not random state:
+  /// every start seeds them in every identity under fixed identifiers
+  /// (`_seedSystemChannels`); counting them made every started identity one
+  /// "with random state" (S445 C1, `smoke_identity_set_twin` section 7).
   bool get _identitySetHistory =>
       _contacts.isNotEmpty ||
       _deletedContacts.isNotEmpty ||
       _groups.isNotEmpty ||
-      _channels.isNotEmpty ||
+      _channels.keys.any((id) => !SystemChannels.isSystemChannel(id)) ||
       identity.hasRotated ||
       identity.keyRotatedAt != null ||
       inviteLedger.records.isNotEmpty;

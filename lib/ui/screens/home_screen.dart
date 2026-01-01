@@ -7,9 +7,11 @@ import 'package:cleona/main.dart';
 import 'package:cleona/core/identity/identity_manager.dart';
 import 'package:cleona/core/ipc/ipc_client.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
+import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/service/cleona_service.dart';
 import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/service/service_types.dart';
+import 'package:cleona/core/storage/channel_index.dart' show channelsVisibleTo;
 import 'package:cleona/ui/screens/chat_screen.dart';
 import 'package:cleona/ui/screens/system_channel_screen.dart';
 import 'package:cleona/ui/screens/contacts_screen.dart';
@@ -30,7 +32,9 @@ import 'package:cleona/ui/components/create_group_dialog.dart';
 import 'package:cleona/ui/components/reduced_mode_banner.dart';
 import 'package:cleona/ui/components/reconcile_widgets.dart';
 import 'package:cleona/ui/components/enrolment_banner.dart';
+import 'package:cleona/ui/components/distress_panel.dart';
 import 'package:cleona/ui/components/windows_firewall_banner.dart';
+import 'package:cleona/ui/components/nat_offer_banner.dart';
 import 'package:cleona/ui/components/profile_avatar.dart';
 import 'package:cleona/ui/screens/identity_detail_screen.dart';
 import 'package:cleona/ui/screens/donation_screen.dart';
@@ -39,6 +43,7 @@ import 'package:cleona/ui/screens/calendar_screen.dart';
 import 'package:cleona/ui/screens/nat_wizard/nat_wizard_dialog.dart';
 import 'package:cleona/ui/screens/nat_wizard/nat_wizard_router_select_screen.dart';
 import 'package:cleona/ui/screens/nat_wizard/nat_wizard_instructions_screen.dart';
+import 'package:cleona/ui/screens/nat_wizard/nat_wizard_flow.dart';
 import 'package:cleona/core/platform/router_db.dart';
 import 'package:cleona/core/contact/nfc_platform_bridge.dart' show isNfcAvailable;
 import 'package:cleona/core/channels/system_channels.dart' as sys_ch;
@@ -54,6 +59,18 @@ import 'package:cleona/ui/components/skin_fab.dart';
 import 'package:cleona/ui/components/share_cleona_dialog.dart';
 import 'package:cleona/ui/date_format.dart' as df;
 import 'package:cleona/ui/components/app_screenshot_button.dart';
+import 'package:cleona/ui/components/moderation_notices.dart'
+    show badgeLabelKey, formatModerationInstant;
+import 'package:cleona/ui/components/moderation_requests.dart'
+    show JuryRequestCard, kJuryVotingAttached, openJuryRequests;
+
+/// The languages the create-channel dialog offers. §16.3: a public channel
+/// has "exactly one language" — "multi" is offered for a private channel
+/// only (S444 K5b).
+List<String> channelCreateLanguages({required bool isPublic}) => [
+      'de', 'en', 'es', 'hu', 'sv',
+      if (!isPublic) 'multi',
+    ];
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -70,9 +87,16 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   /// to false between gui-53 tests.
   int _lastNatWizardResetCounter = 0;
 
-  /// §27.9 NAT-Wizard: latch so the dialog never shows twice per process,
+  /// §25.9 NAT-Wizard: latch so the offer never shows twice per process,
   /// even if the trigger event fires again across identity switches.
   bool _natWizardShown = false;
+
+  /// §25.9 (D-164, S451 F-2): the offer is on screen as the notice
+  /// [NatOfferBanner] at the top of the home screen — not a dialog.
+  bool _natOfferVisible = false;
+
+  /// Tracks `CleonaAppState.natOfferCloseCounter`.
+  int _lastNatOfferCloseCounter = 0;
   /// Track which service instance we have wired our callback on, so we don't
   /// repeatedly overwrite the callback on every `build()`.
   ICleonaService? _natWizardWiredService;
@@ -83,7 +107,24 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   void initState() {
     super.initState();
     _tabController = TabController(length: _tabs.length, vsync: this);
-    _tabController.addListener(() => setState(() {}));
+    _tabController.addListener(() {
+      if (_tabController.index != _lastTabIndex) {
+        _lastTabIndex = _tabController.index;
+        if (_lastTabIndex == _requestsTabIndex) _requestsTabOpened();
+      }
+      setState(() {});
+    });
+  }
+
+  /// Index of the "Requests" tab (`tab_inbox`) in [_tabs].
+  static const int _requestsTabIndex = 5;
+  int _lastTabIndex = 0;
+
+  /// §16.0 "The stock at an edge", §16.4 "Pull instead of push": opening the
+  /// "Requests" tab is an edge of the moderation channel — once per opening,
+  /// never on a rebuild (S444 K5 `openJuryRequests`).
+  void _requestsTabOpened() {
+    context.read<CleonaAppState>().service?.openJuryRequests();
   }
 
   @override
@@ -96,43 +137,78 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   /// swapped (e.g. user switches identity), re-wire on the new instance.
   ///
   /// Two distinct callbacks:
-  ///   - [onNatWizardTriggered]      — auto-trigger (§27.9.1 conditions).
-  ///     Guarded by `_natWizardShown` one-shot latch so a sustained
-  ///     relay-only state doesn't spam the dialog.
-  ///   - [onNatWizardUserRequested]  — explicit icon-tap from the user.
-  ///     Bypasses the latch entirely: a deliberate tap is always allowed
-  ///     to re-open the dialog, even after the user dismissed the auto
-  ///     trigger earlier in the session.
+  ///   - [onNatWizardTriggered]      — the service holds an offer (§25.9,
+  ///     S440 F13). Taken with `takeNatWizardOffer` — here on wiring
+  ///     (connect, identity switch) and on every event, because an event
+  ///     alone is lost for a surface that was not connected. Guarded by the
+  ///     `_natWizardShown` one-shot latch.
+  ///   - [onNatWizardUserRequested]  — opened by the user (network
+  ///     statistics, switch "router mapping"). Bypasses the latch entirely:
+  ///     a deliberate tap is always allowed to re-open the dialog, even after
+  ///     the user dismissed the offer earlier in the session.
   void _wireNatWizardCallback(ICleonaService service) {
     if (identical(_natWizardWiredService, service)) return;
     _natWizardWiredService = service;
-    service.onNatWizardTriggered = () {
-      // Consume any pending latch-reset before evaluating the guard —
-      // the counter bump (from gui_action('reset_nat_wizard_latch'))
-      // and this callback can race when both fire between two build()s.
-      if (mounted) {
-        final appState = context.read<CleonaAppState>();
-        if (appState.natWizardResetCounter != _lastNatWizardResetCounter) {
-          _lastNatWizardResetCounter = appState.natWizardResetCounter;
-          _natWizardShown = false;
-        }
-      }
-      if (_natWizardShown) return;
-      _natWizardShown = true;
-      if (!mounted) return;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _showNatWizardDialog(service);
-      });
-      _forceFrameForScheduledDialog();
-    };
+    service.onNatWizardTriggered =
+        () => unawaited(_takeNatWizardOffer(service));
+    unawaited(_takeNatWizardOffer(service));
     service.onNatWizardUserRequested = () {
       if (!mounted) return;
       _natWizardShown = true;
+      // Opening by hand spends a held offer (`requestNatWizard`): the
+      // notice goes with it.
+      if (_natOfferVisible) setState(() => _natOfferVisible = false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showNatWizardDialog(service);
       });
       _forceFrameForScheduledDialog();
     };
+  }
+
+  /// §25.9 (S440 F13): takes the offer the service holds and shows it — as
+  /// the notice [NatOfferBanner] (D-164, S451 F-2): no route, no barrier,
+  /// no focus change, so a click or key press elsewhere is never swallowed.
+  Future<void> _takeNatWizardOffer(ICleonaService service) async {
+    bool offer;
+    try {
+      offer = await service.takeNatWizardOffer();
+    } catch (_) {
+      return; // the daemon is gone — nothing to show
+    }
+    if (!offer) return;
+    // Consume any pending latch-reset before evaluating the guard —
+    // the counter bump (from gui_action('reset_nat_wizard_latch'))
+    // and this callback can race when both fire between two build()s.
+    if (mounted) {
+      final appState = context.read<CleonaAppState>();
+      if (appState.natWizardResetCounter != _lastNatWizardResetCounter) {
+        _lastNatWizardResetCounter = appState.natWizardResetCounter;
+        _natWizardShown = false;
+      }
+    }
+    if (_natWizardShown) return;
+    _natWizardShown = true;
+    if (!mounted) return;
+    setState(() => _natOfferVisible = true);
+    _forceFrameForScheduledDialog();
+  }
+
+  /// The three actions of the notice (§25.9): open the assistant, "later"
+  /// (7 days), "do not show again". Each removes the notice; the service
+  /// call is the same the dialog's buttons make.
+  void _natOfferOpen(ICleonaService service) {
+    setState(() => _natOfferVisible = false);
+    unawaited(_showNatWizardDialog(service));
+  }
+
+  void _natOfferLater(ICleonaService service) {
+    setState(() => _natOfferVisible = false);
+    service.dismissNatWizard(durationSeconds: 7 * 24 * 3600);
+  }
+
+  void _natOfferNever(ICleonaService service) {
+    setState(() => _natOfferVisible = false);
+    service.dismissNatWizard(durationSeconds: 0);
   }
 
   /// `addPostFrameCallback` registers a callback for the next frame — it does
@@ -150,8 +226,14 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     WidgetsBinding.instance.scheduleFrame();
   }
 
-  void _showNatWizardDialog(ICleonaService service) {
-    final localIp = service.localIps.isNotEmpty ? service.localIps.first : null;
+  Future<void> _showNatWizardDialog(ICleonaService service) async {
+    // §25.9 (S447 B-2/B-5/B-7): the router's answer — own address in the
+    // router's network, CGNAT evidence, router model — read before opening.
+    final report = await natRouterReport(service);
+    if (!mounted) return;
+    final localIp = natWizardLocalIp(service, report);
+    final carrierNat = report?.carrierNat ?? false;
+    final routerRefused = report?.refused ?? false;
     showDialog<void>(
       context: context,
       useRootNavigator: true,
@@ -163,16 +245,17 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
         return NatWizardDialog(
         currentPort: service.port,
         localIp: localIp,
+        carrierNat: carrierNat,
+        routerRefused: routerRefused,
         onShowInstructions: () async {
           Navigator.of(ctx).pop();
           final routerDb = await RouterDb.load();
           if (!mounted) return;
-          // UPnP DETECTION DOES NOT EXIST IN V4.1 (gap G-12). Here stood
-          // `service.getNetworkStats().upnpRouterInfo`; the field fell on
-          // 01.09.2026 (S360) because it no longer had a filler
-          // and was permanently `null`. The user picks their model from the
-          // list — the preselection has gone, the instructions have not.
-          const UpnpRouterInfo? detectedInfo = null;
+          // §25.9 "router info" (S447 B-7): the model the UPnP device
+          // description named when the router was asked — no extra packet.
+          // `null` when no description was read; the user picks from the
+          // list then.
+          final detectedInfo = natDetectedRouter(report);
           await Navigator.of(context).push(
             MaterialPageRoute<void>(
               builder: (_) => NatWizardRouterSelectScreen(
@@ -185,6 +268,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                         entry: entry,
                         currentPort: service.port,
                         localIp: localIp,
+                        carrierNat: carrierNat,
+                        routerRefused: routerRefused,
                         onRecheck: () => service.recheckNatWizard(),
                       ),
                     ),
@@ -224,6 +309,12 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     if (appState.natWizardResetCounter != _lastNatWizardResetCounter) {
       _lastNatWizardResetCounter = appState.natWizardResetCounter;
       _natWizardShown = false;
+    }
+    // §25.9 (D-164): "later"/"never" set from outside (gui_action
+    // `nat_wizard_dialog_action`) removes the offer notice.
+    if (appState.natOfferCloseCounter != _lastNatOfferCloseCounter) {
+      _lastNatOfferCloseCounter = appState.natOfferCloseCounter;
+      _natOfferVisible = false;
     }
 
     // §22.8, D-125 (3): a tapped notification opens its conversation — here
@@ -288,7 +379,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     final favConvs = sortUnreadFirst(allConvs.where((c) => c.isFavorite).toList());
 
     final pendingCount = service.pendingContacts.length +
-        service.enrolmentView.requests.length; // B-4b: enrolment requests
+        // B13, §28.8; counted only once voting is attached (S444 E-9, F-19 b).
+        (kJuryVotingAttached
+            ? openJuryRequests(service.pendingJuryRequests)
+            : 0);
     final totalUnread = allConvs.fold<int>(0, (s, c) => s + c.unreadCount);
     final dmUnread = dmConvs.fold<int>(0, (s, c) => s + c.unreadCount);
     final groupUnread = groupConvs.fold<int>(0, (s, c) => s + c.unreadCount);
@@ -388,12 +482,20 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
           // until the next restart (which re-shows the splash).
           if (service.reducedMode) const ReducedModeBanner(),
           EnrolmentBanner(service: service), // B-4b, §13.0, D-40
+          DistressPanel(service: service), // §13.4.3, §13.4.4 (D-160)
           // §14.6.3 (S422): "reconciling state".
           if (service.reconcileView['running'] == true)
             const ReconcileRunningBar(),
           // v4_2 §22.x Windows Desktop: inbound firewall rule of the daemon.
           if (Platform.isWindows && service is IpcClient)
             WindowsFirewallBanner(client: service),
+          // §25.9 (D-164): the assistant's own offer — a notice, not a dialog.
+          if (_natOfferVisible)
+            NatOfferBanner(
+              onOpen: () => _natOfferOpen(service),
+              onLater: () => _natOfferLater(service),
+              onNeverAgain: () => _natOfferNever(service),
+            ),
           // Identity tabs
           SizedBox(
             height: 36,
@@ -505,7 +607,9 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     var isAdult = true; // Default: NSFW ON (must be explicitly disabled)
     var language = 'de';
     var category = 'general';
-    final languages = ['de', 'en', 'es', 'hu', 'sv', 'multi'];
+    // §16.3, D-148: why a public channel cannot be created yet — the
+    // dialog stays open and says so (S444 K7).
+    List<String> createHints = const [];
     const categories = [
       'general', 'technology', 'news', 'entertainment', 'gaming',
       'music', 'sports', 'education', 'finance', 'health',
@@ -553,7 +657,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                       border: const OutlineInputBorder(),
                       isDense: true,
                     ),
-                    items: languages.map((l) => DropdownMenuItem(
+                    items: channelCreateLanguages(isPublic: isPublic)
+                        .map((l) => DropdownMenuItem(
                       value: l,
                       child: Text(l == 'multi' ? locale.get('language_multi') : l.toUpperCase()),
                     )).toList(),
@@ -581,7 +686,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                     title: Text(locale.get('channel_public_toggle')),
                     value: isPublic,
                     contentPadding: EdgeInsets.zero,
-                    onChanged: (v) => setDialogState(() => isPublic = v),
+                    onChanged: (v) => setDialogState(() {
+                      isPublic = v;
+                      // "multi" is not offered for a public channel (§16.3).
+                      if (v && language == 'multi') language = 'de';
+                    }),
                   ),
                   // NSFW toggle (only for public channels)
                   if (isPublic)
@@ -592,6 +701,21 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                       value: isAdult,
                       contentPadding: EdgeInsets.zero,
                       onChanged: (v) => setDialogState(() => isAdult = v),
+                    ),
+                  if (isPublic && createHints.isNotEmpty)
+                    Padding(
+                      key: const Key('channel_create_hint'),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final k in createHints)
+                            Text(locale.get(k),
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(ctx).colorScheme.error)),
+                        ],
+                      ),
                     ),
                   const Divider(),
                   if (!isPublic || contacts.isNotEmpty) ...[
@@ -642,6 +766,37 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                   ? null
                   : () async {
                       final name = nameController.text.trim();
+                      if (isPublic) {
+                        // §16.3: an effective publisher registration that
+                        // names the channel's language (D-148). A missing
+                        // language is taken up into the next registration
+                        // generation (owner E-22 "a": it counts from that
+                        // generation's age) — the line says so. A taken or
+                        // invalid name (§16.3 "Directory", "Name FCFS") is
+                        // named instead of creating nothing silently.
+                        final refusal =
+                            await service.publicChannelRefusal(name, language);
+                        final hints = switch (refusal) {
+                          'notRegistered' => const [
+                              'channel_create_needs_registration'
+                            ],
+                          'languageMissing' => const [
+                              'channel_create_language_added',
+                            ],
+                          'nameTaken' => const ['channel_create_name_taken'],
+                          'nameInvalid' => const [
+                              'channel_create_name_invalid'
+                            ],
+                          _ => const <String>[],
+                        };
+                        if (hints.isNotEmpty) {
+                          if (ctx.mounted) {
+                            setDialogState(() => createHints = hints);
+                          }
+                          return;
+                        }
+                      }
+                      if (!ctx.mounted) return;
                       Navigator.pop(ctx);
                       final desc = descController.text.trim();
                       await service.createChannel(name, selected.toList(),
@@ -802,7 +957,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               if (reading.expiresSoon && warnedText != input) {
                 warnedText = input;
                 hint.value = (
-                  text: invitationExpiryWarning(locale, reading.daysLeft!),
+                  text: invitationExpiryWarning(locale, reading.hoursLeft!),
                   error: false,
                 );
                 return;
@@ -898,40 +1053,12 @@ class ChannelTabViewState extends State<ChannelTabView> with SingleTickerProvide
           ch.members[myNodeId]?.role == 'admin');
     }).toList();
 
-    // Pending jury requests banner
-    final pendingJury = widget.service.pendingJuryRequests;
-
+    // S443 B12: the jury-request banner and its vote dialog stood here —
+    // the receiving end of the 3.x push jury (S440 A-13: wrong place).
+    // §16.4 "Pull instead of push": the request is a locally computed
+    // template, shown in the "Requests" tab (§28.8) by moderation block B6.
     return Column(
       children: [
-        if (pendingJury.isNotEmpty)
-          Material(
-            color: Theme.of(context).colorScheme.tertiaryContainer,
-            child: InkWell(
-              onTap: () => _showJuryVoteDialog(context, pendingJury.first, widget.service, locale),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(Icons.gavel, size: 18,
-                        color: Theme.of(context).colorScheme.onTertiaryContainer),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${locale.get('jury_request_received')} (${pendingJury.length})',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: Theme.of(context).colorScheme.onTertiaryContainer,
-                        ),
-                      ),
-                    ),
-                    Icon(Icons.chevron_right, size: 18,
-                        color: Theme.of(context).colorScheme.onTertiaryContainer),
-                  ],
-                ),
-              ),
-            ),
-          ),
         Builder(builder: (ctx) {
           final character = Theme.of(ctx).character;
           final isPhoto = character.surfaceRenderMode == SurfaceRenderMode.photo;
@@ -982,133 +1109,6 @@ class ChannelTabViewState extends State<ChannelTabView> with SingleTickerProvide
     );
   }
 
-  void _showJuryVoteDialog(BuildContext context, JuryRequest request,
-      ICleonaService service, AppLocale locale) {
-    final categories = [
-      locale.get('report_cat_nsfw'),
-      locale.get('report_cat_false'),
-      locale.get('report_cat_drugs'),
-      locale.get('report_cat_weapons'),
-      locale.get('report_cat_csam'),
-      locale.get('report_cat_other'),
-    ];
-    final categoryLabel = request.category.index < categories.length
-        ? categories[request.category.index]
-        : '?';
-    final reasonController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(children: [
-          const Icon(Icons.gavel, size: 22),
-          const SizedBox(width: 8),
-          Expanded(child: Text(locale.get('jury_request_title'))),
-        ]),
-        content: SizedBox(
-          width: 320,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Channel name
-                Text('${locale.get('jury_channel_name')}: ${request.channelName}',
-                    style: const TextStyle(fontWeight: FontWeight.w500)),
-                const SizedBox(height: 4),
-                // Report category
-                Text('${locale.get('report_category')}: $categoryLabel',
-                    style: Theme.of(context).textTheme.bodySmall),
-                const SizedBox(height: 12),
-                // Evidence section
-                Text(locale.get('jury_evidence'),
-                    style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 4),
-                if (request.evidencePostIds.isNotEmpty)
-                  ...request.evidencePostIds.map((id) => Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text('Post: ${id.substring(0, 16)}...',
-                          style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
-                    ),
-                  ))
-                else
-                  Text('--', style: Theme.of(context).textTheme.bodySmall),
-                const SizedBox(height: 12),
-                // Reason text field
-                TextField(
-                  controller: reasonController,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: locale.get('jury_vote_reason'),
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(locale.get('jury_decline')),
-          ),
-          OutlinedButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await service.submitJuryVote(
-                request.juryId, request.reportId, 2, // abstain
-                reason: reasonController.text.trim().isNotEmpty
-                    ? reasonController.text.trim() : null,
-              );
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(locale.get('jury_vote_submitted'))),
-              );
-            },
-            child: Text(locale.get('jury_vote_abstain')),
-          ),
-          OutlinedButton(
-            style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await service.submitJuryVote(
-                request.juryId, request.reportId, 1, // reject
-                reason: reasonController.text.trim().isNotEmpty
-                    ? reasonController.text.trim() : null,
-              );
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(locale.get('jury_vote_submitted'))),
-              );
-            },
-            child: Text(locale.get('jury_vote_reject')),
-          ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await service.submitJuryVote(
-                request.juryId, request.reportId, 0, // approve
-                reason: reasonController.text.trim().isNotEmpty
-                    ? reasonController.text.trim() : null,
-              );
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(locale.get('jury_vote_submitted'))),
-              );
-            },
-            child: Text(locale.get('jury_vote_approve')),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 /// Search view for discovering public channels.
@@ -1123,9 +1123,12 @@ class _ChannelSearchView extends StatefulWidget {
 class _ChannelSearchViewState extends State<_ChannelSearchView> {
   final _searchController = TextEditingController();
   List<ChannelIndexEntry> _results = [];
-  bool _includeAdult = false;
   String? _filterLanguage;
-  String _sortMode = 'popular';
+  // §16.3: the default is the norm's sort signal — the day of the channel's
+  // latest directory renewal, labeled "last updated" (`lastUpdated`). The
+  // service returns the results in exactly that order, a badge of stage 1–2
+  // sorted down first (§16.4, `DirectoryService.search`).
+  String _sortMode = 'last_updated';
   String? _filterCategory;
 
   static const _categoryNames = [
@@ -1146,20 +1149,38 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
     super.dispose();
   }
 
+  /// The over-18 self-declaration of the active identity (§15.10), read
+  /// fresh on every search so a change in the identity screen applies at
+  /// the next search. No identity record → no declaration (fail closed).
+  bool _adultDeclared() {
+    try {
+      return IdentityManager().getActiveIdentity()?.isAdult ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _doSearch() async {
+    // §16.3: "NSFW entries are hidden client-side for identities without an
+    // activated over-18 self-declaration" — bound to the declaration only,
+    // no switch of this view can change it (S440 A-7).
+    final adultDeclared = _adultDeclared();
     var results = await widget.service.searchPublicChannels(
       query: _searchController.text.trim().isEmpty ? null : _searchController.text.trim(),
       language: _filterLanguage,
-      includeAdult: _includeAdult,
+      includeAdult: adultDeclared,
     );
+    results = channelsVisibleTo(results, adultDeclared: adultDeclared);
     // Client-side category filter
     if (_filterCategory != null) {
       results = results.where((e) => e.category == _filterCategory).toList();
     }
-    // Client-side sort
+    // Client-side sort. 'last_updated' keeps the order of the service
+    // (`DirectoryService.search`: badge stage, then `lastUpdated` newest
+    // first, §16.3); a subscriber count is no sort key — "A subscriber count
+    // does not exist" (S440 A-8).
     switch (_sortMode) {
-      case 'popular':
-        results.sort((a, b) => b.subscriberCount.compareTo(a.subscriberCount));
+      case 'last_updated':
         break;
       case 'newest':
         results.sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -1224,19 +1245,21 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // Sort mode
-                              Text(locale.get('channel_sort_popular'),
+                              // Sort mode. §16.3: sorting is by the latest
+                              // directory renewal, labeled "last updated" in
+                              // the UI.
+                              Text(locale.get('channel_sort_heading'),
                                   style: Theme.of(ctx).textTheme.titleSmall),
                               const SizedBox(height: 4),
                               Wrap(
                                 spacing: 8,
                                 children: [
                                   ChoiceChip(
-                                    label: Text(locale.get('channel_sort_popular')),
-                                    selected: _sortMode == 'popular',
+                                    label: Text(locale.get('channel_sort_last_updated')),
+                                    selected: _sortMode == 'last_updated',
                                     onSelected: (_) {
-                                      setSheetState(() => _sortMode = 'popular');
-                                      setState(() => _sortMode = 'popular');
+                                      setSheetState(() => _sortMode = 'last_updated');
+                                      setState(() => _sortMode = 'last_updated');
                                       _doSearch();
                                     },
                                   ),
@@ -1307,16 +1330,9 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
                                   );
                                 }).toList(),
                               ),
-                              const SizedBox(height: 8),
-                              SwitchListTile(
-                                title: Text(locale.get('channel_nsfw_toggle')),
-                                value: _includeAdult,
-                                onChanged: (v) {
-                                  setSheetState(() => _includeAdult = v);
-                                  setState(() => _includeAdult = v);
-                                  _doSearch();
-                                },
-                              ),
+                              // No NSFW switch here (§16.3, S440 A-7): NSFW
+                              // entries follow the over-18 self-declaration
+                              // of the identity alone (`_doSearch`).
                             ],
                           ),
                         ),
@@ -1367,19 +1383,54 @@ class _ChannelSearchViewState extends State<_ChannelSearchView> {
                               ),
                             ),
                           ],
+                          // §16.4 "Bad-badge escalation": never hidden —
+                          // stages 1–2 a warning icon, stage 3 a clearly
+                          // visible notice (B13).
                           if (entry.badBadgeLevel > 0) ...[
                             const SizedBox(width: 4),
-                            Icon(Icons.warning, size: 14,
-                                color: entry.badBadgeLevel >= 3
-                                    ? Colors.red : Colors.orange),
+                            Tooltip(
+                              message: locale.get(badgeLabelKey(entry.badBadgeLevel)!),
+                              child: Icon(Icons.warning, size: 14,
+                                  color: entry.badBadgeLevel >= 3
+                                      ? Colors.red : Colors.orange),
+                            ),
+                            if (entry.badBadgeLevel >= 3) ...[
+                              const SizedBox(width: 2),
+                              Text(locale.get(badgeLabelKey(entry.badBadgeLevel)!),
+                                  style: const TextStyle(
+                                      fontSize: 10,
+                                      color: Colors.red,
+                                      fontWeight: FontWeight.bold)),
+                            ],
                           ],
                         ],
                       ),
-                      subtitle: Text(
-                        '${entry.subscriberCount} ${locale.get('role_subscriber')}${entry.description != null ? ' — ${entry.description}' : ''}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      // §16.3: "A subscriber count does not exist" — the
+                      // row shows the description (S440 A-8) and the sort
+                      // signal "last updated" (S444 K7, P41-4).
+                      subtitle: (entry.description?.isNotEmpty ?? false) ||
+                              entry.lastUpdated != null
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (entry.description?.isNotEmpty ?? false)
+                                  Text(
+                                    entry.description!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                if (entry.lastUpdated != null)
+                                  Text(
+                                    locale.tr('channel_last_updated', {
+                                      'date': formatModerationInstant(
+                                          context, entry.lastUpdated!),
+                                    }),
+                                    key: Key('channel_last_updated_${entry.channelIdHex}'),
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                              ],
+                            )
+                          : null,
                       trailing: alreadyJoined
                           ? const Icon(Icons.check, color: Colors.green)
                           : FilledButton.tonal(
@@ -1467,10 +1518,57 @@ class _ConversationListViewState extends State<_ConversationListView> {
     }).toList();
   }
 
+  /// S451 A-6 measurement (AVM 60.A01: the list showed m11 eleven seconds
+  /// after m15 had arrived): the values a row of this list shows, keyed by
+  /// list and conversation; a line is written only when they change.
+  final Map<String, String> _loggedRows = {};
+
+  /// Writes, per conversation whose row values changed, which youngest
+  /// message the list shows (id and time, never a text), how many messages
+  /// the conversation holds in memory and in total, the unread count, and
+  /// the notification that last asked for a rebuild. In-process services
+  /// only (Android, iOS): the desktop GUI would write into the daemon's
+  /// log directory.
+  void _logShownRows(List<Conversation> convs) {
+    final svc = widget.service;
+    if (svc is IpcClient) return;
+    String short(String s) => s.length > 8 ? s.substring(0, 8) : s;
+    CleonaAppState? app;
+    try {
+      app = Provider.of<CleonaAppState>(context, listen: false);
+    } catch (_) {
+      app = null;
+    }
+    final now = DateTime.now();
+    for (final conv in convs) {
+      final last = conv.messages.isNotEmpty ? conv.messages.last : null;
+      // The window size IS the measured value, nothing is loaded here: one
+      // read, listed as a window exception in smoke_lazy_load_coverage.dart.
+      final inMemory = conv.messages.length;
+      final row = '${last == null ? '-' : short(last.id)}|'
+          '${last?.timestamp.toIso8601String() ?? '-'}|'
+          '$inMemory|${conv.totalMessages}|'
+          '${conv.messagesLoaded}|${conv.unreadCount}';
+      final key = '${widget.emptyKey}:${conv.id}';
+      if (_loggedRows[key] == row) continue;
+      _loggedRows[key] = row;
+      final at = app?.lastNotifyAt;
+      CLogger.get('chat-list', profileDir: svc.profileDir).info(
+          'chat list [${widget.emptyKey}] conv ${short(conv.id)}: shows youngest '
+          '${last == null ? 'none' : '${short(last.id)} of ${last.timestamp.toIso8601String()}'}, '
+          'in memory $inMemory, total ${conv.totalMessages}, '
+          'loaded ${conv.messagesLoaded}, unread ${conv.unreadCount} — '
+          'rebuild after notify #${app?.notifySeq ?? -1} '
+          '"${app?.lastNotifyCause ?? '?'}"'
+          '${at == null ? '' : ' ${now.difference(at).inMilliseconds} ms ago'}');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final locale = AppLocale.read(context);
     final conversations = _filteredConversations;
+    _logShownRows(widget.conversations);
 
     if (widget.conversations.isEmpty) {
       return _EmptyState(
@@ -2314,15 +2412,21 @@ class _InboxView extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.7)
         : null;
 
-    // B-4b (§14.6.1 step 3, E-1 = A): a new device of this identity asks to
-    // be added — name, platform, DeviceID; nothing is handed over before the
-    // user accepts.
-    final enrol = service.enrolmentView.requests;
-    // §14.6.1 step 3, §14.8 (D-99): a device refused because the user has
-    // five devices already.
+    // §14.6.1 step 2 (S449 E-10 way a): a new device of this identity is
+    // added without the user — nothing waits here for a decision. What
+    // stays is what this device refused by itself:
+    // §14.8 (D-99): a device refused because the user has five devices.
     final refused = service.enrolmentView.refusedAtCap;
+    // D-108: a device refused because its request is of the earlier form.
+    final refusedOlder = service.enrolmentView.refusedOlderForm;
+    // §16.4 "Pull instead of push", §28.8: the jury requests this device
+    // computed for itself (B6) — clickable here, in the "Requests" tab (B13).
+    final jury = service.pendingJuryRequests;
 
-    if (pending.isEmpty && enrol.isEmpty && refused == null) {
+    if (pending.isEmpty &&
+        refused == null &&
+        refusedOlder == null &&
+        jury.isEmpty) {
       return _EmptyState(
         icon: Icons.inbox_outlined,
         text: locale.get('inbox_empty'),
@@ -2342,64 +2446,41 @@ class _InboxView extends StatelessWidget {
                   style: TextStyle(color: colorScheme.error)),
             ),
           ),
-        for (final r in enrol)
+        if (refusedOlder != null)
           Card(
-            key: Key('enrol_request_${r.requestIdHex}'),
+            key: const Key('enrol_refused_older_form'),
             margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(children: [
-                    Icon(Icons.devices, color: colorScheme.primary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        locale.tr('enrol_request_title',
-                            {'name': r.deviceName, 'platform': r.platform}),
-                        style: theme.textTheme.titleSmall,
-                      ),
-                    ),
-                  ]),
-                  const SizedBox(height: 6),
-                  Text(locale.get('enrol_request_device_id'),
-                      style: theme.textTheme.labelSmall),
-                  SelectableText(r.deviceIdHex,
-                      style: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 12)),
-                  const SizedBox(height: 6),
-                  // D-108: a request of the earlier form cannot be accepted.
-                  r.olderVersion
-                      ? Text(locale.get('enrol_request_older_version'),
-                          key: Key('enrol_older_${r.requestIdHex}'),
-                          style: TextStyle(color: colorScheme.error))
-                      : Text(locale.get('enrol_request_hint'),
-                          style: theme.textTheme.bodySmall),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        key: Key('enrol_reject_${r.requestIdHex}'),
-                        onPressed: () =>
-                            service.enrolmentDecide(r.requestIdHex, false),
-                        child: Text(locale.get('reject')),
-                      ),
-                      if (!r.olderVersion) ...[
-                        const SizedBox(width: 8),
-                        FilledButton(
-                          key: Key('enrol_accept_${r.requestIdHex}'),
-                          onPressed: () =>
-                              service.enrolmentDecide(r.requestIdHex, true),
-                          child: Text(locale.get('accept')),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
+            child: ListTile(
+              leading: Icon(Icons.system_update, color: colorScheme.error),
+              title: Text(
+                  locale.tr('join_refused_older_form', {'name': refusedOlder}),
+                  style: TextStyle(color: colorScheme.error)),
             ),
+          ),
+        if (jury.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Text(
+              locale.tr('jury_requests_count', {'count': '${jury.length}'}),
+              style: theme.textTheme.titleSmall?.copyWith(
+                    color: needsOverlay ? Colors.white : colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                    shadows: overlayShadows,
+                  ),
+            ),
+          ),
+        for (final r in jury)
+          JuryRequestCard(
+            request: r,
+            // §16.4 "Vote via Linkable Ring Signature" (S444 K5).
+            onVote: (choice) =>
+                service.castJuryVote(r.juryId, r.juryRound, choice),
+            // §16.4: the evidence posts, collected when the request opens
+            // (S446 K8c).
+            onEvidence: () => service.juryEvidence(r.juryId, r.juryRound),
+            // §16.6: the posting frequency the plausibility jury sees, read
+            // when its request opens (S446 P1).
+            onFrequency: () => service.channelPostingFrequency(r.channelIdHex),
           ),
         if (pending.isNotEmpty)
         Padding(
@@ -2466,7 +2547,18 @@ class _InboxView extends StatelessWidget {
                   IconButton(
                     icon: const Icon(Icons.check, color: Colors.green),
                     tooltip: locale.get('accept'),
-                    onPressed: () => service.acceptContactRequest(c.nodeIdHex),
+                    onPressed: () async {
+                      final ok = await service.acceptContactRequest(c.nodeIdHex);
+                      // §15.3 (S449 G-4): held until the invitation list is
+                      // reconciled — accepted then without a second tap.
+                      if (!ok &&
+                          service.contactAcceptHeld(c.nodeIdHex) &&
+                          context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content:
+                                Text(locale.get('contact_accept_held'))));
+                      }
+                    },
                   ),
                 ],
               ),

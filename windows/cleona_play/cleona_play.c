@@ -11,6 +11,7 @@
 // Usage:   cleona-play <file.ogg> [--volume <0..1>] [--check]
 //          cleona-play --media <url> [--start <ms>] [--volume <0..1>]
 //          cleona-play --media <url> --probe
+//          cleona-play --decode-wav <url> <out.wav>
 //   --volume  linear gain applied to the decoded samples, default 1.0
 //   --check   decode only, do not open an output device (bundle self-test,
 //             and the only mode on platforms other than Windows)
@@ -19,11 +20,14 @@
 //             `MediaVault`, decoded by Windows itself and played from --start
 //             on; with --probe its duration in milliseconds goes to stdout
 //             instead (cleona_play_media.cpp, S422 WIN 33a.W02)
+//   --decode-wav  Windows only: the same Media Foundation decoder, written to
+//             <out.wav> as 16 kHz mono 16-bit PCM for voice transcription --
+//             Windows ships no ffmpeg (S436 R-11b). Takes no other option.
 //
 // Exit codes (the daemon logs them, the E2E sound test asserts on 0):
-//   0  played to the end (or decoded to the end with --check)
+//   0  played to the end (or decoded to the end with --check / --decode-wav)
 //   2  usage error
-//   3  file cannot be opened
+//   3  file cannot be opened (--decode-wav: the source or <out.wav>)
 //   4  not an Ogg Vorbis stream, or a decode error
 //   5  the output device refused the sound (PlaySound returned FALSE)
 //   6  format not supported: channel count, sample rate, or longer than the cap
@@ -48,6 +52,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cleona_play_wav.h"
+
 // The header would otherwise give this file four static callback tables, three
 // of them unused. The one table needed is defined below.
 #define OV_EXCLUDE_STATIC_CALLBACKS
@@ -68,39 +74,6 @@ enum {
 // broken file can make this process allocate: 32 MiB of 16-bit PCM is about
 // 174 s of 48 kHz stereo.
 #define CLEONA_PLAY_MAX_PCM_BYTES ((size_t)32 * 1024 * 1024)
-#define CLEONA_PLAY_WAV_HEADER_BYTES 44
-
-static void put_u16(uint8_t* p, uint32_t v) {
-  p[0] = (uint8_t)(v & 0xff);
-  p[1] = (uint8_t)((v >> 8) & 0xff);
-}
-
-static void put_u32(uint8_t* p, uint32_t v) {
-  p[0] = (uint8_t)(v & 0xff);
-  p[1] = (uint8_t)((v >> 8) & 0xff);
-  p[2] = (uint8_t)((v >> 16) & 0xff);
-  p[3] = (uint8_t)((v >> 24) & 0xff);
-}
-
-// Canonical 44-byte header of a PCM WAV file: RIFF chunk, `fmt ` chunk with
-// format tag 1 (PCM), `data` chunk.
-static void write_wav_header(uint8_t* h, uint32_t pcm_bytes, uint32_t channels,
-                             uint32_t rate) {
-  const uint32_t block_align = channels * 2;
-  memcpy(h, "RIFF", 4);
-  put_u32(h + 4, 36 + pcm_bytes);
-  memcpy(h + 8, "WAVE", 4);
-  memcpy(h + 12, "fmt ", 4);
-  put_u32(h + 16, 16);
-  put_u16(h + 20, 1);
-  put_u16(h + 22, channels);
-  put_u32(h + 24, rate);
-  put_u32(h + 28, rate * block_align);
-  put_u16(h + 32, block_align);
-  put_u16(h + 34, 16);
-  memcpy(h + 36, "data", 4);
-  put_u32(h + 40, pcm_bytes);
-}
 
 static void apply_volume(uint8_t* pcm, size_t pcm_bytes, double volume) {
   if (volume >= 1.0) return;
@@ -196,7 +169,7 @@ static int decode_to_wav(FILE* file, double volume, uint8_t** out_wav,
     return kExitDecode;
   }
   apply_volume(wav + CLEONA_PLAY_WAV_HEADER_BYTES, pcm_bytes, volume);
-  write_wav_header(wav, (uint32_t)pcm_bytes, channels, rate);
+  cleona_play_write_wav_header(wav, (uint32_t)pcm_bytes, channels, rate);
   *out_wav = wav;
   *out_wav_bytes = used;
   return kExitOk;
@@ -227,12 +200,22 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line,
 
   const wchar_t* path = NULL;
   const wchar_t* media = NULL;
+  const wchar_t* decode_in = NULL;
+  const wchar_t* decode_out = NULL;
   double volume = 1.0;
+  int volume_given = 0;
   int check_only = 0;
   int probe_only = 0;
   long long start_ms = 0;
   for (int i = 1; i < argc; i++) {
-    if (wcscmp(argv[i], L"--check") == 0) {
+    if (wcscmp(argv[i], L"--decode-wav") == 0) {
+      if (i + 2 >= argc || decode_in != NULL) {
+        LocalFree(argv);
+        return kExitUsage;
+      }
+      decode_in = argv[++i];
+      decode_out = argv[++i];
+    } else if (wcscmp(argv[i], L"--check") == 0) {
       check_only = 1;
     } else if (wcscmp(argv[i], L"--probe") == 0) {
       probe_only = 1;
@@ -253,12 +236,23 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line,
         LocalFree(argv);
         return kExitUsage;
       }
+      volume_given = 1;
     } else if (path == NULL) {
       path = argv[i];
     } else {
       LocalFree(argv);
       return kExitUsage;
     }
+  }
+  if (decode_in != NULL) {
+    if (path != NULL || media != NULL || check_only || probe_only ||
+        start_ms != 0 || volume_given) {
+      LocalFree(argv);
+      return kExitUsage;
+    }
+    const int decoded = cleona_play_media_decode_wav(decode_in, decode_out);
+    LocalFree(argv);
+    return decoded;
   }
   if (media != NULL) {
     if (path != NULL || check_only) {

@@ -6,7 +6,7 @@ Versão 4.2 | Atualizado em novembro de 2026
 
 ## Índice
 
-1. [O que é o Cleona Chat?](#1-o-que-é-o-cleona-chat)
+1. [O que é Cleona Chat?](#1-o-que-é-cleona-chat)
 2. [Primeiros passos](#2-primeiros-passos)
 3. [Contatos](#3-contatos)
 4. [Mensagens](#4-mensagens)
@@ -25,11 +25,11 @@ Versão 4.2 | Atualizado em novembro de 2026
 
 ---
 
-## 1. O que é o Cleona Chat?
+## 1. O que é Cleona Chat?
 
 ### Seu mensageiro, seus dados
 
-O Cleona Chat é um mensageiro que funciona completamente sem servidor central.
+Cleona Chat é um mensageiro que funciona completamente sem servidor central.
 Suas mensagens viajam do seu aparelho para o aparelho do seu interlocutor --
 sem desvio por uma sede de empresa, sem nuvem, sem datacenter. Onde, no
 caminho, outro aparelho ajudar, ele apenas repassa pacotes criptografados.
@@ -38,7 +38,7 @@ porque nenhuma empresa está no meio.
 
 ### Sem conta, sem número de telefone
 
-No Cleona você não precisa de número de telefone nem de endereço de e-mail
+Em Cleona você não precisa de número de telefone nem de endereço de e-mail
 para se cadastrar. Sua identidade consiste em um par de chaves criptográfico,
 gerado automaticamente no seu aparelho no primeiro início. Isso significa:
 ninguém consegue localizá-lo pelo seu número de telefone ou endereço de e-mail,
@@ -46,20 +46,20 @@ a menos que você mesmo repasse seus dados de contato.
 
 ### Criptografia à prova do futuro
 
-O Cleona usa a chamada criptografia pós-quântica. Isso significa: mesmo
+Cleona usa a chamada criptografia pós-quântica. Isso significa: mesmo
 futuros computadores quânticos não conseguiriam quebrar suas mensagens. Você
 não precisa entender os detalhes -- o importante é apenas que sua comunicação
 esteja protegida da melhor forma possível segundo o estado da técnica atual.
 
 ### Como funciona sem servidor?
 
-A rede do Cleona é formada apenas pelos aparelhos de seus usuários. Cada
+A rede de Cleona é formada apenas pelos aparelhos de seus usuários. Cada
 aparelho é um nó, nenhum nó é mais importante que outro, e cada um conhece
 apenas seus vizinhos. Quatro coisas tornam esta rede especial:
 
 - **Nenhum ponto fixo.** No app não consta nenhum endereço de servidor, e a
   rede não depende de nenhum nó isolado. Não há nada que se possa desligar
-  para desligar o Cleona.
+  para desligar Cleona.
 - **Imediato.** Sua mensagem parte no momento em que você a envia. Ela não
   espera por nenhum ritmo nem por nada mais.
 - **Disfarce paralelo.** Seu aparelho envia continuamente pequenos pacotes de
@@ -69,7 +69,7 @@ apenas seus vizinhos. Quatro coisas tornam esta rede especial:
   que muda todos os dias. No caso normal, nenhum deles conhece remetente e
   destinatário ao mesmo tempo; as exceções estão no capítulo 14.
 
-**Três caminhos, todos ao mesmo tempo.** Quando você envia uma mensagem, o
+**Três caminhos, todos ao mesmo tempo.** Quando você envia uma mensagem,
 Cleona não tenta um caminho após o outro, mas todos os adequados de uma vez.
 Assim que seu interlocutor confirma o recebimento, os demais são interrompidos.
 
@@ -78,7 +78,7 @@ Assim que seu interlocutor confirma o recebimento, os demais são interrompidos.
 2. **Pelos vizinhos fixos:** Na internet, seu aparelho entrega a mensagem ao
    seu vizinho fixo. Ele a repassa aos vizinhos fixos do seu interlocutor (até
    três de uma vez), e um deles a entrega.
-3. **Caixa de correio:** Se seu interlocutor está offline, o Cleona deixa a
+3. **Caixa de correio:** Se seu interlocutor está offline, Cleona deixa a
    mensagem criptografada com três vizinhos. Ela permanece lá por até 7 dias.
    Quando seu interlocutor volta a ficar online, ele a recolhe.
 
@@ -105,35 +105,48 @@ Isso é uma regra da Apple, e não um defeito de Cleona.
 ### Instalar o app
 
 **Android:**
-1. Baixe o arquivo APK do site do Cleona ou do GitHub Releases.
+1. Baixe o arquivo APK do site de Cleona ou do GitHub Releases.
 2. Abra o arquivo no seu celular. Se necessário, autorize a instalação a
    partir de fontes desconhecidas (o Android perguntará automaticamente).
 3. Toque em "Instalar" e aguarde até a conclusão da instalação.
+
+**Celulares Samsung: "Bloqueio automático" (Auto Blocker).** Se o seu
+Samsung informar que um app desconhecido foi bloqueado embora você tenha
+autorizado a instalação, o Bloqueio automático está ativado. Ele bloqueia
+todo app que não vem da Play Store ou da Galaxy Store -- atualizações de
+Cleona também. Veja como:
+1. Abra Configurações, depois "Segurança e privacidade (Security and
+   privacy)", depois "Bloqueio automático (Auto Blocker)" (em algumas
+   versões sob "Mais configurações de segurança (More security settings)").
+2. Desative o Bloqueio automático.
+3. Instale Cleona ou a atualização.
+4. Depois você pode ativar o Bloqueio automático de novo. Para cada
+   atualização posterior você tem de desativá-lo brevemente mais uma vez.
 
 **iOS:**
 1. Abra o link de convite do TestFlight no seu iPhone.
 2. Toque em "Instalar". O TestFlight é o caminho oficial da Apple para
    distribuir apps em beta.
-3. Após a instalação, você encontrará o Cleona na sua tela inicial.
+3. Após a instalação, você encontrará Cleona na sua tela inicial.
 
 **macOS:**
-1. Baixe o arquivo DMG do site do Cleona ou do GitHub Releases.
-2. Abra o DMG e arraste o Cleona para a sua pasta de Aplicativos.
+1. Baixe o arquivo DMG do site de Cleona ou do GitHub Releases.
+2. Abra o DMG e arraste Cleona para a sua pasta de Aplicativos.
 3. No primeiro início, o macOS pode perguntar se você deseja abrir o app de um
    desenvolvedor identificado -- confirme.
 
 **Linux (Ubuntu/Debian):**
-1. Baixe o arquivo .deb do site do Cleona ou do GitHub Releases.
+1. Baixe o arquivo .deb do site de Cleona ou do GitHub Releases.
 2. Instale com duplo clique ou no terminal: `sudo dpkg -i cleona-chat-beta_VERSION_amd64.deb`
-3. Inicie o Cleona pelo menu de aplicativos ou no terminal com `cleona-chat-beta`.
+3. Inicie Cleona pelo menu de aplicativos ou no terminal com `cleona-chat-beta`.
 
 **Linux (Fedora/openSUSE):**
-1. Baixe o arquivo .rpm do site do Cleona ou do GitHub Releases.
+1. Baixe o arquivo .rpm do site de Cleona ou do GitHub Releases.
 2. Instale com: `sudo dnf install cleona-chat-beta-VERSION-1.x86_64.rpm`
-3. Inicie o Cleona pelo menu de aplicativos ou no terminal com `cleona-chat-beta`.
+3. Inicie Cleona pelo menu de aplicativos ou no terminal com `cleona-chat-beta`.
 
 **Linux (todas as distribuições -- AppImage):**
-1. Baixe o arquivo .AppImage do site do Cleona ou do GitHub Releases.
+1. Baixe o arquivo .AppImage do site de Cleona ou do GitHub Releases.
 2. Torne o arquivo executável: clique direito, propriedades, executável, ou no terminal: `chmod +x cleona-chat-beta-VERSION-x86_64.AppImage`
 3. Inicie com duplo clique ou no terminal: `./cleona-chat-beta-VERSION-x86_64.AppImage`
 
@@ -141,19 +154,19 @@ Os nomes dos pacotes valem para a beta, que no momento é a única versão
 publicada; eles se chamam `cleona-chat-beta`.
 
 **Windows:**
-1. Baixe o instalador do site do Cleona ou do GitHub Releases.
+1. Baixe o instalador do site de Cleona ou do GitHub Releases.
 2. Execute o arquivo de instalação e siga as instruções.
-3. Inicie o Cleona pelo menu Iniciar ou pelo atalho da área de trabalho.
+3. Inicie Cleona pelo menu Iniciar ou pelo atalho da área de trabalho.
 
 ### Criar identidade
 
-No primeiro início, o Cleona cria automaticamente uma nova identidade para
+No primeiro início, Cleona cria automaticamente uma nova identidade para
 você. Você pode dar a si mesmo um nome de exibição -- é o nome que seus
 contatos verão. Esse nome pode ser alterado a qualquer momento.
 
 ### Anotar a frase-semente -- o mais importante de tudo
 
-Após a criação da sua identidade, o Cleona lhe mostra 24 palavras. Essa é a
+Após a criação da sua identidade, Cleona lhe mostra 24 palavras. Essa é a
 sua **frase-semente** -- sua chave de recuperação pessoal.
 
 **Anote essas 24 palavras em papel e guarde-as em segurança.**
@@ -179,13 +192,157 @@ novamente. No Android, você confirma isso com o seu bloqueio de tela.
 Para conversar com alguém, primeiro você precisa adicioná-la como contato.
 Para isso há vários caminhos -- todos explicados na próxima seção.
 
+**Configurar a liberação de porta**
+
+Depois do primeiro início vale a pena dar uma olhada no seu roteador.
+Num computador e num telefone na rede Wi-Fi de casa, você não deveria
+pular esta etapa.
+
+*Por quê?* Suas mensagens chegam também sem liberação de porta:
+Cleona estabelece cada conexão a partir do seu aparelho, e as mensagens
+para você passam pelos seus vizinhos fixos. Sem liberação, porém,
+ninguém consegue alcançá-lo diretamente de fora. Isso tem
+consequências:
+
+- **Chamadas recebidas** só alcançam um aparelho que esteja
+  alcançável de fora.
+- **Seus contatos perdem um vizinho de confiança.** Como vizinhos
+  fixos, Cleona prefere aparelhos dos seus contatos -- mas só os que
+  estão alcançáveis de fora (veja o capítulo 14). Se o seu não estiver,
+  as mensagens dos seus contatos passam por outros aparelhos da rede.
+- **Grupos grandes:** Em grupos com mais de 16 membros, os computadores
+  do dono, dos administradores e dos membros guardam as mensagens para
+  todos -- mas só computadores que estejam alcançáveis de fora.
+- **Arquivos grandes:** Partes de arquivos grandes de outras pessoas
+  só são guardadas por um aparelho que esteja alcançável de fora (veja
+  "Cache para multimédia de outras pessoas" no capítulo 13).
+- **Bateria e dados:** Sem liberação, o seu aparelho precisa manter
+  aberto com pacotes pequenos o caminho até os seus vizinhos -- no
+  começo a cada 30 segundos (IPv4) e a cada 60 segundos (IPv6), até
+  que Cleona tenha medido por quanto tempo o seu roteador mantém o
+  caminho aberto por conta própria. Se a sua porta está aberta de fora,
+  esses pacotes caem fora.
+
+*Quem é particularmente afetado:*
+
+- **Computadores** valem em Cleona como aparelhos que funcionam sem
+  interrupção. A rede se apoia sobretudo neles: como vizinhos dos
+  seus contatos, em grupos grandes e para arquivos grandes. Um
+  computador sem liberação não consegue assumir nada disso.
+- **Telefones na rede Wi-Fi de casa** ficam atrás do mesmo roteador
+  que o seu computador. Sem liberação, não estão alcançáveis para
+  chamadas recebidas e enviam os pacotes que mantêm o caminho aberto.
+- **Telefones no celular:** Aqui você não consegue liberar nada. No
+  celular, muitos clientes costumam dividir um único endereço IPv4
+  (CGNAT); por ele ninguém consegue chamá-lo de fora. Se o seu plano
+  móvel tem IPv6, Cleona verifica por conta própria se o seu
+  telefone está alcançável de fora por ele. No celular, Cleona não
+  oferece o assistente de roteador por conta própria.
+
+*O que Cleona faz por conta própria.* O interruptor "Mapeamento de
+porta no router (UPnP/NAT-PMP)" nas configurações sob "Rede" está
+ligado desde o começo. Com ele, Cleona pede ao seu roteador uma
+liberação a cada início e a cada troca de rede: para o IPv4 um
+redirecionamento, para o IPv6 uma exceção no firewall do roteador.
+Antes, Cleona verifica através de um vizinho se a sua porta já
+está aberta de fora -- nesse caso, nem pergunta ao roteador. Se o
+roteador recusar, Cleona não volta a perguntar até o próximo início
+ou troca de rede.
+
+Se o seu aparelho não conseguir assim uma liberação e mais ninguém
+tiver alcançado você de fora, Cleona abre uma vez após o início a
+janela "Fique alcançável de fora" -- no máximo uma vez por início,
+nunca no celular, e não enquanto você tiver escolhido "Lembrar mais
+tarde" (7 dias) ou "Não mostrar novamente". Ela mostra a "Porta" e o
+"IP local" do seu aparelho; no computador, além disso, um código QR.
+Com "Mostrar instruções", você escolhe o modelo do seu roteador (por
+exemplo FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys,
+Deutsche Glasfaser ou "Outro modelo") e toca em "Continuar". Você
+recebe então os passos para exatamente esse roteador, os valores a
+preencher e uma seção própria, "Com IPv6 (ex. DS-Lite)".
+
+Você abre o assistente quando quiser através de "Configurar o
+roteador":
+
+- nas **Estatísticas de rede** (o ícone de barras com o número na
+  barra do topo), abaixo da linha que diz se alguém alcançou você de
+  fora, ou
+- nas **configurações** sob "Rede", logo abaixo do interruptor
+  "Mapeamento de porta no router".
+
+Se você o abrir por conta própria, um "Lembrar mais tarde" ou um "Não
+mostrar novamente" anterior não vale mais.
+
+**No Windows**, entra também o firewall do Windows. Para isso, a
+instalação pede uma vez direitos de administrador. Se faltar a regra
+ou se uma regra bloquear Cleona, o app mostra o aviso "O firewall do
+Windows bloqueia as conexões de entrada para Cleona." com o botão
+"Permitir no firewall"; o Windows então pede uma vez o seu
+consentimento.
+
+*Se o roteador recusar,* você tem dois caminhos:
+
+1. **Permitir que o roteador conceda liberações por conta própria
+   (UPnP).** Muitos roteadores só permitem isso para aparelhos que
+   você libera. Numa FRITZ!Box: "Internet" -> "Permit Access" ->
+   "Port Sharing", clicar em editar no seu aparelho (se ele não
+   estiver na lista: "Add Device for Port Sharing") e marcar a
+   opção "Allow separate port sharing for this device". Depois você
+   toca no assistente em "Verificar agora" -- ou desliga e liga
+   "Mapeamento de porta no router". As duas coisas perguntam de novo
+   imediatamente ao roteador.
+2. **Criar uma liberação fixa à mão.** Isso você digita no roteador:
+   - **Protocolo:** UDP.
+   - **Porta:** o número nas configurações sob "Rede" -> "Porta" (o
+     assistente mostra o mesmo). A porta externa e a interna são
+     iguais. Se você mudar a porta mais tarde, ajuste a liberação.
+   - **Aparelho:** o seu computador ou telefone. O assistente mostra o
+     IP local dele sob "IP local"; todos os endereços você encontra
+     nas configurações sob "Info" -> "Endereços IP".
+   - **Endereço IP fixo:** Dê ao aparelho no roteador sempre o mesmo
+     endereço IPv4 (numa FRITZ!Box: "Home Network" -> "Network",
+     editar o aparelho, "Always assign this network device the same
+     IPv4 address"). Isso é importante sobretudo nos telefones --
+     senão a liberação pode apontar, após um reinício do roteador ou
+     do telefone, para outro aparelho.
+   - **IPv6:** Se a sua conexão não tem um endereço IPv4 público
+     próprio (por exemplo DS-Lite), um redirecionamento não ajuda.
+     Permita então no firewall IPv6 do seu roteador o UDP de entrada
+     nessa porta para esse aparelho. Numa FRITZ!Box, é a mesma
+     liberação de porta com a opção "IPv6", se oferecida. O endereço
+     IPv6 do seu aparelho, o assistente mostra sob "Endereço IPv6
+     deste dispositivo".
+   - **Firewall próprio no computador:** Se no seu computador roda um
+     firewall próprio, permita ali também o UDP de entrada nessa
+     porta.
+
+*Verificar se funcionou:*
+
+- No assistente, você toca em **"Verificar agora"**. Cleona pergunta
+  de novo ao roteador e espera até 30 segundos. Lá aparece então
+  "Alcançável de fora" ou "Ainda não alcançável de fora — verifique a
+  regra".
+- Se você criou a liberação à mão, o seu roteador muitas vezes não
+  consegue dar informação sobre ela a Cleona. Por isso "Verificar
+  agora" pergunta também a um vizinho se a sua porta está aberta de
+  fora. Se depois ainda aparece "Ainda não alcançável de fora —
+  verifique a regra", a liberação no roteador ainda não está certa.
+  Dentro de um minuto após a última verificação, Cleona não pergunta
+  de novo ao vizinho -- espere então um pouco e toque novamente.
+- Nas **Estatísticas de rede**, "Endereços externos, entrada" conta
+  quantos aparelhos alcançaram você de fora por iniciativa própria.
+  Abaixo aparece "Acessível para outros" assim que houver pelo menos
+  um, senão "Até agora ninguém te alcançou de fora". Esse número só
+  cresce quando alguém realmente fala com você -- depois da
+  configuração, isso pode demorar um pouco.
+
 ---
 
 ## 3. Contatos
 
 ### Seu convite
 
-Contatos no Cleona surgem apenas por meio de um convite. Seu convite está lá
+Contatos em Cleona surgem apenas por meio de um convite. Seu convite está lá
 desde o primeiro início -- mesmo sem internet e antes que seu aparelho tenha
 encontrado um vizinho. Você o encontra na página de detalhes da sua
 identidade (toque no seu próprio nome na barra superior).
@@ -198,7 +355,7 @@ O convite existe em duas formas, que contêm exatamente a mesma coisa:
 
 O convite não contém nenhum número de telefone nem nome de um diretório. Ele
 contém suas chaves públicas e os endereços pelos quais seu interlocutor
-alcança você e seus vizinhos. Para alguém que acabou de instalar o Cleona, seu
+alcança você e seus vizinhos. Para alguém que acabou de instalar Cleona, seu
 convite é, portanto, também a entrada na rede.
 
 ### Escanear QR-Code (recomendado)
@@ -234,7 +391,7 @@ Quando vocês não podem se encontrar:
 1. Abra seu convite e copie a linha de texto.
 2. Envie-a à pessoa que deve adicioná-lo -- por e-mail, SMS ou por outro
    mensageiro.
-3. A outra pessoa cola a linha no Cleona, no diálogo de adicionar contato.
+3. A outra pessoa cola a linha em Cleona, no diálogo de adicionar contato.
 4. O pedido aparece em você sob **"Pedidos"**. Aqui **não** é aceito
    automaticamente: você decide, pois não pode saber quem mais leu a linha no
    caminho.
@@ -257,7 +414,7 @@ você e, por isso, também não fica sabendo quando você envia ou recebe
 mensagens. Isso é pensado para o caso de uma ameaça vir do seu próprio
 círculo.
 
-De desconhecidos (nem contato nem membro de um grupo em comum), o Cleona
+De desconhecidos (nem contato nem membro de um grupo em comum), Cleona
 não deixa passar nada além desse tipo de pedido -- nenhuma mensagem, nenhuma
 chamada, nenhum arquivo. E mesmo esse pedido só
 chega se o remetente tiver resolvido antes uma pequena tarefa computacional.
@@ -265,7 +422,7 @@ Isso torna o spam em massa caro.
 
 ### Níveis de verificação
 
-O Cleona indica quão seguramente a identidade de um contato está confirmada:
+Cleona indica quão seguramente a identidade de um contato está confirmada:
 
 | Nível | Significado |
 |-------|-------------|
@@ -277,7 +434,7 @@ O Cleona indica quão seguramente a identidade de um contato está confirmada:
 "Verificado" só existe para a troca pessoal. Um convite que veio por chat ou
 por e-mail nunca atinge esse nível -- mesmo que contenha os mesmos dados.
 
-Se as chaves de um contato mudam sem aviso, o Cleona o rebaixa para "Não
+Se as chaves de um contato mudam sem aviso, Cleona o rebaixa para "Não
 verificado". Isso o protege de alguém se passar, despercebido, pelo seu
 contato.
 
@@ -332,7 +489,7 @@ pedaços individuais perdidos não fazem diferença. Se vocês dois estão onlin
 eles são transmitidos por um vizinho; caso contrário, são deixados em
 aparelhos que estão sempre alcançáveis, até que seu interlocutor os recolha.
 
-A partir de 256 KB, o Cleona lhe pergunta, por arquivo, antes de enviá-lo:
+A partir de 256 KB, Cleona lhe pergunta, por arquivo, antes de enviá-lo:
 um arquivo grande não pode tomar o caminho das suas mensagens. Seu conteúdo
 permanece criptografado, e seu interlocutor não fica sabendo o seu endereço de
 internet. Mas a transferência é visível de fora como um evento, e um aparelho
@@ -389,7 +546,7 @@ para a área de transferência.
 ### Pesquisar mensagens
 
 Na parte superior da janela do chat você encontra a função de pesquisa.
-Digite um termo de busca e o Cleona lhe mostra todas as ocorrências no chat
+Digite um termo de busca e Cleona lhe mostra todas as ocorrências no chat
 atual. Com as setas você pode alternar entre as ocorrências.
 
 Na página inicial há, adicionalmente, um filtro de pesquisa entre abas, com o
@@ -397,7 +554,7 @@ qual você pode buscar todas as conversas por um termo.
 
 ### Pré-visualização de links
 
-Quando você envia um link, o Cleona gera automaticamente uma pré-visualização
+Quando você envia um link, Cleona gera automaticamente uma pré-visualização
 (título, descrição, imagem de pré-visualização). Essa pré-visualização é
 criada no seu aparelho e enviada junto -- seu interlocutor não precisa, para
 isso, estabelecer conexão com o site vinculado.
@@ -423,7 +580,7 @@ Os contatos convidados recebem uma notificação e podem entrar no grupo.
 
 ### Como as mensagens de grupo são protegidas
 
-Em um grupo com até 16 membros, o Cleona envia cada mensagem a cada membro
+Em um grupo com até 16 membros, Cleona envia cada mensagem a cada membro
 individualmente -- cada uma criptografada apenas para esse membro, como se
 você tivesse escrito a cada um uma mensagem própria. Os vistos em uma
 mensagem de grupo mostram o estado do membro em que está menos avançada.
@@ -474,7 +631,7 @@ para os demais membros.
 
 ### O que são canais?
 
-Canais são fóruns de discussão públicos dentro da rede do Cleona. Ao
+Canais são fóruns de discussão públicos dentro da rede de Cleona. Ao
 contrário dos grupos, aqui qualquer um pode ler, sem precisar de convite.
 Apenas o proprietário e admins podem publicar posts -- os assinantes leem.
 
@@ -504,16 +661,16 @@ Em canais públicos, você pode definir se o conteúdo é classificado como
 ### Denunciar conteúdos
 
 Se você perceber conteúdos inadequados em um canal público, pode denunciá-los.
-O Cleona usa um sistema de moderação descentralizado: as denúncias são
+Cleona usa um sistema de moderação descentralizado: as denúncias são
 avaliadas por membros da rede escolhidos aleatoriamente (uma espécie de
 "júri"). Se uma violação é constatada, o canal recebe um aviso. Em violações
 repetidas, ele é rebaixado no índice de busca ou bloqueado.
 
 ### Canais do sistema
 
-O Cleona dispõe de dois canais do sistema integrados:
+Cleona dispõe de dois canais do sistema integrados:
 
-- **Bug Log:** Quando o Cleona reconhece um erro, ele pergunta se você deseja
+- **Bug Log:** Quando Cleona reconhece um erro, ele pergunta se você deseja
   enviar um relatório de erro; antes, você vê exatamente o que será
   publicado. Esses relatórios vão para o canal Bug Log, onde podem ser vistos
   pela comunidade. Um relatório não carrega nome nem conteúdo das suas
@@ -612,7 +769,7 @@ um endereço que ele já tenha visto.
 
 ## 8. Calendário
 
-O Cleona contém um calendário integrado, que funciona criptografado e de forma
+Cleona contém um calendário integrado, que funciona criptografado e de forma
 completamente descentralizada -- sem serviço de nuvem.
 
 ### Visões
@@ -635,7 +792,7 @@ primeiro dia do mês) e definir uma data final ou um número de repetições.
 
 ### Convidar contatos
 
-Ao criar ou editar um compromisso, você pode convidar seus contatos do
+Ao criar ou editar um compromisso, você pode convidar seus contatos de
 Cleona. Eles recebem um convite de calendário criptografado e podem responder
 com confirmação, recusa ou talvez. Alterações no compromisso são enviadas
 automaticamente a todos os convidados.
@@ -654,17 +811,17 @@ antes do início do compromisso. Você pode silenciar lembretes se necessário.
 
 ### Sincronização externa de calendário
 
-O Cleona pode sincronizar com serviços de calendário externos:
+Cleona pode sincronizar com serviços de calendário externos:
 
 - **CalDAV** -- Conecte-se a qualquer servidor compatível com CalDAV
   (Nextcloud, Radicale etc.).
 - **Google Agenda** -- Sincronização pela Google Calendar API com
   autenticação OAuth2 segura.
-- **Servidor CalDAV local** -- O Cleona pode iniciar um servidor CalDAV local
+- **Servidor CalDAV local** -- Cleona pode iniciar um servidor CalDAV local
   no seu aparelho, de modo que apps de calendário de desktop (Thunderbird,
   Outlook, Apple Calendar, Evolution) possam sincronizar com seu calendário
-  do Cleona.
-- **Calendário do sistema Android** -- Compromissos do Cleona podem ser
+  de Cleona.
+- **Calendário do sistema Android** -- Compromissos de Cleona podem ser
   transferidos para o app de calendário integrado do seu aparelho Android.
 - **Arquivos ICS** -- Importe e exporte compromissos no formato iCalendar
   padrão.
@@ -683,7 +840,7 @@ planejar datas.
 
 ### Tipos de enquete
 
-O Cleona suporta cinco tipos de enquetes:
+Cleona suporta cinco tipos de enquetes:
 
 - **Escolha única** -- Participantes escolhem uma opção.
 - **Escolha múltipla** -- Participantes podem escolher várias opções.
@@ -721,7 +878,7 @@ com um toque diretamente em um compromisso do calendário.
 
 Imagine que você queira separar sua vida profissional da sua vida privada --
 semelhante a ter dois números de telefone diferentes, mas sem um segundo
-celular. No Cleona você pode usar várias identidades em um aparelho. Cada
+celular. Em Cleona você pode usar várias identidades em um aparelho. Cada
 identidade tem um nome próprio, uma foto de perfil própria, contatos próprios
 e conversas próprias.
 
@@ -766,24 +923,41 @@ processo é irreversível.
 
 ## 11. Vários aparelhos
 
-### Uma identidade, um aparelho -- por enquanto
+### Configurar outro aparelho
 
-Uma identidade roda hoje em um aparelho. Um segundo aparelho para a mesma
-identidade virá numa versão posterior; nas configurações, em "Dispositivos" ->
-"Gerenciar dispositivos", "Emparelhar outro aparelho" aparece, por isso,
-ainda como "Ainda não disponível".
+Instale Cleona no aparelho novo e digite aí as suas 24 palavras. Isso é
+tudo: assim que um dos seus aparelhos até então está disponível, ele
+acolhe o novo -- lá, você não precisa confirmar nada. Na mesma WLAN, isso
+acontece na hora, senão na próxima coleta do seu outro aparelho. O
+aparelho novo recebe todas as suas identidades, contatos, grupos e canais
+e do seu outro aparelho as 10 mensagens mais recentes de cada chat; o
+histórico mais antigo você busca no chat com "Buscar histórico completo".
 
-Quando isso chegar, vale o seguinte: todos os aparelhos têm os mesmos
-direitos, não há aparelho principal. Você configura um novo aparelho com as
-suas 24 palavras, e um dos seus aparelhos até então aprova. No máximo
-5 aparelhos.
+Em cada um dos seus aparelhos aparece então "Novo aparelho ‹Nome›
+entrou" com "Expulsar". Se não foi você, expulse-o imediatamente.
 
-Se você digitar hoje as suas 24 palavras em um aparelho novo, você se muda: a
-identidade é restaurada no aparelho novo, e o seu aparelho anterior a remove
-de si depois (veja o capítulo 12).
+Todos os aparelhos têm os mesmos direitos, não há aparelho principal. No
+máximo 5 aparelhos. O seu aparelho até então continua rodando sempre --
+as 24 palavras num aparelho novo não encerram nenhum outro.
 
-Em vários aparelhos, você pode usar hoje identidades diferentes
-(capítulo 10).
+Se o seu outro aparelho ainda roda com uma versão mais antiga, o aparelho
+novo lhe diz isso: atualize primeiro o outro aparelho. Configure um
+aparelho novo sempre com a versão atual.
+
+### Expulsar um aparelho
+
+Em "Gerenciar dispositivos" você pode expulsar cada aparelho. Se você tem
+dois aparelhos, um basta para isso -- também o novo: assim você expulsa
+um celular perdido a partir do novo, ou, ao contrário, um aparelho novo,
+que você configurou só para experimentar, a partir do velho. A partir de
+três aparelhos, vários precisam aprovar. O aparelho expulso remove as
+suas identidades de si, assim que toma conhecimento disso.
+
+Importante: quem tem as suas 24 palavras pode, com elas, configurar um
+aparelho por conta própria -- e a partir daí lê junto. Você vê isso em
+"Novo aparelho entrou". Expulsar ajuda contra isso só por pouco, porque
+as palavras abrem também o seu próximo pacote de recuperação; então só
+ajuda uma nova identidade.
 
 ### Rotacionar chaves da identidade
 
@@ -802,11 +976,17 @@ consegue, então, junto com esse pacote.
 
 Se você perde seu aparelho ou configura um novo:
 
-1. Instale o Cleona no aparelho novo.
-2. Escolha, no início, "Restaurar".
+1. Instale Cleona no aparelho novo.
+2. Escolha, no início, "Já tenho as 24 palavras".
 3. Digite suas 24 palavras.
-4. O Cleona recria delas todas as suas identidades -- com as mesmas chaves de
+4. Cleona recria delas todas as suas identidades -- com as mesmas chaves de
    antes. Para seus contatos, você é a mesma pessoa.
+
+Se ainda vive um dos seus aparelhos até então, o novo se torna um
+aparelho adicional (capítulo 11). Se o seu aparelho velho está perdido, o
+novo mostra "Esperando o seu outro aparelho" e oferece "Expulsar outros
+aparelhos". Com isso, ele assume a sua identidade do pacote de recuperação
+e expulsa os aparelhos velhos.
 
 ### O que volta -- e o que não volta
 
@@ -817,7 +997,14 @@ conseguem encontrá-lo e abri-lo. Nele consta o que seu aparelho novo precisa
 para alcançar seus contatos novamente, e o que, enquanto isso, ficou
 guardado para você na rede. Para isso, nenhum contato precisa estar online.
 
-O histórico de chat anterior não é trazido de volta por uma restauração.
+Você recupera seu histórico de chat anterior de seus contatos: assim que
+um contato fica disponível de novo, ele envia a você as 10 mensagens mais
+recentes de cada conversa compartilhada, e suas próprias mensagens voltam
+a aparecer como suas. Você busca o histórico mais antigo em cada chat com
+"Buscar histórico completo" -- Cleona mostra antes quanto é. O que um
+contato não tem mais, ele não pode devolver a você. Se um dos seus
+aparelhos ainda vive, você recebe o histórico dele em vez de recebê-lo de
+seus contatos.
 
 O pacote de recuperação vive 7 dias e é renovado pelo seu aparelho enquanto
 ele roda; nas configurações você vê até quando ele vale. Se por mais de
@@ -826,14 +1013,18 @@ restauram sua identidade mesmo assim, mas seus contatos você precisa
 convidar de novo; o que, enquanto isso, ficou guardado para você na rede,
 está perdido.
 
-### Restaurar significa mudar de aparelho
+### Nenhum aparelho se desliga sozinho
 
-Se o seu aparelho anterior descobrir mais tarde que a identidade foi
-restaurada em outro lugar, ele a remove de si -- junto com o histórico dela.
-Por isso: quem tem as suas 24 palavras pode, dessa forma, pegar a sua
-identidade do seu aparelho. Até todos os contatos estarem de volta, o app o
-lembra; com "Concluir e renovar as chaves" você encerra a restauração você
-mesmo.
+As 24 palavras nunca encerram um outro aparelho. Um aparelho velho só
+para quando você o expulsa -- a partir de um dos seus aparelhos ou,
+quando nenhum outro roda mais, a partir do novo ("Expulsar outros
+aparelhos"). Então o seu aparelho novo recebe chaves novas, seus contatos
+ficam sabendo disso, e o aparelho velho remove as suas identidades de si,
+assim que estiver online de novo.
+
+Um contato que, nos 7 dias depois disso, não esteve online não vê, nas
+mensagens dele desse período, nenhum sinal de entregue e pode enviá-las
+de novo.
 
 ### O que ninguém consegue restaurar
 
@@ -870,14 +1061,14 @@ direito.
 - **"Notificações sem conteúdo"** (padrão: desligado) mostra apenas que uma
   mensagem, um convite ou um lembrete chegou -- sem remetente, nome e texto.
   Chamadas continuam mostrando o nome.
-- O que chega de uma vez após a inicialização, o Cleona anuncia numa
+- O que chega de uma vez após a inicialização, Cleona anuncia numa
   notificação coletiva ("5 novas mensagens em 2 conversas"); tudo o que vem
   depois, individualmente. Um toque numa notificação de mensagem abre a
   conversa, também em outra identidade.
 
 ### Designs (skins)
 
-O Cleona oferece dez designs diferentes: Teal, Ocean, Sunset, Forest,
+Cleona oferece dez designs diferentes: Teal, Ocean, Sunset, Forest,
 Amethyst, Fire, Storm, Slate, Gold e Contrast. O design Contrast atende ao
 nível mais alto de acessibilidade (WCAG AAA) e é particularmente legível
 com visão reduzida.
@@ -890,14 +1081,14 @@ tema claro, escuro e o tema do sistema.
 
 ### Alterar idioma
 
-O Cleona está disponível em 34 idiomas, incluindo idiomas com escrita da
+Cleona está disponível em 34 idiomas, incluindo idiomas com escrita da
 direita para a esquerda (por exemplo, árabe, hebraico). Altere o idioma nas
 configurações em "Idioma".
 
 ### Arquivamento de mídia
 
 Se você tem em casa um armazenamento de rede (NAS) ou uma pasta compartilhada,
-o Cleona pode mover suas mídias automaticamente para lá. São suportados SMB,
+Cleona pode mover suas mídias automaticamente para lá. São suportados SMB,
 SFTP, FTPS e WebDAV.
 
 O armazenamento em níveis funciona assim:
@@ -942,13 +1133,15 @@ Emparelhar um novo aparelho virá numa versão posterior (capítulo 11).
 
 ### Rede
 
-O Cleona não precisa de configurações de rede para funcionar. Há
+Cleona não precisa de configurações de rede para funcionar. Há
 três interruptores de rede:
 
-- **Liberação de porta no roteador** (padrão: ligado). O Cleona pede ao seu
-  próprio roteador que abra uma porta para o Cleona. Se funciona, seu
-  aparelho fica melhor alcançável para os outros e ajuda a rede. O Cleona
-  fala, nisso, apenas com seu roteador, não com a internet.
+- **Liberação de porta no roteador** (padrão: ligado). Cleona pede ao seu
+  próprio roteador que abra uma porta para Cleona. Se funciona, seu
+  aparelho fica melhor alcançável para os outros e ajuda a rede. Cleona
+  fala, nisso, apenas com seu roteador, não com a internet. Se o seu
+  roteador recusar, o capítulo 2, em "Configurar a liberação de porta",
+  diz o que você pode fazer.
 - **Registros de endereço públicos** (padrão: ligado). Se seu aparelho ainda
   tem poucos vizinhos, ele procura em um diretório público (Nostr) por outros
   pontos de entrada, e se ele mesmo é bem alcançável, registra-se lá. O
@@ -958,7 +1151,7 @@ três interruptores de rede:
 - **Menos pacotes de cobertura na rede Wi-Fi** (padrão: desligado). Na rede
   Wi-Fi ou no cabo, você pode desligar os pacotes de cobertura vazios. Mas
   então volta a ser visível, ali, quando você escreve. No celular não há
-  esse interruptor -- lá o Cleona envia, de qualquer forma, apenas um pacote
+  esse interruptor -- lá Cleona envia, de qualquer forma, apenas um pacote
   de cobertura por minuto.
 
 O tráfego de cobertura como um todo não pode ser desligado. Isso é
@@ -966,7 +1159,7 @@ intencional: só se ele sempre roda, a atividade do seu aparelho não diz nada
 sobre se você está escrevendo no momento.
 
 Acima dos três interruptores está o **"Modo de poupança de dados"**: no
-celular, o Cleona o sugere, mas nunca o ativa sozinho. Ele economiza dados,
+celular, Cleona o sugere, mas nunca o ativa sozinho. Ele economiza dados,
 mas em contrapartida o seu aparelho fica mais fácil de reconhecer de fora.
 
 Abaixo, você configura o **"Cache para multimédia de outras pessoas"**: o
@@ -987,7 +1180,7 @@ poderão resolver alguns desses problemas rapidamente no futuro. A
 criptografia pós-quântica usa procedimentos adicionais que resistem mesmo a
 computadores quânticos.
 
-O Cleona combina ambas as abordagens: criptografia clássica pela
+Cleona combina ambas as abordagens: criptografia clássica pela
 confiabilidade e procedimentos pós-quânticos pela segurança futura. Assim
 você está protegido contra ameaças atuais e futuras ao mesmo tempo.
 
@@ -1002,7 +1195,7 @@ provedor. Mesmo que estejam criptografadas lá: o provedor tem acesso a
 metadados (quem se comunica quando com quem, com que frequência, de onde) e
 precisa, em certas circunstâncias, entregá-los por ordem judicial.
 
-No Cleona não há esse ponto central. Não há lugar onde todos os metadados
+Em Cleona não há esse ponto central. Não há lugar onde todos os metadados
 convergem, nem diretório no qual se possa consultar quem você é ou quem você
 conhece.
 
@@ -1010,7 +1203,7 @@ conhece.
 
 A criptografia protege **o que** você escreve. Igualmente importante é que
 nenhum observador isolado fique sabendo **com quem** e **quando** você
-escreve. Para isso o Cleona cuida assim:
+escreve. Para isso Cleona cuida assim:
 
 - **Na internet nunca diretamente.** Se seu aparelho enviasse uma mensagem
   direto ao endereço de internet do seu interlocutor, seu provedor poderia
@@ -1020,7 +1213,7 @@ escreve. Para isso o Cleona cuida assim:
   possível, aparelhos dos seus próprios contatos -- até três que estejam
   alcançáveis de fora no momento. Se um cai, outro contato assume. Um
   contato não se compra com servidores; um nó qualquer na rede sim. Se você
-  ainda não tem nenhum contato alcançável, o Cleona pega outro vizinho. Seu
+  ainda não tem nenhum contato alcançável, Cleona pega outro vizinho. Seu
   convite nunca nomeia nenhum dos seus contatos, para que ninguém, por meio
   dele, fique sabendo o endereço de um amigo.
 - **Códigos em vez de nomes.** Os vizinhos não veem nomes nem
@@ -1038,11 +1231,11 @@ escreve. Para isso o Cleona cuida assim:
   roda em paralelo.
 
 **O que o tráfego de cobertura custa:** Na rede Wi-Fi cerca de 13 MB por dia.
-No celular, o Cleona envia apenas um pacote de cobertura por minuto, o que dá
+No celular, Cleona envia apenas um pacote de cobertura por minuto, o que dá
 aproximadamente 1,7 MB por dia. O motivo da redução no celular não é o
 volume de dados, mas a bateria: cada pacote acorda o modem de rádio.
 
-**O que o Cleona não pode ocultar** -- falando honestamente:
+**O que Cleona não pode ocultar** -- falando honestamente:
 
 - Nenhum **único** observador vê quem escreve com quem -- nem seu provedor
   nem os nós no caminho. Quem, porém, monitora **ambas as pontas ao mesmo
@@ -1075,13 +1268,13 @@ volume de dados, mas a bateria: cada pacote acorda o modem de rádio.
 
 ### O que acontece quando seu interlocutor está offline?
 
-1. O Cleona inicia todos os caminhos adequados ao mesmo tempo: na mesma rede
+1. Cleona inicia todos os caminhos adequados ao mesmo tempo: na mesma rede
    Wi-Fi direto, na internet por dois vizinhos -- e adicionalmente a caixa
    de correio.
-2. Para a caixa de correio, o Cleona deixa a mensagem criptografada com três
+2. Para a caixa de correio, Cleona deixa a mensagem criptografada com três
    vizinhos. Assim que dois confirmam o recebimento, ela vale como
    depositada.
-3. O Cleona escolhe para isso preferencialmente vizinhos onde seu
+3. Cleona escolhe para isso preferencialmente vizinhos onde seu
    interlocutor também procura -- primeiro o vizinho que o convite dele
    nomeia.
 4. A mensagem espera ali por até 7 dias. Quando seu interlocutor volta, ele
@@ -1094,7 +1287,7 @@ criptografados sob um valor que muda todos os dias.
 
 ### Desconhecidos não passam
 
-De alguém que não é seu contato nem membro de um grupo em comum, o Cleona
+De alguém que não é seu contato nem membro de um grupo em comum, Cleona
 aceita exatamente duas coisas: a
 pergunta pelas suas chaves públicas, enquanto um dos seus convites está
 aberto, e um pedido de contato. O pedido precisa trazer um convite válido
@@ -1107,13 +1300,13 @@ individualmente.
 
 ### Anticensura
 
-O Cleona é construído de modo que é difícil bloqueá-lo:
+Cleona é construído de modo que é difícil bloqueá-lo:
 
 - **Sem servidor, sem endereço fixo.** No app não consta nenhum endereço que
   se pudesse bloquear, e a rede não depende de nenhum nó isolado.
 - **Sem porta fixa.** Cada aparelho escolhe uma porta aleatória no primeiro
   início. Não há número de porta conhecido pelo qual se pudesse reconhecer
-  tráfego do Cleona.
+  tráfego de Cleona.
 - **Como dados aleatórios.** O estabelecimento de conexão entre dois
   aparelhos é codificado de modo a não ser distinguível de dados aleatórios.
 - **Muitas entradas.** Cada convite, cada vizinho e cada aparelho na mesma
@@ -1121,7 +1314,7 @@ O Cleona é construído de modo que é difícil bloqueá-lo:
 
 ### Armazenamento seguro de chaves
 
-Em plataformas suportadas, o Cleona armazena suas chaves de criptografia no
+Em plataformas suportadas, Cleona armazena suas chaves de criptografia no
 keyring seguro do sistema operacional (Android Keystore, iOS Keychain,
 macOS Keychain). Onde disponível, isso oferece proteção por hardware para
 suas chaves.
@@ -1145,7 +1338,7 @@ Só fica sem criptografia o que você mesmo tira para fora de Cleona:
 - quando você compartilha algo com outro app,
 - quando você configura o arquivamento de mídia (capítulo 13): os originais
   arquivados ficam sem criptografia no seu armazenamento de rede em casa,
-  para que você possa abri-los lá também sem o Cleona,
+  para que você possa abri-los lá também sem Cleona,
 - quando você espelha compromissos no calendário do sistema Android: ali,
   outros apps com acesso ao calendário podem lê-los.
 
@@ -1154,7 +1347,7 @@ junto com ela.
 
 ### Proteção na tela
 
-No Android, no Windows e no macOS, o Cleona não permite a gravação de tela
+No Android, no Windows e no macOS, Cleona não permite a gravação de tela
 por outros apps. Se você precisa de uma imagem, use o botão de captura de
 tela na barra superior: ele coloca a imagem nas suas imagens -- sem
 criptografia. Numa conversa em que encaminhar não é permitido, não há
@@ -1166,16 +1359,16 @@ captura de tela.
 
 ### Como obtenho atualizações?
 
-O Cleona pode ser atualizado por diversos caminhos. O objetivo é que você
+Cleona pode ser atualizado por diversos caminhos. O objetivo é que você
 possa receber atualizações mesmo quando canais de distribuição individuais
 falham ou são bloqueados:
 
-1. **App Store / Play Store:** Assim que o Cleona aparecer lá e você o
+1. **App Store / Play Store:** Assim que Cleona aparecer lá e você o
    tiver instalado por uma loja, você recebe as atualizações como de costume
    pela loja. No iPhone, as atualizações chegam pelo TestFlight.
 2. **GitHub Releases:** Na página do GitHub do projeto, você encontra pacotes
    de instalação assinados para todas as plataformas.
-3. **Atualizações pela rede:** O Cleona pode obter uma atualização direto
+3. **Atualizações pela rede:** Cleona pode obter uma atualização direto
    pela rede -- sem servidor de download. A nova versão é dividida em pedaços
    com correção de erros, que se distribuem pela rede; uma parte deles até
    viaja no tráfego de cobertura. Seu aparelho reúne pedaços suficientes e
@@ -1183,28 +1376,29 @@ falham ou são bloqueados:
    MB em vez do app inteiro. Isso vale para Linux, Windows e Android; no
    macOS, você baixa novas versões do site ou do GitHub.
 4. **Links de convite:** Você pode criar links de convite que contêm tudo o
-   que um novo usuário precisa para instalar o Cleona e se conectar à rede.
-5. **Transferência física:** Em ambientes sem internet, você pode repassar o
+   que um novo usuário precisa para instalar Cleona e se conectar à rede.
+5. **Transferência física:** Em ambientes sem internet, você pode repassar
    Cleona por pen drive USB ou na rede local a outros.
 
 ### Como decorre uma atualização
 
-1. O Cleona reúne os pedaços de uma nova atualização automaticamente em
+1. Cleona reúne os pedaços de uma nova atualização automaticamente em
    segundo plano e os monta.
 2. Só quando a atualização está **completa** e sua **assinatura foi
-   verificada**, o Cleona a oferece a você. Você nunca recebe, portanto, uma
+   verificada**, Cleona a oferece a você. Você nunca recebe, portanto, uma
    atualização pela metade ou não verificada.
 3. Se você toca em "Instalar", a instalação começa sem nova pergunta. No
    Android, adicionalmente, o sistema mostra seu diálogo de instalação.
+   Em celulares Samsung, o "Bloqueio automático (Auto Blocker)" bloqueia a instalação enquanto está ativado -- veja "Instalar o app" no capítulo 2.
 
 Versões mais antigas não são oferecidas -- uma atualização só vai para a
 frente. Se uma versão é tão antiga que não consegue mais trabalhar com a
-rede, o Cleona indica isso claramente e pede que você atualize.
+rede, Cleona indica isso claramente e pede que você atualize.
 
 ### Verificação de assinatura
 
 Cada atualização é duplamente assinada: com um procedimento clássico e um
-pós-quântico. O Cleona verifica ambas as assinaturas automaticamente. Assim
+pós-quântico. Cleona verifica ambas as assinaturas automaticamente. Assim
 fica garantido que apenas atualizações do desenvolvedor oficial são aceitas
 -- mesmo que a atualização tenha vindo pela rede de aparelhos de terceiros.
 Uma atualização nunca surge automaticamente a partir do desenvolvimento, mas
@@ -1213,9 +1407,9 @@ apenas quando o desenvolvedor a assina manualmente.
 ---
 ## 16. Perguntas frequentes
 
-### "Posso usar o Cleona sem internet?"
+### "Posso usar Cleona sem internet?"
 
-O Cleona precisa de uma conexão de rede, mas não necessariamente de internet:
+Cleona precisa de uma conexão de rede, mas não necessariamente de internet:
 na mesma rede Wi-Fi, aparelhos com Cleona se encontram sozinhos e podem
 escrever entre si totalmente sem acesso à internet. Vocês não precisam
 estar online ao mesmo tempo, você e seu interlocutor: se ele está offline, a
@@ -1255,26 +1449,26 @@ significa
 mais privacidade, porque sua conta de mensageiro não está ligada à sua
 identidade real.
 
-### "Como encontro pessoas no Cleona?"
+### "Como encontro pessoas em Cleona?"
 
-O Cleona propositalmente não tem busca de contatos por número de telefone ou
+Cleona propositalmente não tem busca de contatos por número de telefone ou
 nome -- isso seria um problema de privacidade. Em vez disso, você troca
 convites diretamente: por QR-Code, NFC ou como linha de texto por outro
 caminho. É como trocar cartões de visita em vez de consultar a agenda
 telefônica.
 
-### "O Cleona funciona também no exterior?"
+### "Cleona funciona também no exterior?"
 
-Sim. Desde que você tenha uma conexão de internet, o Cleona funciona em todo
+Sim. Desde que você tenha uma conexão de internet, Cleona funciona em todo
 o mundo. Como não há servidor central nem endereço fixo, o serviço não pode
-ser simplesmente desligado para determinados países. Como o Cleona dificulta
+ser simplesmente desligado para determinados países. Como Cleona dificulta
 bloqueios, leia no capítulo "Segurança", em "Anticensura". Um país,
 porém, que bloqueie todo tráfego desconhecido na fronteira, também consegue
- deter o Cleona.
+ deter Cleona.
 
-### "O Cleona é gratuito?"
+### "Cleona é gratuito?"
 
-Sim. O Cleona é utilizável gratuitamente e sem anúncios. Como não há
+Sim. Cleona é utilizável gratuitamente e sem anúncios. Como não há
 servidor central, também não há custos de servidor para a operação. Nas
 configurações, em "Apoie Cleona" -> "Doar", você pode apoiar voluntariamente
 o desenvolvimento.
@@ -1296,15 +1490,15 @@ quando o iOS acorda Cleona por um breve momento; quando isso acontece, ele
 decide. Cleona recolhe então tudo. Assim que você abre o app, Cleona recolhe o
 que foi guardado para você.
 
-### "Posso mudar do WhatsApp para o Cleona?"
+### "Posso mudar do WhatsApp para Cleona?"
 
-Sim, mas você não pode transferir seus chats do WhatsApp. O Cleona e o
+Sim, mas você não pode transferir seus chats do WhatsApp. Cleona e o
 WhatsApp são sistemas fundamentalmente diferentes. Você precisa adicionar
-seus contatos individualmente no Cleona. O mais simples é enviar a linha de
+seus contatos individualmente em Cleona. O mais simples é enviar a linha de
 texto do seu convite aos seus contatos. Cada pedido que chega assim você
 confirma, em "Pedidos".
 
-### "Posso usar o Cleona em vários aparelhos ao mesmo tempo?"
+### "Posso usar Cleona em vários aparelhos ao mesmo tempo?"
 
 Ainda não. Um segundo aparelho para a mesma identidade virá numa versão
 posterior (capítulo 11). Em vários aparelhos, você pode usar hoje
@@ -1312,7 +1506,7 @@ identidades diferentes.
 
 ### "Como obtenho atualizações se a App Store estiver bloqueada?"
 
-O Cleona pode obter atualizações direto pela rede, sem depender de uma
+Cleona pode obter atualizações direto pela rede, sem depender de uma
 App Store, de um site ou de um servidor de download. Se outro aparelho na
 rede tem a versão mais recente, seu aparelho pode baixar a atualização de lá.
 A autenticidade é verificada por uma assinatura digital do desenvolvedor.
@@ -1325,11 +1519,11 @@ pen drive USB. Mais sobre isso no capítulo
 ## Ajuda e contato
 
 Se você tem perguntas ou se depara com um problema, encontra informações
-atuais no site do Cleona e no GitHub. Como o Cleona é um projeto
+atuais no site de Cleona e no GitHub. Como Cleona é um projeto
 descentralizado, não há suporte ao cliente clássico -- mas uma comunidade
 ativa que ajuda de bom grado.
 
 ---
 
-*Este manual descreve o Cleona Chat versão 4.2. Funções individuais
+*Este manual descreve Cleona Chat versão 4.2. Funções individuais
 podem mudar ou ser ampliadas em versões mais recentes.*

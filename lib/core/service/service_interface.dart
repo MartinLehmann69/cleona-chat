@@ -22,6 +22,7 @@ import 'package:cleona/core/contact/invite_issue_refusal.dart';
 export 'package:cleona/core/contact/invite_issue_refusal.dart';
 import 'package:cleona/core/service/notification_sound_service.dart';
 import 'package:cleona/core/media/link_preview_fetcher.dart';
+import 'package:cleona/core/calendar/calendar_copy.dart' show PeerFreeBusy;
 import 'package:cleona/core/calendar/calendar_manager.dart';
 import 'package:cleona/core/polls/poll_manager.dart';
 import 'package:cleona/core/identity/identity_context.dart';
@@ -30,6 +31,10 @@ import 'package:cleona/core/service/readiness_names.dart';
 export 'package:cleona/core/service/readiness_names.dart';
 import 'package:cleona/core/service/invitation_card_types.dart';
 export 'package:cleona/core/service/invitation_card_types.dart';
+import 'package:cleona/core/service/moderation_registration_info.dart'
+    show ModerationRegistrationInfo;
+export 'package:cleona/core/service/moderation_registration_info.dart'
+    show ModerationRegistrationInfo, ModerationRegistrationState;
 
 /// §7.5: what a `ROTATION_APPROVAL_REQUEST` is actually asking the user for.
 ///
@@ -451,6 +456,11 @@ abstract class ICleonaService {
   /// created in the group or channel [conversationId] — not on the shared
   /// key, not from 17 members on. The poll editor disables the switch.
   bool anonymousPollPossible(String conversationId);
+
+  /// §16.3, §8.1 (S446 K8a): whether this identity reads the public channel
+  /// [channelIdHex] and its last collection found no fixed neighbour to
+  /// relay it — the chat says new posts cannot be collected right now.
+  bool channelCannotCollect(String channelIdHex);
   Future<String?> createGroup(String name, List<String> memberNodeIdHexList);
   Future<UiMessage?> sendGroupTextMessage(String groupIdHex, String text, {String? replyToMessageId, String? replyToText, String? replyToSender});
   /// [via] names what triggered the leaving (a fixed ASCII tag, not UI
@@ -492,11 +502,38 @@ abstract class ICleonaService {
   Future<List<ChannelIndexEntry>> searchPublicChannels({String? query, String? language, bool? includeAdult});
   Future<bool> publishChannelToIndex(String channelIdHex);
   Future<bool> joinPublicChannel(String channelIdHex);
-  /// §16.4 — see [ChannelReportOutcome]: there is no "sent" yet.
+  /// §16.3, D-148: whether a public channel [name] in [language] may be
+  /// created now — `null` when it may, else the reason
+  /// (`PublicChannelRefusal.name`: `notRegistered`, `languageMissing`,
+  /// `nameInvalid`, `nameTaken`, `unavailable`). A missing language is taken
+  /// up into the next registration generation (S444 K7, P41-3).
+  Future<String?> publicChannelRefusal(String name, String language);
+  /// §16.4 "Reports" — see [ChannelReportOutcome] (S444 K5: signed by the
+  /// role pseudonym, fed into the cover stream).
   Future<ChannelReportOutcome> reportChannel(String channelIdHex, int category, List<String> evidencePostIds, {String? description});
-  Future<bool> reportPost(String channelIdHex, String postId, int category, {String? description});
-  Future<bool> submitJuryVote(String juryId, String reportId, int vote, {String? reason});
+  /// §16.4 individual-post report (never CSAM).
+  Future<ChannelReportOutcome> reportPost(String channelIdHex, String postId, int category, {String? description});
   List<JuryRequest> get pendingJuryRequests;
+  /// The user opened the requests tab — an edge of the moderation channel
+  /// (§16.0) — and reads the drawn requests.
+  List<JuryRequest> openJuryRequests();
+  /// §16.4 "Vote via Linkable Ring Signature": the own vote on the drawn
+  /// request [juryId] (case id hex) in [round].
+  Future<JuryVoteOutcome> castJuryVote(String juryId, int round, JuryVoteResult choice);
+  /// §16.4 "The jury sees exactly: … the evidence posts of the case": the
+  /// evidence posts of the drawn request [juryId] in [round], collected
+  /// from the channel's keepers when the user opens the request — without
+  /// joining, without a conversation; one not handed out any more is
+  /// `available: false` (S446 K8c).
+  Future<List<JuryEvidencePost>> juryEvidence(String juryId, int round);
+  /// §16.6 "posting frequency" of the plausibility jury: the post entries
+  /// the channel's keepers list per UTC day of the last 7, oldest first —
+  /// nothing fetched; `null` without a held directory entry or an answering
+  /// keeper (S446 K8c).
+  Future<List<int>?> channelPostingFrequency(String channelIdHex);
+  /// §16.4 "The objection": the operator's objection against the first
+  /// tombstone verdict of the channel.
+  Future<ObjectionOutcome> fileObjection(String channelIdHex);
   /// AP-5a: async because on daemon platforms this crosses the IPC boundary.
   /// A synchronous signature forced `IpcClient` to answer `{}` forever.
   Future<Map<String, dynamic>> getChannelModerationInfo(String channelIdHex);
@@ -504,6 +541,9 @@ abstract class ICleonaService {
   Future<bool> submitBadgeCorrection(String channelIdHex, {String? newName, String? newDescription});
   Future<bool> contestCsamHide(String channelIdHex);
   void Function(JuryRequest request)? onJuryRequestReceived;
+  /// §16.3/§16.5 (B13): this identity's role registration as held on this
+  /// device — read only, see `moderation_registration_info.dart`.
+  Future<ModerationRegistrationInfo> moderationRegistrationInfo();
 
   // Call state
   CallInfo? get currentCall;
@@ -541,12 +581,14 @@ abstract class ICleonaService {
 
   /// Progress of a running lane 2 or 3 transfer (§22.5.1 `TransferPhase`):
   /// [percent] 0..100. Beside the delivery state, never instead of it.
+  /// The parts count of the same report ([TransferProgress.done] of
+  /// [TransferProgress.total]) is [mediaTransferProgressOf] at call time —
+  /// recorded before the callback runs (S436 F2).
   void Function(String conversationId, String messageId, TransferPhase phase,
       int percent)? onMediaTransferProgress;
 
   /// The last progress of [messageId], or `null` if no transfer runs.
-  ({TransferPhase phase, int percent})? mediaTransferProgressOf(
-      String messageId);
+  TransferProgress? mediaTransferProgressOf(String messageId);
   Future<bool> acceptMediaDownload(String conversationId, String messageId);
   Future<bool> editMessage(String conversationId, String messageId, String newText);
   Future<bool> deleteMessage(String conversationId, String messageId);
@@ -754,6 +796,12 @@ abstract class ICleonaService {
   // `addPeersFromContactSeed` and `addManualPeer` removed (S399 P1 part C,
   // §11.8: the sources of the first neighbour are closed).
   Future<bool> acceptContactRequest(String nodeIdHex);
+
+  /// §15.3 (S449 G-4): the acceptance of [nodeIdHex] asked for is held — this
+  /// device waits for the answer to its invitation list and accepts once it
+  /// arrives, without a second tap. Read after [acceptContactRequest]
+  /// answered `false`, to tell "held" from "could not accept".
+  bool contactAcceptHeld(String nodeIdHex);
   void deleteContact(String nodeIdHex, {required String source});
   void renameContact(String nodeIdHex, String? localAlias);
 
@@ -859,11 +907,18 @@ abstract class ICleonaService {
   /// `system_channel_service.dart`, over IPC `ipc_system_channels.dart`).
   SystemChannelApi get systemChannelApi;
 
-  // ── NAT-Troubleshooting-Wizard (§27.9) ─────────────────────────────
-  /// Fired when the 10-min trigger (0 direct + UPnP fail + PCP fail +
-  /// no CGNAT + not dismissed) has been satisfied and the dialog should
-  /// be shown. Fires at most once per daemon run per identity.
+  // ── Callability assistant / NAT wizard (§25.9) ─────────────────────
+  /// Fired when the device holds an offer of the assistant (S440 F13: after
+  /// the router's answer at start or network change, the device reachable
+  /// by no evidence, a family found not open and nothing granted, not
+  /// metered, not dismissed — at most once per start and device). The GUI
+  /// then takes it with [takeNatWizardOffer]; the event alone is lost for a
+  /// GUI that is not connected.
   void Function()? onNatWizardTriggered;
+  /// Takes the offer the service holds (§25.9): `true` once per offer. The
+  /// GUI asks when it wires its callbacks (connect, identity switch) and on
+  /// [onNatWizardTriggered].
+  Future<bool> takeNatWizardOffer();
   /// Fired when the user explicitly requested the wizard via the
   /// connection-status icon tap. Distinct from [onNatWizardTriggered] so
   /// the GUI can bypass the auto-trigger one-shot latch — a deliberate
@@ -892,14 +947,14 @@ abstract class ICleonaService {
   /// `gui_action('reset_nat_wizard_latch')` invoked from the test harness.
   void testResetNatWizardDismissed();
 
-  // B-4b (§13.0, §14.6.1, D-39, D-40): a further device of the identity is
-  // set up with the 24 words and approved in the Requests tab. There is no
-  // primary device (§14.4); the V3 pairing path (Primary issues delegation
-  // certificates) is gone.
+  // §13.0, §14.6.1 (S449 E-10 way a): a further device of the identity is
+  // set up with the 24 words alone — a living device adds it without the
+  // user, and every device shows that it joined, with "Lock out". There is
+  // no primary device (§14.4).
 
-  /// The enrolment as the interface shows it: the lock (E7), the phase of a
-  /// fresh install, this device's window, the requests waiting in the
-  /// Requests tab. In `IpcClient` from the `get_state` snapshot.
+  /// The enrolment as the interface shows it: the phase of a fresh install,
+  /// the joined-device notices, the refusals. In `IpcClient` from the
+  /// `get_state` snapshot.
   EnrolmentView get enrolmentView;
 
   /// Settings → Devices (§14.9.2, D-99): the devices of the user over all
@@ -907,25 +962,15 @@ abstract class ICleonaService {
   /// of each identity. In `IpcClient` from the `get_state` snapshot.
   UserDevicesView get userDevices;
 
-  /// "Add another device": opens the 24-hour window for every identity
-  /// this device hosts. `false` while the lock is shut (E7).
-  Future<bool> enrolmentWindowOpen();
+  /// §14.6.1 step 4 (S449 E-10 way a): the user dismissed the notice "new
+  /// device ‹name› has joined" of [deviceIdHex] — for every identity of this
+  /// device. Locking the device out ends the notice as well.
+  Future<bool> enrolmentJoinedSeen(String deviceIdHex);
 
-  /// Shuts the window; the waiting requests go with it.
-  Future<bool> enrolmentWindowCancel();
-
-  /// The user's decision on a request of the Requests tab (E-1 = A):
-  /// accept hands over, reject tells the new device so.
-  Future<bool> enrolmentDecide(String requestIdHex, bool accept);
-
-  /// On a fresh install: the user chooses recovery explicitly (§13.0,
-  /// D-40) — the only way into the recovery case.
+  /// On a fresh install: "Lock out other devices" (§13.0, §13.6, S449 K-2 a)
+  /// — with a bundle the takeover and the immediate rotation, without one
+  /// the recovery case of §13.2.2. The only way into either.
   Future<bool> enrolmentRecoverNow();
-
-  /// §13.6 (D-103): "finish and renew keys" — completes a running recovery
-  /// with an Emergency Key Rotation. `false`: none runs, or the rotation
-  /// did not take place (the recovery keeps running).
-  Future<bool> enrolmentRecoveryFinish();
 
   /// §13.3.4 (D-103): the user dismissed the notice that identities were
   /// removed here because a recovery elsewhere retired them — marked as
@@ -941,6 +986,33 @@ abstract class ICleonaService {
   /// §13.7: the user ends the search for the identities of the words — never
   /// automatic. Only then a new identity gets an index (§4.5.1).
   Future<bool> identityRunEnd();
+
+  // The distress call (§13.4, D-160, S448 Notruf P5).
+
+  /// The distress call as the interface shows it: sent and valid until,
+  /// the contacts that come back, the warning about the own words (F-3 a),
+  /// the calls the user decides (§13.4.4 5) and the add-back suggestions
+  /// (F-4 b). In `IpcClient` from the `get_state` snapshot.
+  DistressView get distressView;
+
+  /// §13.4.3 "Taking a contact back": the user takes the listed contacts
+  /// [contactHexes] back — `null` takes all of them ("one for all"). The
+  /// answer (3) returns the pair secret each request carried. `false`: one
+  /// of them was not listed or not taken.
+  Future<bool> distressTakeBack(List<String>? contactHexes);
+
+  /// §13.4.4 5: the user's act on a call shown with the warning of §15.8 —
+  /// [confirm] answers it, otherwise nothing is sent.
+  Future<bool> distressAnswer(String callHex, bool confirm);
+
+  /// F-3 a: the user read the warning that the own 24 words were entered on
+  /// another device.
+  Future<bool> distressOwnWarningSeen();
+
+  /// F-4 b: [send] — one tap sends an ordinary invite of [contactHex] to the
+  /// group or private channel [groupHex] (§16.2.2); otherwise the suggestion
+  /// is dropped and nothing is sent.
+  Future<bool> distressAddBack(String groupHex, String contactHex, bool send);
 
   // Guardian recovery (Shamir SSS): removed in S398 P1 — D-17 "No social
   // recovery: no guardians, no split secret" (§13.8).
@@ -1072,13 +1144,17 @@ abstract class ICleonaService {
   /// were open.
   Future<int> cancelCoSign();
 
-  /// §14.6.3 (S422): the initial reconciliation as the interface shows it —
-  /// `running` ("reconciling state") and `offers` (per conversation: device,
-  /// count, bytes, held, way, tooLarge, files, fileBytes, filesHeld, filesWay,
-  /// filesNotCarried).
+  /// §14.6.3 (S422), §13.5.2 (S445): `running` ("reconciling state") and
+  /// `olderHistory` — per chat the older history held elsewhere, shown at the
+  /// top of that chat: `conversationId`, `holder` (`own_device`, `contact`,
+  /// `group`), `name`, `members`, `count`, `bytes`, `held`, `way`,
+  /// `availableAtMs`, `tooLarge`, `files`, `fileBytes`, `filesHeld`,
+  /// `filesWay`, `filesNotCarried`.
   Map<String, dynamic> get reconcileView;
 
-  /// The user's decision: fetch the full history of [conversationId].
+  /// The user's "Fetch full history" in the chat [conversationId] — from the
+  /// own device that holds it, or after a recovery from the contact or the
+  /// group members that hold it.
   Future<bool> reconcileFetchHistoryOf(String conversationId);
 
   /// The user's consent (§24.4.5): fetch the attachments of
@@ -1112,7 +1188,21 @@ abstract class ICleonaService {
   Future<void> sendCalendarRsvp(String eventIdHex, RsvpStatus status, {int? proposedStart, int? proposedEnd, String? comment});
   Future<void> sendCalendarUpdate(String eventIdHex);
   Future<void> sendCalendarDelete(String eventIdHex);
-  Future<String> sendFreeBusyRequest(String contactNodeIdHex, int queryStart, int queryEnd);
+  // §18.1.5 — the calendar copy at contacts.
+  /// Whether Free/Busy is released for the contact [contactNodeIdHex].
+  bool isFreeBusyReleased(String contactNodeIdHex);
+  /// Releases Free/Busy for [contactNodeIdHex] or withdraws the release;
+  /// the copy at that contact is written or deleted accordingly.
+  Future<void> setFreeBusyRelease(String contactNodeIdHex, bool released);
+  /// The Free/Busy copy [contactNodeIdHex] keeps here: its busy blocks
+  /// between [rangeStart] and [rangeEnd] (Unix ms) and the time of its last
+  /// change. `null` when that contact has released nothing to this identity.
+  Future<PeerFreeBusy?> peerFreeBusy(
+      String contactNodeIdHex, int rangeStart, int rangeEnd);
+  /// Sets the default level and the per-contact overrides. The releases are
+  /// kept — they change only through [setFreeBusyRelease] — and every copy
+  /// an override concerns is written anew (§18.1.5).
+  Future<void> setFreeBusySettings(FreeBusySettings settings);
 
   // Polls (§24)
   PollManager get pollManager;

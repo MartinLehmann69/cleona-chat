@@ -231,14 +231,18 @@ class DeviceStore extends EncryptedStore {
   /// `CleonaService`).
   static const String areaSettings = 'settings';
 
-  /// The node's own state (§4.5.3 form 2, §11.1, §8.2, §11.9): at most
-  /// THREE rows, keyed by the record names of the delivery layer
-  /// (`mycelium/lib/device_records.dart`) — `host` (fixed port, device code,
-  /// remembered neighbours, relays from cards), `post_box` (what this node
-  /// holds for others; bounded there by `kDepositsAtMost` and the seven-day
-  /// period) and `outside` (the key of the own address record). Each row
-  /// is `{'b': <the record's bytes as base64>}`, written as a whole
-  /// (`MyceliumDeviceRecords`, `mycelium_device_records.dart`).
+  /// The node's own state (§4.5.3 form 2, §11.1, §8.2, §11.9), keyed by the
+  /// record names of the delivery layer (`mycelium/lib/device_records.dart`,
+  /// `mycelium/lib/channel_keeper_disk.dart`): `host` (fixed port, device
+  /// code, remembered neighbours, relays from cards), `outside` (the key of
+  /// the own address record), `channel_keeper`, and since S407 ONE ROW PER
+  /// HELD PACKET, `post_box/<id>` (what this node holds for others; bounded
+  /// per day value and by the seven-day period in `post_box_holder.dart`,
+  /// not in rows overall) — so the area grows with the held stock, and a
+  /// question about one row goes to the primary key, never over the area
+  /// (S451 WS1-A). Each row is `{'b': <the record's bytes as base64>}`,
+  /// written as a whole (`MyceliumDeviceRecords`,
+  /// `mycelium_device_records.dart`).
   static const String areaNode = 'node';
 
   /// The objects of the system channels this device holds or has read
@@ -269,10 +273,79 @@ class DeviceStore extends EncryptedStore {
   /// longer in this device's store; bounded by the own limits of §16.7.
   static const String areaSystemReports = 'system_reports';
 
+  /// The objects of the moderation channel this device holds (§16.0,
+  /// §21.3.1; S442 B1): one row per object, key `<hash hex>`, value
+  /// `{'b': the frame as base64, 'a': accepted (minutes), 'd':
+  /// first-acceptance day}` (`ModerationStore`). Bounded by the class budget
+  /// of 10 MB, split 6 / 2 / 2 MB.
+  static const String areaModerationObjects = 'moderation_objects';
+
+  /// The rejected set of the moderation channel (§16.0): one row per refused
+  /// identifier, key `<hash hex>`, value `{'t': minutes}`. At most
+  /// `ModerationStore.kRejectedAtMost` rows, the oldest leave.
+  static const String areaModerationRejected = 'moderation_rejected';
+
+  /// The not-held set of the moderation channel (owner S442 E-10 a): what a
+  /// phone's holding rule leaves to others on purpose — an identifier of a
+  /// kind it does not hold or a case it is not drawn for, an object of
+  /// another language. Part of the state root; may be fetched later. Key
+  /// `<hash hex>`, value `{'t': minutes, 'k': kind byte, 'l': [languages]}`
+  /// (`'l'` only for an object of another language). At most
+  /// `ModerationStore.kNotHeldAtMost` rows, the oldest leave.
+  static const String areaModerationNotHeld = 'moderation_not_held';
+
+  /// The transit of a phone in the moderation channel (owner S442 E-24
+  /// "Q-2 a"): others' reports, votes and consumption objects younger than
+  /// 24 h, carried, named and handed out, but in no part of the budget
+  /// (`ModerationTransit`). Key `<hash hex>`, value `{'b': the frame as
+  /// base64, 'o': origin (minutes)}`; a row leaves when the object turns
+  /// 24 h old (its identifier goes into [areaModerationNotHeld]) or is held.
+  static const String areaModerationTransit = 'moderation_transit';
+
+  /// The own objects of the moderation channel this device follows out
+  /// (plan S444 K3, `moderation_deposits.dart`): a report fed in until two
+  /// other nodes named it (§16.4 "Reports"), a deposited object until two
+  /// holders acknowledged it (§16.0, the pattern of §16.7). Key `<hash
+  /// hex>`, value `{'b': the frame as base64, 'w': 'fedIn' | 'deposited',
+  /// 't': saved (ms), 'n': [other nodes that named / acknowledged]}`. A row
+  /// goes once its object is through or no longer held here; bounded by the
+  /// own objects a device builds (its reports by the rate of §16.4, the
+  /// rest by its procedures).
+  static const String areaModerationOwn = 'moderation_own';
+
+  /// The calls of the recovery channel this device holds (v4_2 §13.4.6,
+  /// §16.0 "The recovery channel"; S448 P2): one row per call, key `<hash
+  /// hex>`, value `{'b': the call as base64, 'a': accepted (minutes)}`
+  /// (`DistressStore.areaCalls`). Bounded by 2 MB of open parts and 25 MB of
+  /// sealed parts; a call leaves 31 days after its issue minute.
+  static const String areaRecoveryCalls = 'recovery_calls';
+
+  /// The rejected set of the recovery channel (§16.0): key `<hash hex>`,
+  /// value `{'t': minutes}` (`DistressStore.areaRejected`); at most
+  /// `DistressStore.kRejectedAtMost` rows, the oldest leave.
+  static const String areaRecoveryRejected = 'recovery_rejected';
+
+  /// The distress calls this device issued (§13.4.3 "Once"; S448 P3): one
+  /// row per identity, key `<identifier hex>`, value `{'m': issue minute,
+  /// 'h': hash hex}`. Never removed — an identity issues one call in its
+  /// life on this device and it is not renewed; bounded by the identities.
+  /// The call itself goes out as an own object ([areaSystemReports]).
+  static const String areaDistressIssued = 'distress_issued';
+
   /// [areaDevice]: the nodes that showed the capability of the
   /// durable-object class (§16.0), `{'v': ['address:port', …]}`, at most
   /// `kCapableRemembered` (mycelium `durable_node.dart`).
   static const String keySystemCapable = 'system_capable';
+
+  /// [areaDevice]: the witness key of this device (v4_2 §16.0 "The witness
+  /// key"; owner S442 E-14 "O-3 a"), `{'v': <64-byte Ed25519 secret key
+  /// (seed ‖ public key) as base64>}`. Drawn once at random by the first
+  /// device that holds the moderation channel ([witnessSecretKey]), never
+  /// changed, signs nothing but attestations; not derived from the master
+  /// seed and belonging to the device, not to an identity.
+  static const String keyWitnessKey = 'witness_key';
+
+  static const int _witnessSecretLength = 64;
 
   /// The key of the one row of an area that holds a single record.
   static const String keySingle = '_';
@@ -375,7 +448,8 @@ class DeviceStore extends EncryptedStore {
     for (var attempt = 1;; attempt++) {
       final wasNew = !file.existsSync() || file.lengthSync() == 0;
       try {
-        final store = _openOnce(baseDir, key, log);
+        final store = EncryptedStore.timedOn(log, 'DeviceStore', 'open', '-',
+            () => _openOnce(baseDir, key, log)); // S451: slow open warns
         if (attempt > 1) {
           log.info('device database opened at attempt $attempt — another '
               'program created the file at the same moment');
@@ -498,4 +572,31 @@ class DeviceStore extends EncryptedStore {
     }
     return secret;
   }
+
+  // ── The witness key (§16.0) ─────────────────────────────────────────
+
+  /// The witness secret key of this device; [draw] makes one when there is
+  /// none. Read and written in ONE transaction, so that daemon and GUI that
+  /// both ask first draw one key between them. A row that is there but not
+  /// 64 bytes is damaged and named as such — never replaced, for the key
+  /// "never changes" (§16.0).
+  Uint8List witnessSecretKey(Uint8List Function() draw) => transaction(() {
+        final row = entry(areaDevice, keyWitnessKey);
+        final text = row?['v'] as String?;
+        if (text != null) {
+          final key = base64Decode(text);
+          if (key.length != _witnessSecretLength) {
+            throw DeviceStoreException('the witness key in the device '
+                'database of $baseDir is not $_witnessSecretLength bytes');
+          }
+          return key;
+        }
+        final key = draw();
+        if (key.length != _witnessSecretLength) {
+          throw ArgumentError('a witness key is $_witnessSecretLength bytes');
+        }
+        putEntry(areaDevice, keyWitnessKey, {'v': base64Encode(key)});
+        log.info('witness key drawn (§16.0)');
+        return key;
+      });
 }

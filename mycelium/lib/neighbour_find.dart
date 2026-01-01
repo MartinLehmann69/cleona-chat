@@ -16,7 +16,9 @@
 ///    (`neighbour_keys.dart`) is looked up ONCE at the known relays
 ///    (`publisher_lookup.dart`, the same query and checks). A neighbour that
 ///    moved is replaced by its current address; the contact's list is
-///    adopted as if the contact had named it ([MailboxPair.neighboursHeard]),
+///    adopted as if the contact had named it, without a stamp — the kept
+///    list stamp stays, a lookup is a hint (F10,
+///    [NeighbourStampContact.neighboursHeard]),
 ///    and what is neither acknowledged nor placed goes out again to it
 ///    ([MailboxOutbound.giveUpAgain], D-44) — no `0x23`.
 /// 2. **Where are you.** Only when the lookup found nothing new — no key, no
@@ -36,7 +38,7 @@ import 'package:mycelium/card.dart';
 import 'package:mycelium/envelope.dart' show Address;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_outbound.dart' show MailboxOutbound;
-import 'package:mycelium/mailbox_pair.dart' show MailboxPair;
+import 'package:mycelium/neighbour_stamp.dart' show NeighbourStampContact;
 import 'package:mycelium/node.dart';
 import 'package:mycelium/node_invitation.dart' show NodeInvitation;
 import 'package:mycelium/publisher_lookup.dart' show publisherLookup;

@@ -34,6 +34,8 @@ class InviteLinkService {
   /// [currentVersion] — app version string.
   /// [binaryHashes] — per-platform SHA-256 hashes from the UpdateManifest.
   /// [binarySignatures] — per-platform Ed25519 signatures from the manifest.
+  /// [binarySignaturesPq] — per-platform ML-DSA-65 signatures from the
+  /// manifest (`binSigPq`); written as `mq=` for [carrier] text only.
   /// [fallbackUrl] — optional external download URL (e.g., GitHub Release).
   String createInviteLink({
     required String contactSeed,
@@ -41,6 +43,8 @@ class InviteLinkService {
     required String currentVersion,
     required Map<String, String> binaryHashes,
     required Map<String, String> binarySignatures,
+    required InviteLinkCarrier carrier,
+    Map<String, String>? binarySignaturesPq,
     String? fallbackUrl,
     Map<String, int>? binarySizes,
   }) {
@@ -57,15 +61,17 @@ class InviteLinkService {
       contactSeed: contactSeed,
       binaryHashes: binaryHashes,
       binarySignatures: binarySignatures,
+      binarySignaturesPq: binarySignaturesPq,
       version: currentVersion,
       fallbackUrl: fallbackUrl,
       binarySizes: binarySizes,
     );
 
     _log.info('Invite link created: address=${address.ip}:${address.port} '
-        'version=$currentVersion platforms=${binaryHashes.keys.join(",")}');
+        'version=$currentVersion platforms=${binaryHashes.keys.join(",")} '
+        'carrier=${carrier.name}');
 
-    return link.toUrl();
+    return link.toUrl(carrier: carrier);
   }
 
   /// Pick the best public address from a list.

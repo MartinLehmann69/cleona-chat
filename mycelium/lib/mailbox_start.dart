@@ -10,6 +10,7 @@ import 'package:mycelium/message.dart' show Inbound;
 import 'package:mycelium/amendment.dart' show Edit, ReadMark, Reaction;
 import 'package:mycelium/envelope.dart';
 import 'package:mycelium/recovery.dart';
+import 'package:mycelium/start_step.dart';
 
 /// What a mailbox needs for registering — at the host's start for the
 /// first, at runtime for every further one.
@@ -46,6 +47,11 @@ class MailboxDetails {
   /// running process ends in that future instead.
   final void Function(Contact k)? onJoinCompleted;
 
+  /// §15.5 "Simultaneous mutual requests": the pair secret kept for [k]
+  /// differs from the one this side gave first — the application reports
+  /// the contact to its other devices again (§14.7 Type 0).
+  final void Function(Contact k)? onPairKept;
+
   /// A FORK (§4.5.4, E-A9): an envelope for a known identifier carried a
   /// chain that does not pass through the keys held for it — two successors
   /// of one key, evidence that the old keys are in other hands. Discarded in
@@ -67,6 +73,7 @@ class MailboxDetails {
     this.onEdit,
     this.onReadMark,
     this.onJoinCompleted,
+    this.onPairKept,
     this.onFork,
     this.ephemeralOld,
   });
@@ -86,21 +93,29 @@ class MailboxDetails {
   // never reaches post box or step 3 — so the reset is REPORTED to the
   // application (owner decision W-a, `mailbox_format_reset.dart`), which
   // ends the affected contacts instead of carrying them on half.
-  if (legacyDataClear(
+  //
+  // S451: each step below says its duration ([startStep]) — a measurement.
+  if (startStep('mailbox legacy clear', report, () => legacyDataClear(
     directory: a.directory,
     fileName: kFileMailbox,
     runningVersion: kVersionMailbox,
     key: a.key,
     report: report,
-  )) {
+  ))) {
     formatResetNote(a, FormatReset.memory);
   }
   // The secret keys are written only where this file is the one place the
   // identity lives — a node without an app. A caller that passes its
   // identity ([MailboxDetails.me]) keeps the keys itself (S401).
-  final g = Memory.open(a.directory, a.key, secretKeys: a.me == null);
-  lastSeenClearAtUpgrade(a.directory, a.key, g, report); // S405 V2: once, at the upgrade
-  return (g, postBoxFetch(g, a.wordSequence, report, given: a.me));
+  final g = startStep('mailbox memory open', report,
+      () => Memory.open(a.directory, a.key, secretKeys: a.me == null));
+  startStep('mailbox last seen clear', report, // S405 V2: once, at the upgrade
+      () => lastSeenClearAtUpgrade(a.directory, a.key, g, report));
+  return (
+    g,
+    startStep('mailbox post box fetch', report,
+        () => postBoxFetch(g, a.wordSequence, report, given: a.me)),
+  );
 }
 
 /// How the identity comes to the start — created or loaded.
@@ -135,7 +150,7 @@ PostBox postBoxFetch(
       given.previousDaySeedKeep(kept.previousDaySeed);
     }
     memory.ownPostBox = ownPostBoxOf(given);
-    memory.save();
+    startStep('mailbox memory save', report, memory.save); // S451
     report?.call('Post box taken over from the caller '
         '(${memory.contacts.length} contact(s))');
     return given;

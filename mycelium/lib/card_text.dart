@@ -24,17 +24,15 @@
 /// The CRC is little endian, over everything before it — no hash callback
 /// needed (card.dart keeps SHA-256 external), detects truncation/modification.
 ///
-/// [outInvitationText] is TOLERANT: line breaks in the middle of the text,
-/// embedding in other text, quotation marks/brackets around it,
-/// invisible characters, missing prefix. Errors: [CardTextError], five
-/// kinds. LENGTH BEFORE CHECKSUM: a complete card's size follows from version byte, address count byte including type bytes,
-/// neighbour flag, publisher-key flag and the count and length bytes of the relay
-/// list (91 to 413 B, §15.2, §15.6, each + 2 B CRC) — without parsing the card;
-/// `cleona:2:` adds [kLineKeysLength] + the chain (count byte at its offset). If the
-/// length does not fit: [truncated] (too short or too long). If the length fits
-/// but not the checksum: [tampered] — the text is complete, but
-/// changed. Two causes, two pieces of advice ("copy more" vs.
-/// "copy again"), which one would otherwise confuse.
+/// [outInvitationText] is TOLERANT: line breaks in the middle of the text, embedding in other
+/// text, quotation marks/brackets around it, invisible characters, missing prefix. Errors:
+/// [CardTextError], five kinds. LENGTH BEFORE CHECKSUM: a complete card's size follows from
+/// version byte, address count byte including type bytes, neighbour flag, publisher-key flag and
+/// the count and length bytes of the relay list (91 to 413 B, §15.2, §15.6, each + 2 B CRC) —
+/// without parsing the card; `cleona:2:` adds [kLineKeysLength] + the chain (count byte at its
+/// offset). If the length does not fit: [truncated] (too short or too long). If the length fits
+/// but not the checksum: [tampered] — the text is complete, but changed. Two causes, two pieces
+/// of advice ("copy more" vs. "copy again"), which one would otherwise confuse.
 library;
 
 import 'dart:convert';
@@ -139,14 +137,15 @@ Uint8List lineSignedData(Card k, Uint8List pkInv, Uint8List bundle) =>
 
 /// Creates the invitation as one line of text in the card-only form
 /// `cleona:1:` — still read everywhere; the issuer hands out [asInvitationLine].
-String asInvitationText(Card k) => withNeighbourKey(_line(1, k.pack()), k, _crc16);
+/// [read]: a READ card, `.s` only where its issuer showed it ([withNeighbourKey]).
+String asInvitationText(Card k, {bool read = false}) => withNeighbourKey(_line(1, k.pack()), k, _crc16, read: read);
 
 /// Creates the `cleona:2:` line: card ‖ [pkInv] ‖ [bundle] ‖ [signature] ‖
 /// [chain] (proposal E, T-a, A); [signature] over [lineSignedData], [chain]
-/// the issuer's rotation chain in wire form (without it: count 0).
+/// the issuer's rotation chain in wire form (without it: count 0); [read] as for [asInvitationText].
 String asInvitationLine(
     Card k, Uint8List pkInv, Uint8List bundle, Uint8List signature,
-    {Uint8List? chain}) {
+    {Uint8List? chain, bool read = false}) {
   final c = chain ?? Uint8List(1);
   if (pkInv.length != kLineInvitationKeyLength ||
       bundle.length != kLineBundleLength ||
@@ -163,7 +162,7 @@ String asInvitationLine(
         ..add(bundle)
         ..add(signature)
         ..add(c))
-      .toBytes()), k, _crc16);
+      .toBytes()), k, _crc16, read: read);
 }
 
 String _line(int version, Uint8List payload) {

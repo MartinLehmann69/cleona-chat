@@ -100,6 +100,11 @@ class ChannelDepositor {
     var placedNoted = false;
     Future<void> one(CardAddress k) async {
       final v = await _at(k, entry, keys);
+      if (v != w.HeldVerdict.held) {
+        // Measurement S447 K-1 (no behaviour): which verdict refused.
+        report?.call('channel deposit at ${keyOf(k)} under '
+            '${hexOf(keys.value).substring(0, 8)}: ${v?.name ?? 'no answer'}');
+      }
       if (v == w.HeldVerdict.held) {
         held.add(k);
         if (held.length >= kPlacedAt && !placedNoted) {

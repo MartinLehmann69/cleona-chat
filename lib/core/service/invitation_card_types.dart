@@ -370,10 +370,13 @@ class StandingInvitation {
 /// invitations" and gets a sentence of its own.
 class StandingInvitationsResult {
   const StandingInvitationsResult(this.items,
-      {this.notConnected = false, this.closedFaceToFace = const []});
+      {this.notConnected = false,
+      this.closedFaceToFace = const [],
+      this.revokedSyncing = const []});
   const StandingInvitationsResult.unavailable({this.notConnected = false})
       : items = null,
-        closedFaceToFace = const [];
+        closedFaceToFace = const [],
+        revokedSyncing = const [];
 
   final List<StandingInvitation>? items;
   final bool notConnected;
@@ -385,10 +388,17 @@ class StandingInvitationsResult {
   /// the code it shows disappeared (and not mistake a redemption for it).
   final List<String> closedFaceToFace;
 
+  /// §15.3 "partially revoked" (§14.7 Type 14, S449 G-4): invitations
+  /// revoked on THIS device that not every other own device has confirmed
+  /// yet — shown "revoked, synchronization in progress", not in [items].
+  final List<StandingInvitation> revokedSyncing;
+
   Map<String, dynamic> toJson() => {
         if (items != null) 'items': items!.map((i) => i.toJson()).toList(),
         'notConnected': notConnected,
         if (closedFaceToFace.isNotEmpty) 'closedFaceToFace': closedFaceToFace,
+        if (revokedSyncing.isNotEmpty)
+          'revokedSyncing': revokedSyncing.map((i) => i.toJson()).toList(),
       };
 
   static StandingInvitationsResult fromJson(Map<String, dynamic> j) {
@@ -396,6 +406,7 @@ class StandingInvitationsResult {
     final nc = j['notConnected'] == true;
     if (raw is! List) return StandingInvitationsResult.unavailable(notConnected: nc);
     final closed = j['closedFaceToFace'];
+    final syncing = j['revokedSyncing'];
     return StandingInvitationsResult(
       raw
           .whereType<Map<String, dynamic>>()
@@ -404,6 +415,12 @@ class StandingInvitationsResult {
       notConnected: nc,
       closedFaceToFace: closed is List
           ? closed.whereType<String>().toList(growable: false)
+          : const [],
+      revokedSyncing: syncing is List
+          ? syncing
+              .whereType<Map<String, dynamic>>()
+              .map(StandingInvitation.fromJson)
+              .toList(growable: false)
           : const [],
     );
   }

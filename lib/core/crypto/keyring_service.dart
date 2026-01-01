@@ -227,10 +227,8 @@ abstract class KeyringService {
   /// this machine cannot open must be read as ABSENT, not as its own
   /// ciphertext.**
   ///
-  /// [hostname] reproduces the host name change exactly byte for byte:
-  /// the fallback has as input only the blob and the key derived from it,
-  /// and both are in this case the same as on a renamed machine. In
-  /// production the parameter is never set.
+  /// (Until S438 a `hostname` parameter reproduced a host name change for
+  /// the v1/v2 read keys; those fell, inventory W3 C7.)
   /// [saltOverride] replaces the content of `.keyring_salt` (32 B) — the
   /// lever with which the S363 guard, since the salt rework, produces a
   /// failing decryption. Before, that was the host name; it is out of the
@@ -238,9 +236,9 @@ abstract class KeyringService {
   /// suits that purpose.
   /// In production this parameter is never set either.
   static KeyringService fileFallbackForTest(String baseDir,
-          {String? hostname, Uint8List? saltOverride}) =>
+          {Uint8List? saltOverride}) =>
       _FileKeyringFallback(baseDir, CLogger.get('keyring', profileDir: baseDir),
-          hostnameOverride: hostname, saltOverride: saltOverride);
+          saltOverride: saltOverride);
 
   /// Test seam (S413): the macOS keyring over a stand-in [backend], so that
   /// the status mapping — absent, readable, present but unreadable — runs on
@@ -685,25 +683,15 @@ class _FileKeyringFallback extends KeyringService {
   final String _baseDir;
   final CLogger _log;
 
-  /// Set only from [KeyringService.fileFallbackForTest]. In production
-  /// `null` — then `Platform.localHostname` applies. Since S363 the host
-  /// name goes ONLY into the legacy keys v1/v2, no longer into v3.
-  final String? _hostnameOverride;
-
   /// Set only from [KeyringService.fileFallbackForTest] (32 B). In
   /// production `null` — then the content of `.keyring_salt` applies.
   final Uint8List? _saltOverride;
 
   Uint8List? _encKey;
 
-  _FileKeyringFallback(this._baseDir, this._log,
-      {String? hostnameOverride, Uint8List? saltOverride})
+  _FileKeyringFallback(this._baseDir, this._log, {Uint8List? saltOverride})
       // ignore: prefer_initializing_formals
-      : _hostnameOverride = hostnameOverride,
-        // ignore: prefer_initializing_formals
-        _saltOverride = saltOverride;
-
-  String get _hostname => _hostnameOverride ?? Platform.localHostname;
+      : _saltOverride = saltOverride;
 
   @override
   bool get isHardwareProtected => false;
@@ -747,8 +735,8 @@ class _FileKeyringFallback extends KeyringService {
   /// file was v3). Exactly this distinction is required by section 3.4
   /// of the proposal.
   ///
-  /// `\0` is not printable, so it does not collide with
-  /// [_looksLikeLegacyPlaintext].
+  /// (Since S438 a blob without it is reported ABSENT — the v2/v1 and
+  /// plaintext readers fell, inventory W3 C7.)
   static const List<int> _v3Magic = [0x43, 0x4b, 0x33, 0x00];  // version-name-ok: format version of a stored container
 
   String get _saltPath => '$_baseDir/$_saltFileName';
@@ -973,30 +961,9 @@ class _FileKeyringFallback extends KeyringService {
     return _encKey!;
   }
 
-  Uint8List? _v2Key;  // version-name-ok: format version of a stored container
-  Uint8List? _v1Key;
-
-  /// v2 (until S363): host name + fixed string. **Only for READING any
-  /// more** — every hit is rewritten to v3.
-  Uint8List _deriveKeyV2() {  // version-name-ok: format version of a stored container
-    if (_v2Key != null) return _v2Key!;
-    // S106 fix: key derivation no longer depends on baseDir. A path
-    // change (profileDir vs baseDir, deploy to different location) used
-    // to silently break all stored secrets.
-    final material = utf8.encode('$_hostname:cleona-file-keyring-v2');
-    _v2Key = SodiumFFI().sha256(Uint8List.fromList(material));
-    return _v2Key!;
-  }
-
-  /// v1 (pre-S106): host name + baseDir. **Only for READING any more.**
-  /// The host name MUST stay here — the legacy files are encrypted with
-  /// it (finding F-3 (6) of the proposal).
-  Uint8List _deriveKeyV1() {
-    if (_v1Key != null) return _v1Key!;
-    final material = utf8.encode('$_hostname:$_baseDir:cleona-file-keyring-v1');
-    _v1Key = SodiumFFI().sha256(Uint8List.fromList(material));
-    return _v1Key!;
-  }
+  // (The v2 and v1 read keys — host name in the derivation, until S363 —
+  // fell in S438, inventory W3 C7: no loadable 4.2 profile carries such a
+  // container.)
 
   static bool _startsWithMagic(List<int> blob) {
     if (blob.length < _v3Magic.length) return false;
@@ -1023,10 +990,10 @@ class _FileKeyringFallback extends KeyringService {
   /// `secret-tool` the master seed can exist EXACTLY ONCE, namely in
   /// `.master_seed.keyring`. Until S368 the takeover produced that
   /// (`KeyMigration` deleted the file copy after successful storing);
-  /// that takeover is removed, today the case is produced by
-  /// `LegacyKeyPurge` — it removes `master_seed.json.enc` when the
-  /// keyring holds the same seed verbatim. The situation has thus stayed
-  /// the same, only the producer is a different one. The old version
+  /// that takeover is removed; until S438 `LegacyKeyPurge` produced the
+  /// case, today the seed lies in the keyring and nowhere else from the
+  /// start (`IdentityManager._storeMasterSeed`). The situation has thus
+  /// stayed the same, only the producer is a different one. The old version
   /// wrote in place (`writeAsBytesSync` on the canonical file); an abort
   /// between start and end of the write would have destroyed this one
   /// copy — and exactly that is the operation the salt rework triggers on
@@ -1059,7 +1026,7 @@ class _FileKeyringFallback extends KeyringService {
     // same name `master_seed`: the UI in
     // `IdentityManager._storeMasterSeed`, the daemon every 30 s in
     // `_checkProfileIntegrity` (`service_daemon.dart:989` ->
-    // `:1202`, Timer.periodic 30 s) as well as in
+    // `:1202`, Timer.periodic 30 s) — and until S438 also in
     // `IdentityManager.reconcileKeyringDeposit`.
     //
     // Measured on 05.09.2026, two processes at a wall-clock barrier:
@@ -1200,7 +1167,7 @@ class _FileKeyringFallback extends KeyringService {
     return true;
   }
 
-  /// Decrypts [blob] with v3, v2 or v1 — WITHOUT side effect.
+  /// Decrypts a v3 [blob] — WITHOUT side effect.
   ///
   /// Counterpart to [load], which takes the same path and migrates while
   /// doing so. Here it is only read, because the caller
@@ -1221,14 +1188,7 @@ class _FileKeyringFallback extends KeyringService {
         return null;
       }
     }
-    if (blob.length < 40) return null;
-    final nonce = Uint8List.fromList(blob.sublist(0, 24));
-    final ct = Uint8List.fromList(blob.sublist(24));
-    for (final key in [_deriveKeyV2(), _deriveKeyV1()]) {
-      try {
-        return sodium.secretBoxDecrypt(ct, key, nonce);
-      } catch (_) {}
-    }
+    // (Until S438 the v2/v1 legacy keys were tried here; inventory W3 C7.)
     return null;
   }
 
@@ -1343,116 +1303,25 @@ class _FileKeyringFallback extends KeyringService {
         }
       }
 
-      // Shorter than nonce(24)+MAC(16): cannot be our container at all,
-      // so it is a plaintext file from the time before `ea756876`
-      // (2026-06-20) — until then store() wrote the raw bytes.
-      if (blob.length < 40) return _adoptLegacyPlaintext(name, blob);
-
-      final sodium = SodiumFFI();
-      final nonce = Uint8List.fromList(blob.sublist(0, 24));
-      final ciphertext = Uint8List.fromList(blob.sublist(24));
-      // v2 (Rechnername, S106..S363)
-      try {
-        final plaintext = sodium.secretBoxDecrypt(ciphertext, _deriveKeyV2(), nonce);
-        _migrateToV3(name, plaintext, 'v2');
-        return plaintext;
-      } catch (_) {}
-      // v1 (Rechnername + baseDir, pre-S106)
-      try {
-        final plaintext = sodium.secretBoxDecrypt(ciphertext, _deriveKeyV1(), nonce);
-        _migrateToV3(name, plaintext, 'v1');
-        return plaintext;
-      } catch (_) {}
-
-      // ── S363: HERE STOOD `return Uint8List.fromList(blob)` ──────────────
+      // ── NOT A v3 CONTAINER: ABSENT (S438, inventory W3 C7) ─────────────
       //
-      // Since `ea756876` (2026-06-20) the branch was the migration path for
-      // plaintext files from the time before. But it never checked the
-      // statement, only a PROXY: "decryption failed" was read as "this is
-      // plaintext". Exactly the same output, however, is produced by the
-      // second case — ciphertext that THIS installation cannot open.
-      //
-      // Measured (S363 measurement, section 3.3) on the real file of this
-      // workstation:
-      //     host=delllin      v2=OPEN  v1=FAIL  -> plaintext(32B)
-      //     host=delllin-neu  v2=FAIL  v1=FAIL  -> RAW BLOB 72B as seed
-      //
-      // The 72 B of ciphertext were passed on as the master seed. Because
-      // `IdentityManager.loadMasterSeed()` passes through every non-null
-      // value, `master_seed.json` — the ground truth of the S106 double
-      // write — was NEVER reached, and `HdWallet.deriveFileEncKey`
-      // (HKDF, takes any length) turned it into a well-formed,
-      // deterministically wrong file key. The break was silent.
-      //
-      // Now the statement is checked, not the proxy: only what LOOKS like a
-      // plaintext file is taken over as such; everything else counts as
-      // ABSENT, so that the fallback it was built for takes effect.
-      if (_looksLikeLegacyPlaintext(blob)) {
-        return _adoptLegacyPlaintext(name, blob);
-      }
-      _log.warn('File keyring "$name": ${blob.length} B undecryptable with '
-          'the v2/v1 legacy keys under hostname "$_hostname" and carrying no '
-          'v3 marker. Reporting ABSENT so the file ground-truth '
-          '(S106 dual-write) takes over instead of a bogus secret.');
+      // Until S438 a plaintext file (before `ea756876`, 2026-06-20) and the
+      // v2/v1 containers (host name in the derivation, until S363 /
+      // 03.09.2026) were read here and rewritten to v3. No profile a 4.2
+      // build can load carries one: v3 is written since `cc14ea197`
+      // (03.09.2026), a profile from before is either a V3 profile — wiped
+      // with everything under its base directory at first start — or a lab
+      // profile from before S393, which store schema 3 refuses. What is not
+      // a v3 container is therefore not ours; reporting it ABSENT keeps the
+      // S363 rule: a ciphertext this machine cannot open is never passed on
+      // as a secret.
+      _log.warn('File keyring "$name": ${blob.length} B without the v3 '
+          'marker — not a container of this line. Reporting ABSENT.');
       return null;
     } catch (e) {
       _log.warn('File keyring load error for "$name": $e');
       return null;
     }
-  }
-
-  /// Rewrites a successfully read legacy container to v3.
-  ///
-  /// If that fails (no salt creatable, probe failed), the OLD file stays
-  /// and the reader still gets its plaintext — a failing migration must
-  /// not cost the only copy.
-  void _migrateToV3(String name, Uint8List plaintext, String from) {  // version-name-ok: format version of a stored container
-    try {
-      final key = _deriveKeyForWrite();
-      if (_writeVerified(name, plaintext, key)) {
-        _log.info('File keyring "$name": migrated $from -> v3 (salted, '
-            'hostname no longer part of the derivation)');
-      }
-    } catch (e) {
-      _log.warn('File keyring "$name": $from container read fine but the '
-          'migration to v3 failed ($e) — leaving the $from file in place. '
-          'The secret is NOT lost.');
-    }
-  }
-
-  /// Does [blob] look like a plaintext file from the time before `ea756876`?
-  ///
-  /// MEASURED, not guessed: the file fallback carries exactly TWO
-  /// entries, and that is the entire inventory in the tree (`grep` over
-  /// `lib/` for `keyring.*\.(load|store)\(`):
-  ///   * `master_seed`  — 32 raw bytes, falls under the 40-B limit
-  ///     above and does not arrive here at all;
-  ///   * `seed_phrase`  — `words.join(' ').codeUnits`, i.e. 24 BIP-39 words
-  ///     and 23 spaces: exclusively printable ASCII.
-  ///
-  /// Ciphertext is XSalsa20 output, thus uniformly distributed. That 40 or
-  /// more such bytes all fall into the 95-character-wide printable window
-  /// has probability (95/256)^40 < 2^-57. That is not a heuristic on
-  /// suspicion but a format distinction with a computed error rate.
-  static bool _looksLikeLegacyPlaintext(List<int> blob) {
-    for (final b in blob) {
-      if (b < 0x20 || b > 0x7e) return false;
-    }
-    return true;
-  }
-
-  /// Takes over a recognised plaintext file and ENCRYPTS it in doing so.
-  ///
-  /// The old branch only returned and left the migration to the next
-  /// `store()` — but that only comes when a new seed is created, i.e.
-  /// practically never. The plaintext file thus stayed. The v1->v2 branch
-  /// above has done it right since S106; here it follows suit.
-  Uint8List _adoptLegacyPlaintext(String name, List<int> blob) {
-    final plaintext = Uint8List.fromList(blob);
-    _log.info('File keyring "$name": legacy plaintext (${blob.length} B) '
-        '— re-encrypting in place');
-    _migrateToV3(name, plaintext, 'plaintext');
-    return plaintext;
   }
 
   @override

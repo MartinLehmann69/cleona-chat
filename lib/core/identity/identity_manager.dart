@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:cleona/core/crypto/device_keys_store.dart';
-import 'package:cleona/core/crypto/file_encryption.dart';
 import 'package:cleona/core/identity/identity_context.dart';
 import 'package:cleona/core/storage/device_store.dart';
 import 'package:cleona/core/storage/message_store.dart';
@@ -435,7 +434,7 @@ class IdentityManager {
       'restore from the 24 words (the restore deletes the profile first, '
       '§13.5.2), elsewhere retry once the keyring answers.';
 
-  /// Check if a master seed exists (keyring or legacy file).
+  /// Check if a master seed exists (keyring, §4.5.2).
   ///
   /// An entry that is present but not readable (macOS before the takeover,
   /// D-95; Windows when DPAPI refuses the file) counts as PRESENT: the
@@ -451,12 +450,13 @@ class IdentityManager {
         return true;
       }
     }
-    // Legacy fallback: check for db.key-encrypted file
-    return File('$baseDir/master_seed.json.enc').existsSync() ||
-           File('$baseDir/master_seed.json').existsSync();
+    // (Until S438 a `master_seed.json(.enc)` under a `db.key` counted here
+    // too; [loadMasterSeed] no longer reads it — no loadable 4.2 profile
+    // carries one, inventory W3 C7. The keyring is the only place, §4.5.2.)
+    return false;
   }
 
-  /// Load the master seed. Tries keyring first, falls back to legacy db.key.
+  /// Load the master seed from the keyring (§4.5.2).
   ///
   /// THROWS (`KeyringEntryUnreadable`) when the keyring holds an entry it
   /// cannot read — never `null` then (§4.5.2 "fail-loud", D-95).
@@ -466,28 +466,14 @@ class IdentityManager {
       final seed = KeyringService.instance.load('master_seed');
       if (seed != null) return seed;
     }
-    // ── THE LEGACY HOLDINGS ARE ONLY READ ANY MORE (S368) ──────────────────
+    // ── NO LEGACY READ PATH (S438, inventory W3 C7, v4_2 §4.5.2) ──────────
     //
-    // Until S368 here stood "INTENT, NOT AN OVERSIGHT: `db.key` stays here"
-    // with the reasoning that the seed cannot seal itself with a key
-    // derived from it. The first half-sentence is right, the conclusion
-    // was wrong: the place for the seed is not a file under a key that
-    // lies openly next to it, but the KEYRING. That is how it was already
-    // built under 3.2.2 (`maintenance/3.2:key_migration.dart:251-252`:
-    // "master_seed is in keyring — remove .enc file"), and that is how it
-    // is restored here.
-    //
-    // This line stays as a PURE READ PATH for legacy holdings that still
-    // carry the file: `LegacyKeyPurge` removes it on the next start as
-    // soon as the keyring holds the same seed verbatim. It can no longer
-    // create a `db.key` — `FileEncryption.legacyOrNull` returns `null`
-    // if there is none.
-    final fileEnc = FileEncryption.legacyOrNull(baseDir);
-    final json = fileEnc?.readJsonFile('$baseDir/master_seed.json');
-    if (json != null) {
-      final hex = json['seed'] as String?;
-      if (hex != null) return _hexToBytes(hex);
-    }
+    // Until S438 a `master_seed.json` under a found `db.key` was read here.
+    // No profile a 4.2 build can load carries one: the last writer of a
+    // `db.key` fell in S368 (05.09.2026), profiles of store schema 2 are
+    // refused since S393 (`message_store.dart`), and a profile without the
+    // marker of this line is wiped at first start (`first_start_wipe.dart`).
+    // The seed lies in the keyring and only there.
     // If a .dpapi file exists but keyring load returned null, the DPAPI
     // decryption failed (user-switch, session issue). Returning null here
     // would silently trigger new random key generation → identity loss.
@@ -606,30 +592,18 @@ class IdentityManager {
         return;
       }
     }
-    // ── THE ONE REMAINING FILE FALLBACK, and it is decided ──
+    // ── THE KEYRING REFUSED THE WORDS ──
     //
     // Owner decision D3 (03.09.2026): KEEPING the 24 words is better than
     // losing them if the keyring answers the storing attempt with
-    // `false`. Unlike with the seed above, there is therefore no throwing
-    // here.
-    //
-    // The branch is reachable only in a narrow case: the keyring accepted
-    // the SEED (otherwise `_storeMasterSeed` would have thrown before) and
-    // then rejects the WORDS. And it can only write if the profile already
-    // carries a legacy key anyway — `FileEncryption.legacyOrNull` creates
-    // none. If there is none, the words stay where they are: in the
-    // keyring or nowhere.
-    final fileEnc = FileEncryption.legacyOrNull(baseDir);
-    if (fileEnc == null) {
-      RedactedConsole.err('[IdentityManager] WARNING: keyring refused the seed '
-          'phrase and this profile has no legacy key — the 24 words are NOT '  // V3-TOUCH-OK: legacy key fallback, normative in v4_1 §4.5.3 (db.key is one of the six files that never move into the database)
-          'written to disk (S368: no plaintext key is created for them).');
-      return;
-    }
-    fileEnc.writeJsonFile('$baseDir/seed_phrase.json', {
-      'words': words,
-      'version': 1,
-    });
+    // `false`, so there is no throwing here. Until S438 the words were
+    // then written under a FOUND `db.key`; no profile a 4.2 build can load
+    // carries one (S438, inventory W3 C7), so that branch only ever took
+    // this exit. The words stay in the keyring or nowhere — no plaintext
+    // key is created for them (S368).
+    RedactedConsole.err('[IdentityManager] WARNING: keyring refused the seed '
+        'phrase — the 24 words are NOT written to disk (no file key may be '
+        'created for them, S368).');
   }
 
   /// Load stored seed phrase words (for displaying in Settings).
@@ -641,14 +615,9 @@ class IdentityManager {
         if (words.length == 24) return words;
       }
     }
-    // Pure READ PATH for legacy holdings (S368). Counterpart to
-    // `_storeSeedPhrase`; no longer creates a `db.key`.
-    final fileEnc = FileEncryption.legacyOrNull(baseDir);
-    final json = fileEnc?.readJsonFile('$baseDir/seed_phrase.json');
-    if (json == null) return null;
-    final words = json['words'] as List<dynamic>?;
-    if (words == null || words.length != 24) return null;
-    return words.cast<String>();
+    // (Until S438 a `seed_phrase.json` under a found `db.key` was read
+    // here; no loadable 4.2 profile carries one — inventory W3 C7.)
+    return null;
   }
 
   /// Whether this build knows a device code lock at all (Android).
@@ -748,192 +717,33 @@ class IdentityManager {
         gated: false, unreadable: true);
   }
 
-  /// MAKES SURE THAT THE KEYRING REALLY HOLDS THE SEED —
-  /// and that it holds it BEFORE the lock next door judges it.
-  ///
-  /// ── WHY THIS IS NEEDED (S368, measured) ────────────────────────────
-  ///
-  /// [_storeMasterSeed] stores the seed in the keyring and THROWS if there
-  /// is none (S368 — the file fallback under the raw `db.key` has been
-  /// dropped; §4.5.3 of the leading architecture document:
-  /// "never persisted directly"). Thus everything depends on the keyring
-  /// standing at the moment the seed comes into existence. On the UI's
-  /// order it did NOT stand until S368:
-  ///
-  ///   1. `main.dart:176-198` explicitly skips `initCrypto` on Linux and
-  ///      Windows and until S368 did not start up the keyring there
-  ///      either ("daemon owns keyring"),
-  ///   2. `setup_screen.dart` nevertheless generates seed and identity in
-  ///      THIS process — i.e. without a keyring,
-  ///   3. the daemon starts afterwards and executes `initCrypto`.
-  ///
-  /// Until S368 step 3 caught up on the seed — but only as a SIDE EFFECT
-  /// of a misdiagnosis: `KeyMigration.migrateIfNeeded` considered the
-  /// one-second-old profile a legacy profile and in doing so put the seed
-  /// into the keyring. With the removal of this takeover the side effect
-  /// fell away, and the seed afterwards lay ONLY as `master_seed.json.enc`
-  /// under the raw `db.key` — re-measured on 05.09.2026 on a fresh
-  /// profile: after `initCrypto` there was no `.master_seed.keyring` and
-  /// no keyring entry any more.
-  ///
-  /// This function catches up on that, and it is **not a migration**: it
-  /// reads no old format, but exactly the file that the running build
-  /// writes itself, and reconciles the two CURRENT storage places. It is
-  /// repeatable and a no-op on a profile whose keyring already holds.
-  ///
-  /// **It does not delete the files itself — but it is the precondition
-  /// for their being allowed to go.** F-4 from
-  /// `docs/v4-redesign/S363-VORLAGE-android-sperre-und-salt.md` stood
-  /// here until S368 as an "open decision of the owner". That was wrong:
-  /// the owner has clarified that the target state was already built
-  /// under 3.2.2 (`maintenance/3.2:key_migration.dart:
-  /// 251-252` — "master_seed is in keyring — remove .enc file"). Deletion
-  /// happens at the two places that have the evidence for it:
-  /// [_storeMasterSeed] directly after the compared read-back step, and
-  /// `LegacyKeyPurge.purge` for holdings this run did not write itself.
-  /// This function delivers exactly the precondition on which both hang:
-  /// that the keyring really holds the value.
-  void reconcileKeyringDeposit() {
-    if (!KeyringService.isInitialized) return;
-    final ring = KeyringService.instance;
-    final log = CLogger.get('identity', profileDir: baseDir);
+  // (`reconcileKeyringDeposit` — the file-to-keyring reconciliation of the
+  // seed and the 24 words — fell in S438, inventory W3 C7: it read
+  // `master_seed.json`/`seed_phrase.json` under a found `db.key`, and no
+  // profile a 4.2 build can load carries one.)
 
-    // D-95: an entry that is present but not readable is neither "empty"
-    // nor a reason to write — the reconciliation leaves it alone.
-    bool absent(String name) {
-      try {
-        return ring.load(name) == null;
-      } on Exception catch (e) {
-        log.warn('Keyring reconciliation: "$name" is present but not '
-            'readable ($e) — left untouched');
-        return false;
-      }
-    }
-
-    if (absent('master_seed')) {
-      // `loadMasterSeed` falls back to the file when the keyring is empty
-      // — exactly the value that belongs here.
-      final seed = loadMasterSeed();
-      if (seed != null && seed.isNotEmpty) {
-        if (ring.store('master_seed', seed)) {
-          log.info('Keyring reconciliation: the master seed existed only as a '
-              'file and is now also in the keyring');
-        } else {
-          log.warn('Keyring reconciliation: the keyring did not accept the '
-              'master seed — staying with the file path');
-        }
-      }
-    }
-
-    if (absent('seed_phrase')) {
-      final words = loadSeedPhrase();
-      if (words != null && words.length == 24) {
-        if (ring.store(
-            'seed_phrase', Uint8List.fromList(words.join(' ').codeUnits))) {
-          log.info('Keyring reconciliation: the 24 words existed only as a '
-              'file and are now also in the keyring');
-        } else {
-          log.warn('Keyring reconciliation: the keyring did not accept the 24 '
-              'words — staying with the file path');
-        }
-      }
-    }
-  }
-
-  /// Moves a leftover FILE copy of the 24 words behind the device code
-  /// lock — and deletes it only when that is proven.
-  ///
-  /// ── THE FINDING THAT MAKES THIS NECESSARY (S363, measurement question 1) ───────────
-  ///
-  /// The lock from point 1 acts on the keyring. But next to it may lie
-  /// `seed_phrase.json.enc`, which [FileEncryption] opens under the RAW
-  /// key file `db.key` in the same directory — exactly the construction
-  /// by which finding F-4 of the proposal exposed a lock on `master_seed`
-  /// as ornament. [loadSeedPhrase] explicitly reads this file as a
-  /// fallback; it thus leads past the lock, and the guard
-  /// `smoke_seed_phrase_gate_guard` proves in the counter-check to B8
-  /// that the words open there with `db.key` alone — without any keyring.
-  ///
-  /// It can arise on ONE proven path:
-  ///   * [_storeSeedPhrase] writes it if the keyring answers the storing
-  ///     attempt with `false` (decision D3: keeping the words is better
-  ///     than losing them).
-  ///
-  /// The second path was dropped with S368: `KeyMigration` left it
-  /// standing if its own `store` failed — the takeover of a legacy
-  /// profile is removed (header of `key_migration.dart`).
-  /// [reconcileKeyringDeposit] for its part NEVER writes the file; it
-  /// only reads and stores in the keyring.
-  ///
-  /// If the keyring heals later — app update, fixed platform bug, or
-  /// simply a user who has now set up a screen lock —, NOTHING moves it
-  /// over: `promoteGatedNames` only knows the ungated twin IN the keyring,
-  /// not the file. Without this reconciliation the words would stay
-  /// permanently outside the lock, and nobody would see it.
-  ///
-  /// ── WHY THE ORDER IS THIS WAY ───────────────────────────────────
-  ///
-  /// First put into the ungated twin, then let the existing, verified
-  /// takeover run (write, READ BACK, compare, and only then remove the
-  /// twin), and delete the file only when the twin is ACTUALLY gone. The
-  /// disappearance of the twin is the only proof this layer has that the
-  /// gated storage really holds the words:
-  /// `MobileKeyringService._dropUngated` runs exclusively after a compared
-  /// read-back step.
-  ///
-  /// The intermediate step via the ungated twin is NO deterioration: it
-  /// is app-bound and AndroidKeyStore-encrypted, while the file lies under
-  /// a key that stands next to it in the same directory. If the takeover
-  /// fails, both stay and the next start tries again.
-  ///
-  /// ── WHAT DOES NOT HAPPEN HERE ────────────────────────────────────────
+  /// Moves an ungated twin of the 24 words in the keyring behind the device
+  /// code lock (S363). `promoteGatedNames` writes, READS BACK, compares and
+  /// only then drops the twin (`MobileKeyringService._dropUngated`).
   ///
   /// There is NEVER a prompt. If the time window of the auth-bound key is
-  /// not open, everything stays as it is. And without a lock — i.e. on
-  /// every non-Android platform — this is a no-op: the file is the only
-  /// fallback there and stays where it is.
+  /// not open, everything stays as it is; the next start tries again.
+  /// Without a lock — i.e. on every non-Android platform — this is a no-op.
+  ///
+  /// (Until S438 a `seed_phrase.json.enc` FILE copy under `db.key` was
+  /// moved over here first; no loadable 4.2 profile carries one —
+  /// inventory W3 C7.)
   Future<void> reconcileSeedPhraseGate() async {
     if (!hasDeviceGate) return;
     final log = CLogger.get('identity', profileDir: baseDir);
     final ring = KeyringService.instance;
     if (await ring.gateStatus() != GateOutcome.ready) return;
 
-    final legacy = File('$baseDir/seed_phrase.json.enc');
-    var fileCopyPending = legacy.existsSync();
-    if (fileCopyPending) {
-      final words = loadSeedPhrase();
-      if (words == null || words.length != 24) {
-        // Unreadable (no `db.key`, damaged): touch nothing. A file that
-        // nobody can open is no bypass — but deleting it would be no gain
-        // either, only a loss, in case it can be opened after all later.
-        fileCopyPending = false;
-      } else if (!ring.store(
-          'seed_phrase', Uint8List.fromList(words.join(' ').codeUnits))) {
-        log.warn('seed phrase gate: the keyring refused the store — the '
-            'db.key file copy stays where it is');
-        fileCopyPending = false;
-      }
-    }
-
-    // Covers two cases in one: the twin just placed, and a twin that
-    // `KeyMigration` fetched from the file in THIS run
-    // (`MobileKeyringService.init` runs in `main.dart` BEFORE
-    // `IdentityContext.initCrypto` and thus before the migration).
+    // (Until S438 a `seed_phrase.json.enc` file copy under `db.key` was
+    // moved behind the lock here first; no loadable 4.2 profile carries
+    // one — inventory W3 C7. What is left is the twin in the keyring.)
     await ring.promoteGatedNames();
-
-    if (!fileCopyPending) return;
-    if (ring.load('seed_phrase') != null) {
-      log.warn('seed phrase gate: the ungated twin is still there — the '
-          'promotion is NOT proven, so the file copy stays');
-      return;
-    }
-    try {
-      legacy.deleteSync();
-      log.info('seed phrase gate: the db.key file copy of the 24 words was '
-          'moved behind the device gate and removed');
-    } catch (e) {
-      log.warn('seed phrase gate: could not remove the file copy: $e');
-    }
+    log.debug('seed phrase gate: promotion of the ungated twin attempted');
   }
 
   /// The HD index a new identity gets (§4.5.1): one above the highest this
@@ -1034,7 +844,10 @@ class IdentityManager {
   /// The identities this device removed because a recovery elsewhere
   /// retired it (§13.3.4, D-103, [DeviceStore.keyRetiredIdentities]): index,
   /// name, when, and whether the user dismissed the notice ([seen]). Empty
-  /// without a device database.
+  /// without a device database. Written only by 4.2.8/4.2.9 (D-103 lifted by
+  /// S449 E-10; a lock-out now writes [lockedOutSelfNote]) — read on, so
+  /// that a note of those versions is still shown and still keeps its index
+  /// from being noted as deleted (CLAUDE.md "Linien").
   List<({int hdIndex, String name, DateTime at, bool seen})>
       retiredIdentities() {
     final v = _deviceStoreIfPresent()
@@ -1068,26 +881,6 @@ class IdentityManager {
             if (e is Map) {...e.cast<String, dynamic>(), 'seen': true}
         ]
       });
-    });
-  }
-
-  /// Notes that the identity at [hdIndex] was retired by a recovery on
-  /// another device — BEFORE it is removed, so that [deleteIdentity] does
-  /// not note its index as deleted (§13.7: it lives on elsewhere). A note
-  /// for the same index is replaced.
-  void retiredIdentityNote(int hdIndex, String name, DateTime at) {
-    final store = _deviceStoreForWrite('the retired identities');
-    store.transaction(() {
-      final v = store.entry(
-          DeviceStore.areaDevice, DeviceStore.keyRetiredIdentities)?['v'];
-      final list = <Map<String, dynamic>>[
-        if (v is List)
-          for (final e in v)
-            if (e is Map && e['i'] != hdIndex) e.cast<String, dynamic>()
-      ];
-      list.add({'i': hdIndex, 'name': name, 'at': at.millisecondsSinceEpoch});
-      store.putEntry(DeviceStore.areaDevice, DeviceStore.keyRetiredIdentities,
-          {'v': list});
     });
   }
 
@@ -1201,14 +994,6 @@ class IdentityManager {
       sb.write(b.toRadixString(16).padLeft(2, '0'));
     }
     return sb.toString();
-  }
-
-  static Uint8List _hexToBytes(String hex) {
-    final bytes = Uint8List(hex.length ~/ 2);
-    for (var i = 0; i < bytes.length; i++) {
-      bytes[i] = int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16);
-    }
-    return bytes;
   }
 
   /// Load all identities, in the order of their creation — from the device
@@ -1809,6 +1594,9 @@ class IdentityManager {
   /// so the log says which file was held. It deletes only what the
   /// recursive call was to delete anyway, and the caller rethrows.
   void _deleteFailedMeasure(Directory dir) {
+    // S430-NT00W12-2 measurement: read FIRST, before the per-file loop — an
+    // append that ends meanwhile would otherwise be missing from the line.
+    final own = CLogger.appendingUnder(dir.path);
     final log = CLogger.get('identity', profileDir: baseDir);
     final held = <String>[];
     try {
@@ -1824,7 +1612,9 @@ class IdentityManager {
       held.add('listing failed (errno ${x.osError?.errorCode})');
     }
     log.warn('Identity directory not deleted — ${held.length} file(s) held: '
-        '${held.isEmpty ? "none (only directories)" : held.join(', ')}');
+        '${held.isEmpty ? "none (only directories)" : held.join(', ')}; '
+        'this process appending under it: '
+        '${own.isEmpty ? "none" : own.join(', ')}');
   }
 
   /// Rename an identity.

@@ -10,7 +10,7 @@
 /// V4 keeps the channel and drops the secret: `kNetworkChannel` is a public
 /// constant that feeds the link KDF (architecture v4 §2.7), and the
 /// separation it provides is operational, not a security boundary. Splitting
-/// it out is part of AP-1a (docs/MIGRATION_V3_TO_V4_0_MYZEL.md §9.15.5) so that
+/// it out is part of AP-1a (architecture v4_2 §30.4, WP-2) so that
 /// `clogger.dart` — the most-imported file in the project — can leave the
 /// network layer without dragging the secret material along.
 library;
@@ -33,7 +33,9 @@ enum NetworkChannel {
       };
 
   /// Wire literal of this channel — the exact bytes that feed the link KDF
-  /// (V4 §2.7, docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4d.10 B). **Frozen wire-relevant
+  /// (architecture v4_2 §4.2 and §22.4.1: `link_key = KDF(kNetworkChannel ‖
+  /// x25519_ss ‖ mlkem_ss)`; build history: deleted plan
+  /// `docs/MIGRATION_V3_TO_V4_0_MYZEL.md` §4d.10 B, git `e5ce37ece`). **Frozen wire-relevant
   /// value**, guarded by `test/smoke/smoke_link_kdf.dart`: changing a
   /// literal changes every link key of the channel and splits the network.
   ///

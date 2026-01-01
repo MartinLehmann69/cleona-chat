@@ -104,7 +104,7 @@ if(MSVC)
 endif()
 
 # WIN32: Windows subsystem, entry WinMain -- no console window per sound.
-add_executable(cleona-play WIN32 cleona_play.c)
+add_executable(cleona-play WIN32 cleona_play.c cleona_play_wav.c)
 if(WIN32)
   # --media: voice messages through the decoder of Windows (Media Foundation),
   # S422 WIN 33a.W02. System libraries only, nothing bundled.

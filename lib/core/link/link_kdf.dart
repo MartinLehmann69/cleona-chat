@@ -1,5 +1,6 @@
 /// Link-KDF — derives the link key and the two directional cell keys
-/// (AP-3a step 1, docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4d.10 C and §4d.11;
+/// (architecture v4_2 §4.2 and §22.4.1; AP-3a step 1 of the deleted plan
+/// `docs/MIGRATION_V3_TO_V4_0_MYZEL.md` §4d.10 C and §4d.11, git `e5ce37ece`;
 /// architecture v4 §2.6/§2.7).
 ///
 /// **This file freezes wire-relevant cryptography.** Guarded by

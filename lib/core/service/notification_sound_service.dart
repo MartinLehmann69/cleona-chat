@@ -71,6 +71,12 @@ class NotificationSettings {
   /// end is an empty window.
   int quietToMinute;
 
+  /// Reaction notifications (§22.8 "A reaction", S437 E-4 K-4): one switch
+  /// for every conversation, on by default; a contact's reaction to one of
+  /// the user's own messages notifies only while it is on. Held on every own
+  /// device (§14.7 Type 8, `cleona_service_shared_settings.dart`).
+  bool reactionNotify;
+
   NotificationSettings({
     this.soundEnabled = true,
     this.vibrationEnabled = true,
@@ -83,6 +89,7 @@ class NotificationSettings {
     this.quietHoursEnabled = false,
     this.quietFromMinute = 22 * 60,
     this.quietToMinute = 7 * 60,
+    this.reactionNotify = true,
   });
 
   factory NotificationSettings.fromJson(Map<String, dynamic> json) {
@@ -98,6 +105,7 @@ class NotificationSettings {
       quietHoursEnabled: json['quietHoursEnabled'] as bool? ?? false,
       quietFromMinute: _minuteOfDay(json['quietFromMinute'], 22 * 60),
       quietToMinute: _minuteOfDay(json['quietToMinute'], 7 * 60),
+      reactionNotify: json['reactionNotify'] as bool? ?? true,
     );
   }
 
@@ -127,6 +135,7 @@ class NotificationSettings {
     'quietHoursEnabled': quietHoursEnabled,
     'quietFromMinute': quietFromMinute,
     'quietToMinute': quietToMinute,
+    'reactionNotify': reactionNotify,
   };
 
   bool defaultForType({bool isGroup = false, bool isChannel = false}) {
@@ -320,6 +329,13 @@ class NotificationSoundService {
   /// Plays [url] from [start] on; ending the process ends the sound.
   static List<String> windowsMediaPlayArgs(String url, Duration start) =>
       ['--media', url, '--start', '${start.inMilliseconds}'];
+
+  /// The same player as the audio decoder of voice transcription
+  /// (`--decode-wav`, S436 R-11b): decodes [url] through Media Foundation
+  /// and writes [wavPath] as 16 kHz mono 16-bit PCM WAV — Windows has no
+  /// `ffmpeg` (`lib/core/archive/windows_audio_decoder.dart`).
+  static List<String> windowsMediaDecodeArgs(String url, String wavPath) =>
+      ['--decode-wav', url, wavPath];
 
   /// Parses the probe output ([windowsMediaProbeArgs]); null if unreadable.
   static Duration? parseWindowsMediaProbe(String probeOutput) {

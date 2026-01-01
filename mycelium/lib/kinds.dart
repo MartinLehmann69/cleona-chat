@@ -252,6 +252,13 @@ const int kDurableFingerprintAsk = 0x97;
 /// Answer: kind | channel 1 | the same random 8 | head of the group, or
 /// nothing ("unknown").
 const int kDurableFingerprintAnswer = 0x98;
+/// Deposit attested (channel 3, for `0x91`): kind | channel 1 | attestation 132/164 B
+/// (§16.0, `durable_attestation.dart`). Open-part fetch (channel 4, §16.0): kind |
+/// identifier 20, 21 B; open part: kind | identifier 20 | open part. 4.2.8 and 4.2.9
+/// never get 0x99–0x9B; their dispatch drops them unanswered (`DurableOpenPart`).
+const int kDurableAttested = 0x99;
+const int kDurableOpenFetch = 0x9A;
+const int kDurableOpenPart = 0x9B;
 /// All assigned numbers — the self-test records that none
 /// occurs twice.
 const List<int> allKinds = [
@@ -259,6 +266,7 @@ const List<int> allKinds = [
   kMessage, kDeliveryReceipt, kReaction, kEdit, kReadMark,
   kDayKey,
   kForward, kUnknownCode, kDetour, kWhereAreYou, kRegistration, kRegistered,
+  kCollectRelay, kRelayedAnswer,
   kDeposit, kDeposited, kCollect, kHereItIs, kNothingThere,
   kCollectTask, kCollectProof, kRefused,
   kWhatIsMyAddress, kYourAddressIs, kKnock,
@@ -273,9 +281,9 @@ const List<int> allKinds = [
   kChannelFetch, kChannelEntry, kChannelEnd, kChannelNudge,
   kPiecePlea, kPieceTask, kUpdatePiece, kNoPieces,
   kEnrolCall, kEnrolHeard, kEnrolPiece, kEnrolPieceHeard,
-  kDurableDeposit, kDurableDeposited, kDurableFetch, kDurablePiece,
-  kDurableNotHeld, kDurableStockAsk, kDurableStockAnswer,
-  kDurableFingerprintAsk, kDurableFingerprintAnswer,
+  kDurableDeposit, kDurableDeposited, kDurableFetch, kDurablePiece, kDurableNotHeld,
+  kDurableStockAsk, kDurableStockAnswer, kDurableFingerprintAsk, kDurableFingerprintAnswer,
+  kDurableAttested, kDurableOpenFetch, kDurableOpenPart,
 ];
 
 // ── Groups of kinds ────────────────────────────────────────────────
@@ -297,6 +305,8 @@ bool isForward(int s) => s >= 0x20 && s <= 0x2F;
 /// Subset of [isForward] — the code registration with the fixed neighbour
 /// (§8.1); whoever dispatches asks THIS first.
 bool isRegistration(int s) => s == kRegistration || s == kRegistered;
+/// Subset of [isForward] — collecting through the own fixed neighbour (§8.1).
+bool isCollectRelay(int s) => s == kCollectRelay || s == kRelayedAnswer;
 bool isPostBox(int s) => s >= 0x30 && s <= 0x3F;
 bool isOutsideRoute(int s) => s >= 0x40 && s <= 0x4F;
 /// Subset of [isOutsideRoute] — whoever dispatches asks THIS first.
@@ -318,18 +328,14 @@ bool isDurable(int s) => s >= 0x90 && s <= 0x9F;
 
 // ── Content bytes of the cover packet (cover_stream_content.dart, S391) ─────────
 //
-// NOT kinds and not in [allKinds]: the content bytes from §5.5 stand
-// INSIDE the sealed payload of a cover packet, behind its
-// feature, and never reach the kind dispatch. A separate number space —
-// but a number on the wire, therefore assigned here.
+// NOT kinds and not in [allKinds]: the content bytes from §5.5 stand INSIDE the sealed payload
+// of a cover packet, behind its feature, and never reach the kind dispatch. A separate number
+// space — but a number on the wire, therefore assigned here.
 const int kCoverFill = 0x00;
 const int kCoverPiece = 0x01;
 const int kCoverEntries = 0x02;
-
-// 0x03 (the code registration inside a cover packet, S391) is gone (F-B,
-// owner 06.10.2026): cover carries update pieces and address entries only
-// (§5.5); the registration travels as `0x24`/`0x25` below. A cover packet
-// with this content byte is discarded like any unknown one. Not reused.
+// 0x03 (code registration in a cover packet, S391) is gone (F-B, owner 06.10.2026): cover carries
+// update pieces and address entries only (§5.5); registration is `0x24`/`0x25`. Discarded, not reused.
 
 /// Keep-alive (§8.1): device code 16 B | token 8 B — so that the fixed
 /// neighbour can follow a move and report it (`mapping_echo.dart`).
@@ -337,6 +343,11 @@ const int kCoverKeepAlive = 0x04;
 
 /// Durable-object identifiers (§5.5, §16.0): count 1 | count × 20 B.
 const int kCoverIdentifiers = 0x05;
+
+/// One whole object of the moderation channel (§5.5, §16.5 "Feed-in"):
+/// length u16 LE | the framed object without its attestations
+/// (`cover_moderation.dart`). Older 4.2 readers treat it as fill.
+const int kCoverModeration = 0x06;
 
 // ── Forwarding via codes (forward.dart, S391 proposal M, §8.1) ──
 //
@@ -360,11 +371,30 @@ const int kRegistration = 0x24;
 /// 6 B (38 B with the key; one more with the evidence byte).
 const int kRegistered = 0x25;
 
+/// Collection relay, relayed answer (§8.1; `channel_relay_wire.dart`).
+const int kCollectRelay = 0x26;
+const int kRelayedAnswer = 0x27;
+
 /// Not a kind — bits in fields of packets above (S407 a'): in the pieces
 /// byte of a `0x24`, "this device reads a `0x25` with record key"; in the count
 /// byte of a neighbour list (`neighbour_list.dart`), "record keys follow".
-/// D-113 (S417): in the pieces byte of a `0x24`, 0x40 "this device reads a
-/// `0x25` with evidence byte" (§8.1).
+/// D-113 (S417): in the pieces byte of a `0x24`, 0x40 "this device reads a `0x25` with evidence byte" (§8.1).
 const int kBitReadsKeyedRegistered = 0x80;
 const int kBitNeighbourKeysFollow = 0x80;
 const int kBitReadsEvidenceRegistered = 0x40;
+
+/// F10 (§9.2 step 2, S440 E-3): in the count byte of a neighbour list, 0x40
+/// "a list stamp follows" (4 B, Unix seconds, big endian, behind the last
+/// address); in the pieces byte of a `0x24`, 0x20 "this device reads list
+/// stamps" — with 32 pieces the low six bits are 0x20 and mean the count,
+/// the bit is then not set (`code_registration.dart`).
+const int kBitNeighbourStampFollows = 0x40;
+const int kBitReadsStampsRegistered = 0x20;
+/// List count byte (`neighbour_list.dart`): 0x10 "a renewal part follows" (D-161, §4.3,
+/// §9.2), 0x20 "a prekey batch follows" (U-0, §4.6, §9.2).
+const int kBitNeighbourPartFollows = 0x10;
+const int kBitNeighbourBatchFollows = 0x20;
+
+/// S444 K1 (§16.3, §16.5): in the first count byte of the channel-3 attestation
+/// envelope, 0x80 "an appendix follows the attestations" (`durable_appendix.dart`, `durable_attestation.dart`).
+const int kBitAppendixFollows = 0x80;

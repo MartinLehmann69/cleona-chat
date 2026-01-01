@@ -28,6 +28,7 @@ import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/ladder.dart' show Target;
 import 'package:mycelium/mailbox.dart';
 import 'package:mycelium/mailbox_group_pair.dart';
+import 'package:mycelium/mailbox_pair_renewal.dart' show MailboxPairRenewal;
 import 'package:mycelium/pair.dart';
 
 final SodiumFFI _na = SodiumFFI();
@@ -54,7 +55,7 @@ extension MailboxChannel on Mailbox {
       return false;
     }
     final me = identity.postBox;
-    final kAB = pairSecret(me, address, s);
+    final kAB = pairKey(address, s); // with the renewal parts in effect (D-161)
     final code = pairCode(kAB,
         fromPk: foundingPk(me.address),
         toPk: foundingPk(address),
@@ -105,7 +106,7 @@ extension MailboxChannel on Mailbox {
     final me = identity.postBox;
     final today = utcDay(now ?? DateTime.now());
     for (final k in pairPartners) {
-      final kAB = pairSecret(me, k.address, k.s);
+      final kAB = pairKey(k.address, k.s);
       for (var day = today - 1; day <= today + 1; day++) {
         final c = pairCode(kAB,
             fromPk: foundingPk(k.address), toPk: foundingPk(me.address), day: day);

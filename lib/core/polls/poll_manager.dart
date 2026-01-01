@@ -171,15 +171,42 @@ class PollManager {
 
   // ── Voting ─────────────────────────────────────────────────────────────
 
-  /// Record a vote. Rejects duplicate if [allowVoteChange] is false, or if
-  /// the poll is closed. Returns true if the vote was accepted.
+  /// Whether the deadline of [poll] has been reached at [nowMs].
+  static bool deadlineReached(Poll poll, int nowMs) =>
+      poll.settings.deadline > 0 && nowMs >= poll.settings.deadline;
+
+  /// Whether this device may cast a vote on [poll] at [nowMs]: the poll is
+  /// not closed and its deadline not reached. Checked before a vote is
+  /// recorded and sent, so that no vote cast after the deadline leaves the
+  /// device (§18.3.4 rule 1) — also in the up to 30 s before the deadline
+  /// tick closes the poll.
+  static bool openForVoting(Poll poll, int nowMs) =>
+      !poll.closed && !deadlineReached(poll, nowMs);
+
+  /// Record a vote. Rejects duplicate if [allowVoteChange] is false.
+  /// Returns true if the vote was accepted.
+  ///
+  /// §18.3.4 rule 1: "A node counts every received vote whose `votedAt`
+  /// lies before the deadline — regardless of when it was received." The
+  /// voting time decides, not whether this node has already closed the poll
+  /// by its own clock; that way every node converges on the same set of
+  /// votes. A poll closed by hand (PollAction.CLOSE) before its deadline is
+  /// reached, or one without a deadline, takes no vote (the norm names no
+  /// closing time for that case; behaviour unchanged).
   bool recordVote(PollVoteRecord vote) {
     final poll = polls[vote.pollId];
     if (poll == null) {
       _log.debug('Vote for unknown poll ${vote.pollId}');
       return false;
     }
-    if (poll.closed) {
+    final deadline = poll.settings.deadline;
+    if (deadline > 0 && vote.votedAt >= deadline) {
+      _log.debug('Vote for poll ${vote.pollId} cast after the deadline '
+          '(votedAt ${vote.votedAt} >= deadline $deadline) rejected');
+      return false;
+    }
+    if (poll.closed &&
+        !deadlineReached(poll, DateTime.now().millisecondsSinceEpoch)) {
       _log.debug('Vote for closed poll ${vote.pollId} rejected');
       return false;
     }

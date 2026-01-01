@@ -1,5 +1,6 @@
 /// Data-port draw — which UDP/TCP port a node's link layer binds
-/// (AP-3a stage 1, docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4d.2/§4d.9).
+/// (architecture v4_2 §11.1; AP-3a stage 1 of the deleted plan
+/// docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4d.2/§4d.9, git `e5ce37ece`).
 ///
 /// Moved here from `IdentityManager.drawDataPort`
 /// (lib/core/identity/identity_manager.dart) in AP-3a stage 1: the port a
@@ -120,8 +121,11 @@ abstract final class DataPort {
   /// of `lib/core/network/` `lan_discovery.dart` only had
   /// `lib/core/node/cleona_node.dart` as an importer (which instantiated the
   /// class itself) and two smokes that checked the collision invariant
-  /// against the V3 shim itself. The guard for this is section 8 in
-  /// `test/smoke/smoke_link_io_milestone.dart`.
+  /// against the V3 shim itself. (The guard for this was section 8 in
+  /// `test/smoke/smoke_link_io_milestone.dart`, deleted with the V4.1 link
+  /// layer in S438; a V3 tree coming back is now caught by
+  /// `scripts/check-claude-md-facts.sh` — an unlisted `lib/core/`
+  /// directory — and an import into a missing tree does not compile.)
   ///
   /// **RE-MEASURED 2026-09-03.** Both V3 trees are empty; the readers in
   /// `lib/` today are `identity/identity_manager.dart:416` and `:715`,

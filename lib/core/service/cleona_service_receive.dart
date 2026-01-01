@@ -1,4 +1,5 @@
-// AP-1c path (b), addendum (docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.2i) — CLASS B.
+// AP-1c path (b), addendum (deleted plan docs/MIGRATION_V3_TO_V4_0_MYZEL.md
+// §4c.2i, git `e5ce37ece`) — CLASS B.
 //
 // THE RECEIVE PATH OF THE APPLICATION. AP-3 does NOT delete this file, but
 // rewrites it: V4 §15.5.3 hands the application a `HarvestEvent`, and
@@ -94,6 +95,10 @@ extension ReceivePathOps on CleonaService {
     // another own device. It is shown like a received one and NOT
     // acknowledged again — the collecting device already did.
     bool mirrored = false,
+    // D-152 (§16.2.2): the delivery layer held this frame's receipt back
+    // (`_roleReceiptLater`) — only then may it be left untaken at the bound
+    // of frames waiting for their role ([GroupGateVerdict.notTaken]).
+    bool receiptHeld = false,
   }) async {
     // A TYPE THIS BUILD DOES NOT KNOW IS DISCARDED — before dedup, receipt
     // and dispatch (S398, finding R-1). protobuf leaves an unknown enum value
@@ -239,15 +244,39 @@ extension ReceivePathOps on CleonaService {
     final gate = _groupGate(event);
     // §16.2.2: in a group in announcement mode a member's post is discarded
     // (`cleona_service_group_announcement.dart`); the receipt stays as for
-    // any frame the delivery layer has acknowledged.
-    if (gate == GroupGateVerdict.pass && !_groupAnnouncementRefuses(event)) {
-      _applicationEventDispatch(event,
-          wasDirect: wasDirect, mirrored: mirrored);
+    // any frame the delivery layer has acknowledged. A post that names a
+    // newer epoch waits for it instead (D-152).
+    if (gate == GroupGateVerdict.pass) {
+      final heldBefore = _roleReceiptHeldEvent;
+      final ownBefore = _roleOwnCopyEvent;
+      _roleReceiptHeldEvent = receiptHeld ? event : null;
+      // D-152: a copy from an own device never counts against the bound.
+      _roleOwnCopyEvent = mirrored ? event : null;
+      var dispatched = false;
+      try {
+        if (!_groupAnnouncementRefuses(event)) {
+          _applicationEventDispatch(event,
+              wasDirect: wasDirect, mirrored: mirrored);
+          dispatched = true;
+        }
+      } finally {
+        _roleReceiptHeldEvent = heldBefore;
+        _roleOwnCopyEvent = ownBefore;
+      }
+      // D-152 (§16.2.2, §20.2): refused for a role this device does not see
+      // yet, at the bound of its sender — not taken: no receipt, no count,
+      // and the identifier is forgotten, so that the sender's second
+      // sending is taken (§9.3).
+      if (identical(_roleNotTakenEvent, event)) {
+        _roleNotTakenEvent = null;
+        if (deliveryId != null) store.receivedIdForget(deliveryId);
+        return GroupGateVerdict.notTaken;
+      }
 
       // §9.4 "Nothing overtakes a file" (S398-W5): a file arrived, or a
       // message that waited behind one — order and collection
       // (`cleona_service_file_order.dart`).
-      _fileOrderReceived(event);
+      if (dispatched) _fileOrderReceived(event);
     }
 
     if (gate != GroupGateVerdict.discarded &&
@@ -270,7 +299,13 @@ extension ReceivePathOps on CleonaService {
     // mycelium for every frame it opens, before the application decides
     // anything), and this receipt says the same thing; withholding it here
     // would make the two disagree.
+    //   - the sender is the group itself: a post of a public channel names
+    //     the channel as its sender (§16.3 "Posting"); no one can be
+    //     addressed there, and a reader "is known to no one in the channel".
+    final fromChannel = event.groupId != null &&
+        event.groupId!.hex == event.senderUserId.hex;
     if (!mirrored &&
+        !fromChannel &&
         isAckWorthy(event.type) &&
         event.messageId.isNotEmpty &&
         event.senderUserId.isNotEmpty) {
@@ -317,11 +352,10 @@ extension ReceivePathOps on CleonaService {
       case proto.MessageType.MT_MEDIA_ABORT:
         _mediaAbortReceived(event);
         break;
-      // D-34's one exception (S407 A2): an image whose recipient lost the
-      // pieces it kept asks once for the missing stripes —
-      // `cleona_service_image_again.dart`. Any other file is refused there.
+      // S437 N-10: a recipient whose collection failed asks for the stripes
+      // it lacks — `cleona_service_image_again.dart`.
       case proto.MessageType.MT_MEDIA_REQUEST:
-        _imageAgainReceived(event);
+        _fileAgainReceived(event);
         break;
       // MT_MEDIA_CHUNK / _COMPLETE / _REJECT have no handler (S399 P2-7):
       // §9.4 knows no fetch on request, and a file is never sent again
@@ -434,6 +468,10 @@ extension ReceivePathOps on CleonaService {
       case proto.MessageType.MT_CHANNEL_ROLE_UPDATE:
         _handleChannelRoleUpdate(event);
         break;
+      // §16.3 "Directory" (S444 E-27) — `cleona_service.dart`.
+      case proto.MessageType.MT_CHANNEL_ADMIN_PSEUDONYM:
+        _handleChannelAdminPseudonym(event);
+        break;
       // §16.2.2 — `cleona_service_channel_list.dart`.
       case proto.MessageType.MT_CHANNEL_MEMBERS_CHANGE:
         // A 4.2.3 device does not know the kind (stand-in of a probe).
@@ -458,18 +496,10 @@ extension ReceivePathOps on CleonaService {
       case proto.MessageType.MT_SHARED_KEY_AUTHOR:
         if (!channelReceiveAs423) _skAuthorReceived(event);
         break;
-      case proto.MessageType.MT_CHANNEL_BAD_BADGE_REPORT:
-        _moderation.handleChannelBadBadgeReport(event);
-        break;
-      case proto.MessageType.MT_CHANNEL_JURY_VOTE:
-        _moderation.handleChannelJuryVote(event);
-        break;
-      case proto.MessageType.MT_CHANNEL_MOD_DECISION:
-        _moderation.handleChannelModDecision(event);
-        break;
-      case proto.MessageType.MT_CHANNEL_SUBSCRIBE_PROBE:
-        _moderation.handleChannelSubscribeProbe(event);
-        break;
+      // S443 B12: 65-68 (bad-badge report, jury vote, moderation decision,
+      // subscribe probe) are reserved — the 3.x push jury fell (§16.4 "Pull
+      // instead of push"). A frame of one of them is discarded above as an
+      // unknown type.
       case proto.MessageType.MT_CHANNEL_JOIN_REQUEST:
         _moderation.handleChannelJoinRequestEvent(event);
         break;
@@ -517,7 +547,8 @@ extension ReceivePathOps on CleonaService {
         _calls.handleCallVideo(event);
         break;
       case proto.MessageType.MT_CALL_KEYFRAME_REQUEST:
-        _calls.onKeyframeRequested?.call();
+        // 1:1 or, from a joined group participant, the group video (S442).
+        _calls.handleKeyframeRequest(event);
         break;
       // §17.5 — handled here, not in CallService: the state is a report
       // about the peer that the UI reads (`peerCallMediaState`); CallService
@@ -603,11 +634,12 @@ extension ReceivePathOps on CleonaService {
       case proto.MessageType.MT_CALENDAR_DELETE:
         _calendarProto.handleCalendarDelete(event);
         break;
-      case proto.MessageType.MT_FREE_BUSY_REQUEST:
-        _calendarProto.handleFreeBusyRequest(event);
+      // §18.1.5 — the calendar copy at contacts.
+      case proto.MessageType.MT_CALENDAR_COPY_WRITE:
+        _calendarCopy.handleWrite(event);
         break;
-      case proto.MessageType.MT_FREE_BUSY_RESPONSE:
-        _calendarProto.handleFreeBusyResponse(event);
+      case proto.MessageType.MT_CALENDAR_COPY_DELETE:
+        _calendarCopy.handleDelete(event);
         break;
 
       // Polls — Cluster C4

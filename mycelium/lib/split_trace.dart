@@ -155,14 +155,24 @@ void traceSplitKeptEnd(void Function(String) say, Transmission t, String why) {
 /// Station 5, the forwarder (§8.1): the packet [p] handed on to
 /// [target]:[port], the new transmission it went out as, and how that ended.
 /// It only watches [end] — nothing is repeated or judged here. One part has
-/// no end mark to wait for and writes nothing (its `TRACE step3 out` says it).
+/// no end mark to wait for: it writes only when it did not go out (S449
+/// M-2, `berichte/S449-MESSUNG-5K.md` — whether a `0x21` follows shows the
+/// forwarder's own `0x21` lines after it), else its `TRACE step3 out` says it.
 void traceHandOn(void Function(String) say, Uint8List p, InternetAddress target,
     int port, Future<SendEnd> end) {
   if (!traceOn) return;
   final as = _transmissionOf[end];
-  if (as == null) return;
   final since = DateTime.now();
   final what = packetDescribe(p);
+  if (as == null) {
+    unawaited(end.then((how) {
+      if (how != SendEnd.sent) {
+        say('TRACE step3 hand-on $what to ${target.address}:$port as one part: '
+            '${how.name} after ${DateTime.now().difference(since).inMilliseconds} ms');
+      }
+    }));
+    return;
+  }
   unawaited(end.then((how) => say('TRACE step3 hand-on $what to ${target.address}:'
       '$port as transmission $as: ${how.name} after '
       '${DateTime.now().difference(since).inMilliseconds} ms')));

@@ -71,6 +71,19 @@ Cleona este disponibil pentru Android, iOS, macOS, Linux și Windows. Pe calcula
 2. Deschide fișierul pe telefon. Dacă e nevoie, permite instalarea din surse necunoscute (Android te întreabă automat).
 3. Atinge „Instalare" și așteaptă până când instalarea se termină.
 
+**Telefoane Samsung: „Blocare automată” (Auto Blocker).** Dacă Samsung-ul
+tău anunță că o aplicație necunoscută a fost blocată, deși ai permis
+instalarea, Blocarea automată este activată. Blochează orice aplicație
+care nu vine din Play Store sau din Galaxy Store -- și actualizările
+Cleonei. Așa procedezi:
+1. Deschide Setări, apoi „Securitate și confidențialitate (Security and
+   privacy)”, apoi „Blocare automată (Auto Blocker)” (la unele versiuni sub
+   „Mai multe setări de securitate (More security settings)”).
+2. Dezactivează Blocarea automată.
+3. Instalează Cleona sau actualizarea.
+4. După aceea poți activa din nou Blocarea automată. La fiecare actualizare
+   ulterioară trebuie să o dezactivezi din nou pe scurt.
+
 **iOS:**
 1. Deschide linkul de invitație TestFlight pe iPhone-ul tău.
 2. Atinge „Instalare". TestFlight este modul oficial al Apple de a distribui aplicații beta.
@@ -127,6 +140,54 @@ Android confirmi pentru asta cu blocarea ecranului tău.
 ### Adăugarea primului contact
 
 Ca să comunici cu cineva, trebuie mai întâi să adaugi persoana drept contact. Pentru asta există mai multe căi -- toate sunt explicate în secțiunea următoare.
+
+**Configurarea redirecționării portului**
+
+După prima pornire merită să arunci o privire la routerul tău. La un calculator și la un telefon în Wi-Fi-ul de acasă nu ar trebui să sari peste acest pas.
+
+*De ce?* Mesajele tale sosesc și fără redirecționare de port: Cleona construiește fiecare conexiune de pe dispozitivul tău, iar mesajele pentru tine trec prin vecinii tăi fixi. Fără redirecționare însă nimeni nu te poate atinge direct din exterior. Asta are urmări:
+
+- **Apelurile primite** ajung doar la un dispozitiv care este accesibil din exterior.
+- **Contactele tale pierd un vecin de încredere.** Ca vecini fixi, Cleona preferă dispozitive ale contactelor tale -- dar numai asemenea care sunt accesibile din exterior (vezi capitolul 14). Dacă al tău nu este, mesajele contactelor tale trec prin alte dispozitive din rețea.
+- **Grupuri mari:** În grupuri cu mai mult de 16 membri, calculatoarele proprietarului, ale administratorilor și ale membrilor păstrează mesajele pentru toți -- dar numai calculatoare accesibile din exterior.
+- **Fișiere mari:** Părți din fișiere mari ale altora le păstrează doar un dispozitiv accesibil din exterior (vezi „Cache pentru media altor persoane" în capitolul 13).
+- **Baterie și date:** Fără redirecționare, dispozitivul tău trebuie să țină deschisă calea spre vecinii lui cu pachete mici -- la început la fiecare 30 de secunde (IPv4), respectiv la fiecare 60 de secunde (IPv6), până când Cleona măsoară cât timp ține routerul tău calea deschisă de la sine. Dacă portul tău este deschis din exterior, aceste pachete dispar.
+
+*Cine este atins în mod deosebit:*
+
+- **Calculatoarele** contează în Cleona ca dispozitive care merg fără întrerupere. Rețeaua se sprijină cel mai mult pe ele: ca vecini ai contactelor tale, în grupuri mari și pentru fișiere mari. Un calculator fără redirecționare nu poate prelua nimic din toate astea.
+- **Telefoanele în Wi-Fi-ul de acasă** stau în spatele aceluiași router ca și calculatorul tău. Fără redirecționare nu sunt accesibile pentru apeluri primite și trimit pachetele care țin calea deschisă.
+- **Telefoanele în datele mobile:** Aici nu poți redirecționa nimic. În datele mobile, mulți clienți împart de obicei o singură adresă IPv4 (CGNAT); prin ea nimeni nu te poate suna din exterior. Dacă abonamentul tău mobil are IPv6, Cleona verifică singură dacă telefonul tău este accesibil din exterior prin ea. În datele mobile, Cleona nu oferă asistentul de router de la sine.
+
+*Ce face Cleona de la sine.* Comutatorul „Redirecționare port pe router (UPnP/NAT-PMP)" din setări, la „Rețea", este pornit de la bun început. Cu el, Cleona cere routerului tău o redirecționare la fiecare pornire și la fiecare schimbare de rețea: pentru IPv4 o redirecționare, pentru IPv6 o excepție în firewallul routerului. Înainte, Cleona verifică printr-un vecin dacă portul tău este deja deschis din exterior -- atunci nu îl întreabă deloc pe router. Dacă routerul refuză, Cleona nu îl mai întreabă până la următoarea pornire sau schimbare de rețea.
+
+Dacă dispozitivul tău nu primește astfel o redirecționare și nici altcineva nu te-a atins încă din exterior, Cleona deschide o singură dată după pornire fereastra „Devino accesibil din exterior" -- cel mult o dată pe pornire, niciodată în datele mobile, și nu atât timp cât ai ales „Amintește-mi mai târziu" (7 zile) sau „Nu mai arăta". Îți arată „Port" și „IP local" pentru dispozitivul tău, la calculator în plus un cod QR. Cu „Arată instrucțiunile" îți alegi modelul routerului (de exemplu FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche Glasfaser sau „Alt model") și atingi „Continuă". Apoi primești pașii pentru exact acest router, valorile de introdus și o secțiune proprie, „Cu IPv6 (ex. DS-Lite)".
+
+Asistentul îl deschizi oricând tu însuți prin „Configurează routerul":
+
+- în **Statistici rețea** (pictograma cu bare și cu numărul de sus în bandă), sub rândul care spune dacă te-a atins cineva din exterior, sau
+- din **setări**, la „Rețea", direct sub comutatorul „Redirecționare port pe router".
+
+Dacă îl deschizi tu, o alegere anterioară „Amintește-mi mai târziu" sau „Nu mai arăta" nu mai contează.
+
+**Sub Windows** se adaugă și firewallul Windows. Pentru asta, instalarea cere o dată drepturi de administrator. Dacă regula lipsește sau o regulă blochează Cleona, aplicația arată notificația „Firewallul Windows blochează conexiunile de intrare către Cleona." cu butonul „Permite în firewall"; Windows îți cere apoi o dată acordul tău.
+
+*Dacă routerul refuză,* ai două căi:
+
+1. **Să lași routerul să dea singur redirecționări (UPnP).** Multe routere permit asta doar pentru dispozitive pe care le redirecționezi. La o FRITZ!Box: „Internet" -> „Permit Access" -> „Port Sharing", să dai clic pe modificare la dispozitivul tău (dacă nu apare în listă: „Add Device for Port Sharing") și să bifezi „Allow separate port sharing for this device". După aceea atingi în asistent „Verifică acum" -- sau oprești și repornești „Redirecționare port pe router". Ambele îl întreabă pe router imediat din nou.
+2. **Să creezi o redirecționare fixă de mână.** O introduci în router:
+   - **Protocol:** UDP.
+   - **Port:** numărul din setări, la „Rețea" -> „Port" (același îl arată asistentul). Portul exterior și cel interior sunt identice. Dacă schimbi portul mai târziu, adaptează redirecționarea.
+   - **Dispozitiv:** calculatorul sau telefonul tău. IP-ul lui local îl arată asistentul la „IP local"; toate adresele le găsești în setări, la „Info" -> „Adrese IP".
+   - **Adresă IP fixă:** Dă dispozitivului în router mereu aceeași adresă IPv4 (la o FRITZ!Box: „Home Network" -> „Network", să modifici dispozitivul, „Always assign this network device the same IPv4 address"). Asta este important mai ales la telefoane -- altfel redirecționarea poate indica, după o repornire a routerului sau a telefonului, un alt dispozitiv.
+   - **IPv6:** Dacă conexiunea ta nu are propria adresă IPv4 publică (de exemplu DS-Lite), o redirecționare nu ajută. Permite atunci în firewallul IPv6 al routerului tău UDP-ul primit pe acest port către acest dispozitiv. La o FRITZ!Box este aceeași redirecționare de port cu bifa de la „IPv6", dacă este oferită. Adresa IPv6 a dispozitivului tău o arată asistentul la „Adresa IPv6 a acestui dispozitiv".
+   - **Firewall propriu la calculator:** Dacă pe calculatorul tău rulează un firewall propriu, permite și acolo UDP-ul primit pe acest port.
+
+*Să verifici dacă a reușit:*
+
+- În asistent atingi **„Verifică acum"**. Cleona întreabă routerul din nou și așteaptă până la 30 de secunde. Acolo stă apoi scris „Accesibil din exterior" sau „Încă nu ești accesibil din exterior — verifică regula".
+- Dacă ai creat redirecționarea de mână, routerul tău nu poate adesea să îi dea lui Cleona vreo informație despre ea. De aceea „Verifică acum" întreabă în plus un vecin dacă portul tău este deschis din exterior. Dacă după aceea stă acolo încă scris „Încă nu ești accesibil din exterior — verifică regula", redirecționarea din router nu este încă corectă. Într-un minut de la ultima verificare, Cleona nu îl mai întreabă pe vecin -- așteaptă atunci puțin și atinge din nou.
+- În **Statistici rețea**, „Adrese din exterior, intrare" numără câte dispozitive te-au atins din exterior din proprie inițiativă. Dedesubt stă „Accesibil pentru alții" îndată ce există cel puțin unul, altfel „Până acum nu te-a contactat nimeni din exterior". Numărul acesta crește abia când te contactează într-adevăr cineva -- după configurare poate dura puțin.
 
 ---
 
@@ -541,15 +602,21 @@ Când ștergi o identitate, contactele tale sunt notificate despre asta. Identit
 
 ## 11. Mai multe dispozitive
 
-### O identitate, un dispozitiv -- deocamdată
+### Configurarea unui dispozitiv suplimentar
 
-O identitate rulează astăzi pe un dispozitiv. Un al doilea dispozitiv pentru aceeași identitate vine într-o versiune ulterioară; în setările, la „Dispozitive" -> „Gestionează dispozitivele", „Cuplează un dispozitiv suplimentar" stă de aceea încă ca „Încă indisponibil".
+Instalează Cleona pe dispozitivul nou și introdu acolo cele 24 de cuvinte ale tale. Atât este: de îndată ce unul dintre dispozitivele tale de până acum este disponibil, îl ia pe cel nou la el -- acolo nu trebuie să confirmi nimic. În aceeași rețea WLAN se întâmplă imediat, altfel la următoarea preluare a celuilalt dispozitiv de-al tău. Dispozitivul nou primește toate identitățile tale, contactele, grupurile și canalele tale și de la celălalt dispozitiv de-al tău cele mai noi 10 mesaje din fiecare conversație; istoricul mai vechi îl preiei în conversația respectivă cu „Preia istoricul complet".
 
-Când vine, va fi așa: toate dispozitivele au drepturi egale, nu există un dispozitiv principal. Un dispozitiv suplimentar îl configurezi cu cele 24 de cuvinte ale tale, iar unul dintre dispozitivele tale de până acum dă aprobarea. Maximum 5 dispozitive.
+Pe fiecare dintre dispozitivele tale apare apoi „Dispozitiv nou ‹Nume› s-a alăturat" cu „Exclude". Dacă nu ai fost tu, exclude-l imediat.
 
-Dacă introduci astăzi cele 24 de cuvinte pe un dispozitiv nou, te muți: identitatea este restabilită pe dispozitivul nou, iar dispozitivul tău de până acum o elimină apoi la el (vezi capitolul 12).
+Toate dispozitivele au drepturi egale, nu există un dispozitiv principal. Maximum 5 dispozitive. Dispozitivul tău de până acum rulează mereu în continuare -- cele 24 de cuvinte pe un dispozitiv nou nu opresc niciun altul.
 
-Pe mai multe dispozitive poți folosi astăzi identități diferite (capitolul 10).
+Dacă celălalt dispozitiv de-al tău rulează încă cu o versiune mai veche, îți spune asta dispozitivul nou: Actualizează mai întâi celălalt dispozitiv. Configurează un dispozitiv nou întotdeauna cu versiunea actuală.
+
+### Excluderea unui dispozitiv
+
+La „Gestionează dispozitivele" poți exclude orice dispozitiv. Ai două dispozitive, este de ajuns unul -- și cel nou: Așa excludezi un telefon pierdut de pe cel nou sau, invers, un dispozitiv nou, pe care l-ai configurat doar să-l încerci, de pe cel vechi. De la trei dispozitive în sus, mai multe trebuie să fie de acord. Dispozitivul exclus elimină identitățile tale la el, de îndată ce află de asta.
+
+Important: cine are cele 24 de cuvinte ale tale poate cu ele să-și configureze singur un dispozitiv -- și de atunci citește împreună cu tine. O vezi la „Dispozitiv nou s-a alăturat". Excluderea ajută împotriva asta doar puțin, căci cuvintele deschid și următorul tău pachet de recuperare; atunci mai ajută doar o identitate nouă.
 
 ### Rotirea cheilor identității
 
@@ -564,21 +631,25 @@ Dacă bănuiești că cineva a pus mâna pe cheile tale, poți genera chei noi l
 Când îți pierzi dispozitivul sau configurezi unul nou:
 
 1. Instalează Cleona pe dispozitivul nou.
-2. Alege la pornire „Restaurează".
+2. Alege la pornire „Am deja 24 de cuvinte".
 3. Introdu cele 24 de cuvinte ale tale.
 4. Cleona generează din ele toate identitățile tale -- cu aceleași chei ca înainte. Pentru contactele tale ești aceeași persoană.
 
+Dacă unul dintre dispozitivele tale de până acum mai trăiește, noul devine un dispozitiv suplimentar (capitolul 11). Dacă dispozitivul tău vechi este pierdut, noul arată „Așteaptă celălalt dispozitiv de-al tău" și oferă „Exclude celelalte dispozitive". Cu asta preia identitatea ta din pachetul de recuperare și exclude dispozitivele vechi.
+
 ### Ce revine -- și ce nu
 
-Identitatea ta stă în cele 24 de cuvinte, contactele tale și istoricul tău nu. Înapoi revine accesul tău la rețea prin **pachetul de recuperare**: dispozitivul tău depune un pachet mic, criptat, în rețea. Doar cele 24 de cuvinte ale tale îl pot găsi și deschide. În el stă ce are nevoie dispozitivul tău nou pentru a-ți reajunge contactele, și ce a stat între timp în rețea pentru tine. Pentru asta nu trebuie ca niciun contact să fie online.
+Identitatea ta stă în cele 24 de cuvinte, contactele tale și istoricul tău nu. Înapoi revine accesul tău la rețea prin **pachetul de recuperare**: dispozitivul tău depune un pachet mic, criptat, în rețea. Doar cele 24 de cuvinte ale tale îl pot găsi și deschide. În el stă ce are nevoie dispozitivul tău nou pentru a ajunge din nou la contactele tale, și ce a stat între timp în rețea pentru tine. Pentru asta nu trebuie ca niciun contact să fie online.
 
-O restabilire nu aduce înapoi istoricul de chat de până acum.
+Îți primești înapoi istoricul anterior al conversațiilor de la contactele tale: de îndată ce un contact devine din nou disponibil, îți trimite cele mai noi 10 mesaje din fiecare conversație pe care o aveți în comun, iar mesajele tale proprii apar din nou ca ale tale. Istoricul mai vechi îl preiei în conversația respectivă cu „Preia istoricul complet" -- Cleona îți arată în prealabil cât de mult este. Ceea ce un contact nu mai are el însuși nu îți poate da înapoi. Dacă mai trăiește unul dintre dispozitivele tale, primești istoricul de la el în loc de la contactele tale.
 
 Pachetul de recuperare trăiește 7 zile și este reînnoit de dispozitivul tău cât timp rulează; în setări vezi până când este valabil. Dacă niciunul dintre dispozitivele tale nu a rulat mai mult de 7 zile, pachetul a expirat. Atunci cele 24 de cuvinte îți restabilesc identitatea totuși, dar contactele trebuie să le reinvii; ce a stat între timp în rețea pentru tine este pierdut.
 
-### Restabilirea înseamnă mutare
+### Niciun dispozitiv nu se oprește de la sine
 
-Dacă dispozitivul tău de până acum constată mai târziu că identitatea a fost restabilită în altă parte, el o elimină la el -- împreună cu istoricul ei. De aceea: cine are cele 24 de cuvinte ale tale îți poate lua identitatea în felul acesta de pe dispozitivul tău. Până revin toate contactele, aplicația îți amintește de asta; cu „Finalizează și reînnoiește cheile" închei tu însuți/însăți restabilirea.
+Cele 24 de cuvinte nu opresc niciodată un alt dispozitiv. Un dispozitiv vechi se oprește abia când îl excluzi tu -- de pe unul dintre dispozitivele tale sau, dacă nu mai rulează niciunul altul, de pe cel nou („Exclude celelalte dispozitive"). Atunci dispozitivul tău nou primește chei noi, contactele tale află asta, iar dispozitivul vechi elimină identitățile tale la el, de îndată ce este din nou online.
+
+Un contact care în cele 7 zile de după nu a fost online nu vede la mesajele lui din această perioadă niciun semn de livrare și le poate trimite din nou.
 
 ### Ce nu poate restabili nimeni
 
@@ -649,7 +720,7 @@ La „Dispozitive" -> „Gestionează dispozitivele" vezi acest dispozitiv. Cupl
 Cleona nu are nevoie de setări de rețea ca să funcționeze. Există
 trei comutatoare de rețea:
 
-- **Redirecționare port pe router** (implicit: pornit). Cleona cere propriului tău router să deschidă o ușă pentru Cleona. Dacă reușește, dispozitivul tău este mai ușor de atins de alții și ajută rețeaua. Cleona vorbește doar cu routerul tău, nu cu internetul.
+- **Redirecționare port pe router** (implicit: pornit). Cleona cere propriului tău router să deschidă o ușă pentru Cleona. Dacă reușește, dispozitivul tău este mai ușor de atins de alții și ajută rețeaua. Cleona vorbește doar cu routerul tău, nu cu internetul. Dacă routerul tău refuză, în capitolul 2, la „Configurarea redirecționării portului", găsești ce poți face.
 - **Înregistrări publice de adresă** (implicit: pornit). Dacă dispozitivul tău are încă prea puțini vecini, caută în-un director public (Nostr) alte puncte de intrare, iar dacă el însuși este bine accesibil, se înregistrează acolo. Înregistrarea conține o adresă, niciun nume și niciun contact. Dacă îl oprești, dispozitivul tău găsește vecini doar prin invitații, rețeaua locală și vecinii pe care îi cunoaște deja.
 - **Mai puține pachete de camuflaj în Wi-Fi** (implicit: oprit). În Wi-Fi sau la cablu poți opri pachetele goale de camuflaj. Atunci este însă din nou vizibil când scrii. În datele mobile nu există acest comutator -- acolo Cleona trimite oricum doar un pachet de camuflaj pe minut.
 
@@ -764,6 +835,7 @@ Cleona poate fi actualizată pe diferite căi. Scopul este să poți primi actua
 1. Cleona adună automat în fundal bucățile unei actualizări noi și le asamblează.
 2. Abia când actualizarea este **completă** și **semnătura ei verificată**, Cleona ți-o oferă. Nu primești deci niciodată o actualizare pe jumătate sau neverificată.
 3. Când atingi „Instalează", instalarea pornește fără alte întrebări. Pe Android, sistemul își arată suplimentar dialogul de instalare.
+   Pe telefoanele Samsung, „Blocarea automată (Auto Blocker)" blochează instalarea cât timp este activată -- vezi „Instalarea aplicației" la capitolul 2.
 
 Versiunile mai vechi nu sunt oferite -- o actualizare merge mereu doar înainte. Dacă o versiune este atât de veche încât nu mai poate coopera cu rețeaua, Cleona indică asta clar și te roagă să actualizezi.
 

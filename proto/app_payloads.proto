@@ -68,17 +68,10 @@ enum AddressType {
   IPV6_SITE_LOCAL = 5;   // RFC 3879 fec0::/10 (deprecated)
 }
 // ── Contact Request ────────────────────────────────────────────────────
+// S438 (inventory W3 C6): `ContactRequestMsg` (the 3.x request body) had no
+// code user — first contact runs over the card (§15.2), and
+// MT_CONTACT_REQUEST has no receiving case (`cleona_service_receive.dart`).
 
-message ContactRequestMsg {
-  string display_name = 1;
-  bytes ed25519_public_key = 2;
-  bytes ml_dsa_public_key = 3;
-  bytes x25519_public_key = 4;
-  bytes ml_kem_public_key = 5;
-  string message = 6;
-  bytes profile_picture = 7;     // JPEG, max 64KB
-  string description = 8;
-}
 message ContactRequestResponse {
   bool accepted = 1;
   string rejection_reason = 2;
@@ -243,6 +236,15 @@ message ChannelRoleUpdate {
   bytes channel_id = 1;
   bytes target_id = 2;
   string new_role = 3;
+}
+// §16.3 "Directory" (S444 E-27): admin → owner of a public channel, once when
+// the sender becomes admin (MT_CHANNEL_ADMIN_PSEUDONYM). The owner takes it
+// only from a member that is admin in this channel and names it among "the
+// publisher pseudonyms of its admins (at most 16)" at the next renewal.
+message ChannelAdminPseudonym {
+  bytes channel_id = 1;
+  // The sender's role pseudonym (§16.5), 32 bytes Ed25519.
+  bytes pseudonym = 2;
 }
 message ChannelLeave {
   bytes channel_id = 1;
@@ -536,6 +538,17 @@ message CallInvite {
   // null cookie - eight zero bytes would be a cookie that anyone can
   // guess.
   bytes caller_d_cookie = 14;
+
+  // Which ML-KEM key of the callee `caller_kem_ciphertext` was encapsulated
+  // to: the first 4 B of SHA-256 over that public key (S442 V-1, owner E-13).
+  // The callee decapsulates with the key it names, current or previous
+  // (v4_2 §4.5.4 "Routine KEM rotation — retention of the previous keys").
+  // ML-KEM never reports a wrong key — it returns a pseudo-random secret
+  // (implicit rejection, FIPS 203) — so without this field a share sent to
+  // the key from before a rotation yields two different `call_key`s and a
+  // silent call. Empty: the sender is 4.2.8/4.2.9; the callee uses its
+  // current key, as those versions do.
+  bytes caller_kem_key_id = 15;
 }
 message CallAnswer {
   bytes call_id = 1;
@@ -572,6 +585,10 @@ message CallAnswer {
   // and on both sides at the same time.
   bytes callee_candidates = 6;
   bytes callee_d_cookie = 7;
+
+  // Which ML-KEM key of the caller `callee_kem_ciphertext` was encapsulated
+  // to — same form and reason as `CallInvite.caller_kem_key_id` (S442 V-1).
+  bytes callee_kem_key_id = 8;
 }
 message CallReject {
   bytes call_id = 1;
@@ -655,12 +672,8 @@ message CallMissed {
   bytes call_id = 1;
   bool is_video = 2;
 }
-message IceCandidate {
-  bytes call_id = 1;
-  string candidate = 2;
-  string sdp_mid = 3;
-  uint32 sdp_m_line_index = 4;
-}
+// S438: `IceCandidate` (WebRTC-style signalling, never sent; calls punch per
+// §17.3) deleted — no code user.
 message CallRejoin {
   bytes call_id = 1;
 }
@@ -785,17 +798,12 @@ message ModerationProofRecord {
   repeated JurorVerdictSig juror_sigs = 7;
   bytes eligibility_snapshot_hash = 8;
 }
-message CsamReporterQuorumProof {
-  bytes channel_id = 1;
-  repeated CsamReportSig reporter_sigs = 2;
-}
-message CsamReportSig {
-  bytes reporter_user_id = 1;
-  bytes sig_ed25519 = 2;
-  bytes sig_ml_dsa = 3;
-  bytes report_id = 4;
-  uint64 reported_at_ms = 5;
-}
+// Here stood `CsamReporterQuorumProof` with `CsamReportSig`, the quorum
+// proof of the 3.x CSAM stage 3. It was only ever built in memory and never
+// sent or stored (no message type, no field of another message). Removed in
+// S444 (§28.11 T-5 work item); the quorum proof of §16.6 is a moderation
+// object (`lib/core/moderation/csam_objects.dart`, type 3). Message names
+// are not wire numbers, so nothing needs reserving here.
 // ── DHT Channel Index ─────────────────────────────────────────────────
 
 message ChannelIndexEntryProto {
@@ -879,35 +887,9 @@ message ReactionHolder {
   bytes user_id = 1;
   string emoji = 2;                 // empty: the person holds none
 }
-// ── App-Level Chunking for Relay/S&F (V3.1.9) ───────────────────────
-
-message MediaChunk {
-  bytes transfer_id = 1;          // 16-Byte UUID, identifies the chunked transfer
-  uint32 chunk_index = 2;         // 0-based chunk index
-  uint32 total_chunks = 3;        // Total number of chunks
-  bytes chunk_data = 4;           // Chunk payload (piece of the original serialized envelope)
-  bytes original_recipient_id = 5; // Final recipient (32 bytes) for routing
-}
-// ── Two-Stage Media Stage-2 (V3) ────────────────────────────────────
-//
-// MEDIA_ANNOUNCE (Stage 1) carries metadata + thumbnail. The receiver
-// then asks for the actual content via MT_MEDIA_REQUEST (payload =
-// original messageId bytes). The sender splits the file into
-// MediaRequestChunk frames, each shipped as its own ApplicationFrame
-// (per-chunk KEM-encrypted via sendToUser), and finalises with a
-// MediaRequestComplete carrying the SHA-256 of the assembled bytes for
-// receiver-side integrity-check. Architecture §5.7 + §1797.
-message MediaRequestChunk {
-  bytes media_id     = 1;         // 16-byte messageId of the original MEDIA_ANNOUNCE
-  uint32 chunk_index = 2;         // 0-based chunk index
-  uint32 total_chunks = 3;        // Total number of chunks
-  bytes data         = 4;         // Chunk payload (≤32 KB after compression)
-}
-message MediaRequestComplete {
-  bytes media_id     = 1;         // 16-byte messageId of the original MEDIA_ANNOUNCE
-  bytes content_hash = 2;         // SHA-256 of the fully reassembled file
-  uint64 total_size  = 3;         // Total file size in bytes (sanity-check)
-}
+// S438 (inventory W3 C6): `MediaChunk` (3.x relay/S&F chunking) and the V3
+// media stage 2 (`MediaRequestChunk`, `MediaRequestComplete`) had no code
+// user; 4.2 carries media per §9.4. Deleted; text in the Git history.
 // ── Overlay Multicast Tree (Phase 3d) ─────────────────────────────────
 
 message CallRttPing {
@@ -1143,6 +1125,10 @@ message GroupCallSenderKey {
   // self-statement that EVERY authenticated cell of this kind makes anyway,
   // and the receive path already checks it against the outer identifier.
   repeated bytes joined_participants = 9;
+
+  // Which ML-KEM key of the recipient `d_kem_ciphertext` was encapsulated
+  // to — same form and reason as `CallInvite.caller_kem_key_id` (S442 V-1).
+  bytes d_kem_key_id = 10;
 }
 // ── In-Call Collaboration (§10.5) ───────────────────────────────────
 
@@ -1238,12 +1224,23 @@ enum TwinSyncType {
   TWIN_DEVICE_REVOKED = 11;
   ROTATION_APPROVAL_REQUEST = 12;   // §7.5: Primary → Linked: countersign this rotation
   ROTATION_APPROVAL_RESPONSE = 13;  // §7.5: Linked → Primary: Device-Sig countersig token
-  // 14/15 are RESERVED and are deliberately NOT used here: v4_2 §14.7
-  // assigns exactly these numbers to INVITE_LIST (14) and PREKEY_CONSUMED
-  // (15). They are not built in `lib/` yet. Whoever uses them here for
-  // something else makes the numbering of the architecture document and
-  // that of the wire permanently different.
-  reserved 14, 15;
+  // §14.7 Type 14, §15.3 "Revocation" (S449 G-4): the invitation list of
+  // the sending device — per invitation its identifier, expiry, class,
+  // label, `revoked` and the time of the change; no keys. Sent to each
+  // other own device when an invitation is issued or revoked, in answer to
+  // a list that differs in its revocations, and by a device that collected
+  // nothing for more than 7 days when it starts again. JSON payload
+  // (`lib/core/contact/invite_store.dart`, `cleona_service_invite_line.dart`).
+  // WIRE EXTENSION: an earlier 4.2 device skips the value (`_handleTwinSync`).
+  INVITE_LIST = 14;
+
+  // §14.7 Type 15, §14.3 "Decided: a shared stock" (D-155, U-0 P9b): the
+  // shared stock of one-time prekeys between the own devices — own batches
+  // with their secrets, capsules taken in, consumed keys and the public
+  // parts of peers' batches; JSON payload (`mycelium/lib/prekey_shared.dart`,
+  // `cleona_service_prekey_line.dart`). WIRE EXTENSION: an earlier 4.2
+  // device skips the value (`_handleTwinSync`) and so never sends one.
+  PREKEY_STOCK = 15;
 
   // §14.7 Type 16, §14.4 "Device side" (S414): the key package of ONE
   // remaining device at a lock-out or an Emergency Key Rotation, placed
@@ -1334,6 +1331,9 @@ message ReconcileFrame {
     // only between own devices, which are all of one 4.2 version that knows
     // it (D-108).
     ReconcileAttachment attachment = 8;
+    // §13.5.2 (D-147): a full calendar copy handed back after a recovery —
+    // outside the numbered packets of the answer.
+    ReconcileCalendar calendar = 9;
   }
 }
 
@@ -1408,6 +1408,33 @@ message ReconcileFetch {
   uint32 newest = 6;
   uint32 window = 7;    // packets the new device takes this round
   int64 since_ms = 8;   // SINCE: the moment of the requester's last collection (§8.2)
+  // §13.5.1 (D-147), on a SINCE fetch: the restore mark. The party answers
+  // with the head of each conversation in the pair's scope and its newest
+  // `newest` messages — its own and those of the requester it holds — or,
+  // with conv_ids named, the full history of those conversations. A 4.2.8 or
+  // 4.2.9 party does not read the field and answers as to §9.5.
+  bool restore = 9;
+  // §13.5.2 "The calendar": the three values of the requester's full
+  // calendar copy, each signed under its box key (§18.1.5).
+  repeated ReconcileCalendarAsk calendar = 10;
+}
+
+// §13.5.2: one value of the full calendar copy, asked back after a recovery.
+// signature: Ed25519 under box_pk over calendarSignatureInput(op: handout,
+// value, seq: 0, entries: [fetch_id]) — bound to this request.
+message ReconcileCalendarAsk {
+  bytes value = 1;
+  bytes box_pk = 2;
+  bytes signature = 3;
+}
+
+// §13.5.2: the full calendar copy a holder hands back with its answer —
+// every entry it holds under the value and the last sequence number.
+message ReconcileCalendar {
+  bytes fetch_id = 1;
+  bytes value = 2;
+  uint64 seq = 3;
+  repeated bytes entries = 4;  // sealed entries, as written (§18.1.5)
 }
 
 // §13.5.2 phase 3: the records, newest first.
@@ -1424,6 +1451,10 @@ message ReconcileDeliver {
   bool complete = 7;
   uint32 seq = 8;
   bool round_end = 9;
+  // §13.5.2 (answer to a restore request), first packet: per conversation
+  // of the scope the count and size of the history the party holds there —
+  // what the requester may ask for in full. conv_id empty: the pair's own.
+  repeated ReconcileChat heads = 10;
 }
 
 // §21.5.3, §9.5: how many of the party's own messages in one conversation of
@@ -1506,6 +1537,11 @@ message TwinSyncEnvelope {
   // `ownWhereWire`). Added after 4.2.3: an older device skips both.
   bytes neighbours = 7;
   bytes segment_addresses = 8;
+  // §14.7 (D-169): the depositing device's node identifier of the current
+  // run (16 bytes, §7.2), so that a sibling never chooses it as a holder of
+  // its own post box under whatever address it knows it (§8.2). Added after
+  // 4.2.9: an older device skips it and does not send it.
+  bytes node = 9;
 }
 message DeviceRecord {
   bytes device_id = 1;             // UUID (16 bytes), generated once on first launch
@@ -1623,21 +1659,34 @@ message CalendarDeleteMsg {
   bytes event_id = 1;              // UUID (16 bytes)
   int64 deleted_at = 2;            // Unix milliseconds
 }
-message FreeBusyRequestMsg {
-  int64 query_start = 1;           // Unix ms, start of the query window
-  int64 query_end = 2;             // Unix ms, end of the query window
-  bytes request_id = 3;            // UUID (16 bytes) for response correlation
+// §18.1.5 (S439): the calendar copy at contacts. The Free/Busy request and
+// response messages are removed with their types (194/195 reserved).
+enum CalendarCopyKind {
+  CC_FREE_BUSY = 0;                // readable by the contact (release given)
+  CC_FULL = 1;                     // sealed under calendar_key(i), unreadable
 }
-message FreeBusyResponseMsg {
-  bytes request_id = 1;            // UUID (16 bytes), correlates to request
-  repeated FreeBusyBlock blocks = 2;
+// MT_CALENDAR_COPY_WRITE. Every entry is one size: 1,024 B for the
+// Free/Busy copy, 1,064 B sealed for the full copy (calendar_copy.dart).
+message CalendarCopyWrite {
+  CalendarCopyKind kind = 1;
+  bool rewrite = 2;                // true: replaces the whole set held
+  repeated bytes entries = 3;
+  int64 written_at = 4;            // Unix ms, the "as of" of the copy
+  // Full copy only: the value it is held under, the box key that proves
+  // the owner, a rising sequence number and the box key's signature.
+  bytes value = 5;
+  bytes box_pk = 6;
+  uint64 seq = 7;
+  bytes signature = 8;
 }
-message FreeBusyBlock {
-  int64 start = 1;                 // Unix ms
-  int64 end = 2;                   // Unix ms
-  FreeBusyLevel level = 3;         // FULL or TIME_ONLY (HIDDEN events omitted entirely)
-  string title = 4;                // Only present if level == FULL
-  string location = 5;             // Only present if level == FULL
+// MT_CALENDAR_COPY_DELETE: the Free/Busy copy of the sender (release
+// withdrawn), or the full copy under value (holder replaced), signed.
+message CalendarCopyDelete {
+  CalendarCopyKind kind = 1;
+  bytes value = 2;
+  bytes box_pk = 3;
+  uint64 seq = 4;
+  bytes signature = 5;
 }
 // ── Polls & Voting (§24) ───────────────────────────────────────────────
 
@@ -1752,58 +1801,15 @@ message PollVoteRevokeMsg {
   repeated bytes ring_members = 4;
   int64 revoked_at = 5;
 }
-// ── Anonymous Vote Re-Broadcaster (§11.4.8) ──────────────────────────
-//
-// Voter bundles pre-encrypted per-recipient KEM blobs and sends them to
-// a random DHT peer R via InfrastructureFrame. R re-originates each entry
-// as a fresh APPLICATION_FRAME under its own device identity.
-message PollAnonSubmitEntry {
-  bytes  recipient_user_id    = 1;  // 32 bytes — who to deliver to
-  bytes  kem_blob             = 2;  // pre-encrypted PerMessageKemEnvelope (inner = de-attributed ApplicationFrame)
-  repeated bytes device_ids   = 3;  // cached recipient device IDs for routing
-}
-message PollAnonSubmitMsg {
-  bytes                        poll_id  = 1;
-  repeated PollAnonSubmitEntry entries  = 2;
-  uint64                       pow_nonce = 3;  // PoW over serialized bundle
-}
-message PollAnonSubmitAckMsg {
-  bytes  poll_id       = 1;
-  bool   accepted      = 2;
-  string reject_reason = 3;
-}
-// ── Linked-Device Delegation (§7.1 LD-1) ───────────────────────────────
-//
-// A DeviceDelegationCert authorizes a Linked Device to act for the user
-// identity with bounded capabilities. The cert is signed by the User-Key
-// (hybrid Ed25519 + ML-DSA) and carried inside the AuthManifest so
-// receivers can verify delegated Inner-Frame signatures.
-//
-// Security model: the Linked Device holds a per-device delegated Sig-Key
-// (derived via HKDF from the master seed, deterministic per device_id) +
-// the User-KEM-SK for message decryption. It does NOT hold the master
-// seed, the User-Sig-SK, or the ability to rotate/revoke.
-message DeviceDelegationCertProto {
-  bytes  device_id              = 1;  // 32 bytes — the delegated device
-  bytes  delegated_ed25519_pk   = 2;  // 32 bytes — per-device sig subkey
-  bytes  delegated_ml_dsa_pk    = 3;  // 1952 bytes — per-device PQ sig subkey
-  uint32 capabilities           = 4;  // bitmask (DeviceDelegationCapability)
-  uint64 issued_at_ms           = 5;  // when Primary issued this cert
-  uint64 max_valid_until_ms     = 6;  // dead-man-switch expiry (0 = no expiry)
-  bytes  user_ed25519_sig       = 7;  // User-Key sig over fields 1-6
-  bytes  user_ml_dsa_sig        = 8;  // User-Key PQ sig over fields 1-6
-}
-// Capabilities bitmask for DeviceDelegationCert. Primary-only ops (rotate,
-// revoke, pair, sign-manifest) are NOT representable — they require the
-// master seed which linked devices never hold.
-enum DeviceDelegationCapability {
-  DDC_UNSPECIFIED       = 0;
-  DDC_SEND_MESSAGES     = 1;  // sign ApplicationFrames with delegated key
-  DDC_MANAGE_CONTACTS   = 2;  // accept/reject contact requests
-  DDC_MANAGE_GROUPS     = 4;  // create groups, admin ops
-  DDC_MANAGE_CHANNELS   = 8;  // channel admin ops
-  DDC_ALL_STANDARD      = 15; // all non-primary capabilities
-}
+// S438 (inventory W3 C6): the V3 anonymous-vote re-broadcaster
+// (`PollAnonSubmitEntry`/`Msg`/`AckMsg`: bundle to a random DHT peer via
+// InfrastructureFrame) had no code user; 4.2 votes anonymously with the
+// linkable ring signature over MT_POLL_VOTE_ANONYMOUS (§18.4). Deleted.
+// S438 (inventory W3 C6, D-39 "no delegation certificate"): the 3.x
+// linked-device delegation (`DeviceDelegationCertProto`,
+// `DeviceDelegationCapability`) and its pairing flow (`DevicePairRequest`,
+// `DevicePairApprove`, further down until S438) had no code user. Deleted;
+// text in the Git history.
 // ── Payload type TEXT (new): explicit TextMessage instead of raw bytes ──────
 //
 // V2 packed text as raw UTF-8 into encrypted_payload. V3 wraps every
@@ -1829,40 +1835,6 @@ message TextMessage {
   // receiver-MUST-NOT-fetch invariant is what makes link previews
   // privacy-safe. Empty when the message has no URL or fetch failed.
   LinkPreview link_preview   = 5;
-}
-// ── Linked-Device Pairing (§7.1 LD-2) ──────────────────────────────────
-//
-// New pairing flow: the Primary does NOT transfer the master seed. Instead
-// it issues a DeviceDelegationCert + per-device sig keys + User-KEM-SK.
-// The entire payload is KEM-encrypted under the new device's ephemeral
-// X25519+ML-KEM PK from the signedPairToken.
-
-// New device → Primary: "I want to pair, here are my device keys"
-message DevicePairRequest {
-  bytes   device_ed25519_pk     = 1;  // 32B — new device's Device-Sig PK
-  bytes   device_ml_dsa_pk      = 2;  // 1952B — new device's Device-Sig PQ PK
-  bytes   pair_token_signature  = 3;  // proves possession of the pairToken
-  uint64  timestamp_ms          = 4;
-}
-// Primary → New device: delegation material (KEM-encrypted end-to-end)
-message DevicePairApprove {
-  // Delegated Sig keys (per-device, derived from seed via HKDF)
-  bytes  delegated_ed25519_pk   = 1;  // 32B
-  bytes  delegated_ed25519_sk   = 2;  // 64B (Ed25519 expanded secret)
-  bytes  delegated_ml_dsa_pk    = 3;  // 1952B
-  bytes  delegated_ml_dsa_sk    = 4;  // 4032B
-
-  // User-KEM secret keys (for decrypting incoming Per-Message-KEM)
-  bytes  user_x25519_sk         = 5;  // 32B
-  bytes  user_ml_kem_sk         = 6;  // 2400B
-
-  // The signed delegation certificate (to be embedded in AuthManifest)
-  DeviceDelegationCertProto delegation_cert = 7;
-
-  // Identity metadata for the linked device to display
-  bytes  user_id                = 8;  // 32B
-  string display_name           = 9;
-  bytes  profile_picture        = 10; // optional
 }
 // ── §7.5 Device Co-Authorization (Rotation Quorum) ────────────────────
 
@@ -2071,27 +2043,10 @@ message SystemChannelRecord {
   // It is part of the canonical bytes, so the self-signature covers it.
   repeated SysChanRotationLink rotation_chain = 13;
 }
-// Hourly anti-entropy Digest → Summary → Want → Push (§9.5.7 D1-S2),
-// piggy-backed on the channel-index gossip slot. BOOT-path
-// InfrastructureFrames (§2.3.5): HMAC + inner record self-signature.
-message SysChanDigest {
-  bytes  channel_id   = 1;
-  uint32 record_count = 2;
-  bytes  set_hash     = 3;  // XOR over all record fingerprints (16B) — order-independent
-}
-message SysChanSummary {
-  bytes channel_id            = 1;
-  repeated bytes fingerprints = 2;  // sender's full fingerprint set (16B each)
-}
-message SysChanWant {
-  bytes channel_id            = 1;
-  repeated bytes fingerprints = 2;  // records the sender wants pushed
-}
-message SysChanPush {
-  bytes channel_id       = 1;
-  repeated bytes records = 2;  // serialized SystemChannelRecord blobs
-  uint32 ttl             = 3;  // eager new-record flood: forward with ttl-1, dedup by fingerprint
-}
+// S438 (inventory W3 C6): the V3 anti-entropy of system channels
+// (`SysChanDigest`/`Summary`/`Want`/`Push`) had no code user; its message
+// types 230-233 are reserved in `transport.proto`. Deleted; text in the Git
+// history.
 
 // ── Groups and channels on the shared key (§16.2.5, S407 channel step 2) ──
 //
@@ -2165,6 +2120,13 @@ message SharedKeyPost {
   // owner's next post carries a list without it.
   repeated bytes keepers = 5;
   uint32 keepers_version = 6;
+  // §16.2.5 steps 1 and 5, §16.3 "Posting": in a public channel the post is
+  // signed by the author's certified author key alone (`signature`), and
+  // carries that key and its certificate under the generation public key —
+  // a reader knows no member and checks the post against these two. Empty
+  // in a group and a private channel (signed with the identity key).
+  bytes author_pk = 7;
+  bytes certificate = 8;
 }
 
 // §16.2.5 "Joining": the generation and step a membership update reports —

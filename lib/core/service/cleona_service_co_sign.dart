@@ -240,6 +240,24 @@ extension CleonaServiceCoSign on CleonaService {
     return false;
   }
 
+  /// Whether a lock-out of any identity of this device waits for its quorum
+  /// and [deviceIdHex] was not in the set when it began — then the device
+  /// set does not take it in (§14.4, D-109: "While a lock-out awaits its
+  /// quorum, the device set does not grow"). After the round, normal again.
+  bool coSignLockOutBarsDevice(String deviceIdHex) {
+    final p = myceliumMailbox;
+    final all = p == null ? [this] : servicesOnHost(p.host, this);
+    for (final s in all) {
+      final r = s.coSignRound;
+      if (r == null || !r.lockOut) continue;
+      if (r.lockOutDeviceId != deviceIdHex &&
+          !r.remaining.contains(deviceIdHex)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// The per-identity identifier of [r] (§4.1, D-106) — `H(Ed25519)` of the
   /// device signing key this identity's set names for it; `null` while the
   /// set names none.
@@ -559,6 +577,10 @@ extension CleonaServiceCoSign on CleonaService {
     final out = round.lockOutDeviceId!;
     final device = _devices[out];
     if (device != null) await _lockOutTakeEffect(device, round);
+    // §13.3.2 "locked-out devices" (S449 E-18/E-19): named for 1 year in the
+    // bundles, beginning with the one the rotation below lays at once — a
+    // device off longer than Type 11 lives learns it there (§13.3.4).
+    _recoveryLockedOutEnter(out);
     final ok = await _emergencyApply(round.keys,
         askPreviousDayValues: round.askPreviousDayValues,
         reason: KeyPackageReason.lockout,

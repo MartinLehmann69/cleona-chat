@@ -28,52 +28,6 @@ class CompressionType extends $pb.ProtobufEnum {
   const CompressionType._($core.int v, $core.String n) : super(v, n);
 }
 
-class NatType extends $pb.ProtobufEnum {
-  static const NatType NAT_UNKNOWN = NatType._(0, _omitEnumNames ? '' : 'NAT_UNKNOWN');
-  static const NatType NAT_PUBLIC = NatType._(1, _omitEnumNames ? '' : 'NAT_PUBLIC');
-  static const NatType NAT_FULL_CONE = NatType._(2, _omitEnumNames ? '' : 'NAT_FULL_CONE');
-  static const NatType NAT_SYMMETRIC = NatType._(3, _omitEnumNames ? '' : 'NAT_SYMMETRIC');
-
-  static const $core.List<NatType> values = <NatType> [
-    NAT_UNKNOWN,
-    NAT_PUBLIC,
-    NAT_FULL_CONE,
-    NAT_SYMMETRIC,
-  ];
-
-  static final $core.Map<$core.int, NatType> _byValue = $pb.ProtobufEnum.initByValue(values);
-  static NatType? valueOf($core.int value) => _byValue[value];
-
-  const NatType._($core.int v, $core.String n) : super(v, n);
-}
-
-class ConnectionTypeProto extends $pb.ProtobufEnum {
-  static const ConnectionTypeProto CT_LAN_SAME_SUBNET = ConnectionTypeProto._(0, _omitEnumNames ? '' : 'CT_LAN_SAME_SUBNET');
-  static const ConnectionTypeProto CT_LAN_OTHER_SUBNET = ConnectionTypeProto._(1, _omitEnumNames ? '' : 'CT_LAN_OTHER_SUBNET');
-  static const ConnectionTypeProto CT_WIFI_DIRECT = ConnectionTypeProto._(2, _omitEnumNames ? '' : 'CT_WIFI_DIRECT');
-  static const ConnectionTypeProto CT_PUBLIC_UDP = ConnectionTypeProto._(3, _omitEnumNames ? '' : 'CT_PUBLIC_UDP');
-  static const ConnectionTypeProto CT_HOLE_PUNCH = ConnectionTypeProto._(4, _omitEnumNames ? '' : 'CT_HOLE_PUNCH');
-  static const ConnectionTypeProto CT_RELAY = ConnectionTypeProto._(5, _omitEnumNames ? '' : 'CT_RELAY');
-  static const ConnectionTypeProto CT_MOBILE = ConnectionTypeProto._(6, _omitEnumNames ? '' : 'CT_MOBILE');
-  static const ConnectionTypeProto CT_MOBILE_RELAY = ConnectionTypeProto._(7, _omitEnumNames ? '' : 'CT_MOBILE_RELAY');
-
-  static const $core.List<ConnectionTypeProto> values = <ConnectionTypeProto> [
-    CT_LAN_SAME_SUBNET,
-    CT_LAN_OTHER_SUBNET,
-    CT_WIFI_DIRECT,
-    CT_PUBLIC_UDP,
-    CT_HOLE_PUNCH,
-    CT_RELAY,
-    CT_MOBILE,
-    CT_MOBILE_RELAY,
-  ];
-
-  static final $core.Map<$core.int, ConnectionTypeProto> _byValue = $pb.ProtobufEnum.initByValue(values);
-  static ConnectionTypeProto? valueOf($core.int value) => _byValue[value];
-
-  const ConnectionTypeProto._($core.int v, $core.String n) : super(v, n);
-}
-
 class PayloadType extends $pb.ProtobufEnum {
   static const PayloadType PAYLOAD_APPLICATION_FRAME = PayloadType._(0, _omitEnumNames ? '' : 'PAYLOAD_APPLICATION_FRAME');
   static const PayloadType PAYLOAD_ONION_LAYER = PayloadType._(1, _omitEnumNames ? '' : 'PAYLOAD_ONION_LAYER');
@@ -137,7 +91,6 @@ class MessageType extends $pb.ProtobufEnum {
   static const MessageType MT_MEDIA_ANNOUNCE = MessageType._(2, _omitEnumNames ? '' : 'MT_MEDIA_ANNOUNCE');
   static const MessageType MT_MEDIA_REQUEST = MessageType._(3, _omitEnumNames ? '' : 'MT_MEDIA_REQUEST');
   static const MessageType MT_MEDIA_CHUNK = MessageType._(4, _omitEnumNames ? '' : 'MT_MEDIA_CHUNK');
-  static const MessageType MT_MEDIA_COMPLETE = MessageType._(5, _omitEnumNames ? '' : 'MT_MEDIA_COMPLETE');
   static const MessageType MT_MEDIA_REJECT = MessageType._(6, _omitEnumNames ? '' : 'MT_MEDIA_REJECT');
   static const MessageType MT_REACTION = MessageType._(7, _omitEnumNames ? '' : 'MT_REACTION');
   static const MessageType MT_REPLY = MessageType._(8, _omitEnumNames ? '' : 'MT_REPLY');
@@ -169,10 +122,6 @@ class MessageType extends $pb.ProtobufEnum {
   static const MessageType MT_CHANNEL_INVITE = MessageType._(62, _omitEnumNames ? '' : 'MT_CHANNEL_INVITE');
   static const MessageType MT_CHANNEL_LEAVE = MessageType._(63, _omitEnumNames ? '' : 'MT_CHANNEL_LEAVE');
   static const MessageType MT_CHANNEL_ROLE_UPDATE = MessageType._(64, _omitEnumNames ? '' : 'MT_CHANNEL_ROLE_UPDATE');
-  static const MessageType MT_CHANNEL_BAD_BADGE_REPORT = MessageType._(65, _omitEnumNames ? '' : 'MT_CHANNEL_BAD_BADGE_REPORT');
-  static const MessageType MT_CHANNEL_JURY_VOTE = MessageType._(66, _omitEnumNames ? '' : 'MT_CHANNEL_JURY_VOTE');
-  static const MessageType MT_CHANNEL_MOD_DECISION = MessageType._(67, _omitEnumNames ? '' : 'MT_CHANNEL_MOD_DECISION');
-  static const MessageType MT_CHANNEL_SUBSCRIBE_PROBE = MessageType._(68, _omitEnumNames ? '' : 'MT_CHANNEL_SUBSCRIBE_PROBE');
   static const MessageType MT_CALL_MISSED = MessageType._(69, _omitEnumNames ? '' : 'MT_CALL_MISSED');
   static const MessageType MT_CALL_INVITE = MessageType._(70, _omitEnumNames ? '' : 'MT_CALL_INVITE');
   static const MessageType MT_CALL_ANSWER = MessageType._(71, _omitEnumNames ? '' : 'MT_CALL_ANSWER');
@@ -203,27 +152,8 @@ class MessageType extends $pb.ProtobufEnum {
   static const MessageType MT_SHARED_KEY = MessageType._(97, _omitEnumNames ? '' : 'MT_SHARED_KEY');
   static const MessageType MT_SHARED_KEY_AUTHOR = MessageType._(98, _omitEnumNames ? '' : 'MT_SHARED_KEY_AUTHOR');
   static const MessageType MT_GROUP_MEMBERS_CHANGE = MessageType._(99, _omitEnumNames ? '' : 'MT_GROUP_MEMBERS_CHANGE');
-  static const MessageType MT_DHT_PING = MessageType._(110, _omitEnumNames ? '' : 'MT_DHT_PING');
-  static const MessageType MT_DHT_PONG = MessageType._(111, _omitEnumNames ? '' : 'MT_DHT_PONG');
-  static const MessageType MT_DHT_FIND_NODE = MessageType._(112, _omitEnumNames ? '' : 'MT_DHT_FIND_NODE');
-  static const MessageType MT_DHT_FIND_NODE_RESPONSE = MessageType._(113, _omitEnumNames ? '' : 'MT_DHT_FIND_NODE_RESPONSE');
-  static const MessageType MT_DHT_STORE = MessageType._(114, _omitEnumNames ? '' : 'MT_DHT_STORE');
-  static const MessageType MT_DHT_STORE_RESPONSE = MessageType._(115, _omitEnumNames ? '' : 'MT_DHT_STORE_RESPONSE');
-  static const MessageType MT_DHT_FIND_VALUE = MessageType._(116, _omitEnumNames ? '' : 'MT_DHT_FIND_VALUE');
-  static const MessageType MT_DHT_FIND_VALUE_RESPONSE = MessageType._(117, _omitEnumNames ? '' : 'MT_DHT_FIND_VALUE_RESPONSE');
-  static const MessageType MT_FRAGMENT_STORE = MessageType._(120, _omitEnumNames ? '' : 'MT_FRAGMENT_STORE');
-  static const MessageType MT_FRAGMENT_STORE_ACK = MessageType._(121, _omitEnumNames ? '' : 'MT_FRAGMENT_STORE_ACK');
-  static const MessageType MT_FRAGMENT_RETRIEVE = MessageType._(122, _omitEnumNames ? '' : 'MT_FRAGMENT_RETRIEVE');
-  static const MessageType MT_FRAGMENT_RETRIEVE_RESPONSE = MessageType._(123, _omitEnumNames ? '' : 'MT_FRAGMENT_RETRIEVE_RESPONSE');
-  static const MessageType MT_FRAGMENT_DELETE = MessageType._(124, _omitEnumNames ? '' : 'MT_FRAGMENT_DELETE');
   static const MessageType MT_CHAT_CONFIG_UPDATE = MessageType._(140, _omitEnumNames ? '' : 'MT_CHAT_CONFIG_UPDATE');
   static const MessageType MT_CHAT_CONFIG_RESPONSE = MessageType._(141, _omitEnumNames ? '' : 'MT_CHAT_CONFIG_RESPONSE');
-  static const MessageType MT_IDENTITY_AUTH_PUBLISH = MessageType._(170, _omitEnumNames ? '' : 'MT_IDENTITY_AUTH_PUBLISH');
-  static const MessageType MT_IDENTITY_AUTH_RETRIEVE = MessageType._(171, _omitEnumNames ? '' : 'MT_IDENTITY_AUTH_RETRIEVE');
-  static const MessageType MT_IDENTITY_AUTH_RESPONSE = MessageType._(172, _omitEnumNames ? '' : 'MT_IDENTITY_AUTH_RESPONSE');
-  static const MessageType MT_IDENTITY_LIVE_PUBLISH = MessageType._(173, _omitEnumNames ? '' : 'MT_IDENTITY_LIVE_PUBLISH');
-  static const MessageType MT_IDENTITY_LIVE_RETRIEVE = MessageType._(174, _omitEnumNames ? '' : 'MT_IDENTITY_LIVE_RETRIEVE');
-  static const MessageType MT_IDENTITY_LIVE_RESPONSE = MessageType._(175, _omitEnumNames ? '' : 'MT_IDENTITY_LIVE_RESPONSE');
   static const MessageType MT_TWIN_SYNC = MessageType._(180, _omitEnumNames ? '' : 'MT_TWIN_SYNC');
   static const MessageType MT_DEVICE_REVOCATION = MessageType._(183, _omitEnumNames ? '' : 'MT_DEVICE_REVOCATION');
   static const MessageType MT_ROTATION_REJECTION_ALERT = MessageType._(184, _omitEnumNames ? '' : 'MT_ROTATION_REJECTION_ALERT');
@@ -232,8 +162,8 @@ class MessageType extends $pb.ProtobufEnum {
   static const MessageType MT_CALENDAR_RSVP = MessageType._(191, _omitEnumNames ? '' : 'MT_CALENDAR_RSVP');
   static const MessageType MT_CALENDAR_UPDATE = MessageType._(192, _omitEnumNames ? '' : 'MT_CALENDAR_UPDATE');
   static const MessageType MT_CALENDAR_DELETE = MessageType._(193, _omitEnumNames ? '' : 'MT_CALENDAR_DELETE');
-  static const MessageType MT_FREE_BUSY_REQUEST = MessageType._(194, _omitEnumNames ? '' : 'MT_FREE_BUSY_REQUEST');
-  static const MessageType MT_FREE_BUSY_RESPONSE = MessageType._(195, _omitEnumNames ? '' : 'MT_FREE_BUSY_RESPONSE');
+  static const MessageType MT_CALENDAR_COPY_WRITE = MessageType._(196, _omitEnumNames ? '' : 'MT_CALENDAR_COPY_WRITE');
+  static const MessageType MT_CALENDAR_COPY_DELETE = MessageType._(197, _omitEnumNames ? '' : 'MT_CALENDAR_COPY_DELETE');
   static const MessageType MT_POLL_CREATE = MessageType._(200, _omitEnumNames ? '' : 'MT_POLL_CREATE');
   static const MessageType MT_POLL_VOTE = MessageType._(201, _omitEnumNames ? '' : 'MT_POLL_VOTE');
   static const MessageType MT_POLL_VOTE_ANONYMOUS = MessageType._(202, _omitEnumNames ? '' : 'MT_POLL_VOTE_ANONYMOUS');
@@ -247,6 +177,7 @@ class MessageType extends $pb.ProtobufEnum {
   static const MessageType MT_SCREEN_SHARE_FRAME = MessageType._(214, _omitEnumNames ? '' : 'MT_SCREEN_SHARE_FRAME');
   static const MessageType MT_CALL_CHAT = MessageType._(215, _omitEnumNames ? '' : 'MT_CALL_CHAT');
   static const MessageType MT_REMOTE_CONTROL_INPUT = MessageType._(216, _omitEnumNames ? '' : 'MT_REMOTE_CONTROL_INPUT');
+  static const MessageType MT_CHANNEL_ADMIN_PSEUDONYM = MessageType._(217, _omitEnumNames ? '' : 'MT_CHANNEL_ADMIN_PSEUDONYM');
 
   static const $core.List<MessageType> values = <MessageType> [
     MT_TEXT,
@@ -254,7 +185,6 @@ class MessageType extends $pb.ProtobufEnum {
     MT_MEDIA_ANNOUNCE,
     MT_MEDIA_REQUEST,
     MT_MEDIA_CHUNK,
-    MT_MEDIA_COMPLETE,
     MT_MEDIA_REJECT,
     MT_REACTION,
     MT_REPLY,
@@ -286,10 +216,6 @@ class MessageType extends $pb.ProtobufEnum {
     MT_CHANNEL_INVITE,
     MT_CHANNEL_LEAVE,
     MT_CHANNEL_ROLE_UPDATE,
-    MT_CHANNEL_BAD_BADGE_REPORT,
-    MT_CHANNEL_JURY_VOTE,
-    MT_CHANNEL_MOD_DECISION,
-    MT_CHANNEL_SUBSCRIBE_PROBE,
     MT_CALL_MISSED,
     MT_CALL_INVITE,
     MT_CALL_ANSWER,
@@ -320,27 +246,8 @@ class MessageType extends $pb.ProtobufEnum {
     MT_SHARED_KEY,
     MT_SHARED_KEY_AUTHOR,
     MT_GROUP_MEMBERS_CHANGE,
-    MT_DHT_PING,
-    MT_DHT_PONG,
-    MT_DHT_FIND_NODE,
-    MT_DHT_FIND_NODE_RESPONSE,
-    MT_DHT_STORE,
-    MT_DHT_STORE_RESPONSE,
-    MT_DHT_FIND_VALUE,
-    MT_DHT_FIND_VALUE_RESPONSE,
-    MT_FRAGMENT_STORE,
-    MT_FRAGMENT_STORE_ACK,
-    MT_FRAGMENT_RETRIEVE,
-    MT_FRAGMENT_RETRIEVE_RESPONSE,
-    MT_FRAGMENT_DELETE,
     MT_CHAT_CONFIG_UPDATE,
     MT_CHAT_CONFIG_RESPONSE,
-    MT_IDENTITY_AUTH_PUBLISH,
-    MT_IDENTITY_AUTH_RETRIEVE,
-    MT_IDENTITY_AUTH_RESPONSE,
-    MT_IDENTITY_LIVE_PUBLISH,
-    MT_IDENTITY_LIVE_RETRIEVE,
-    MT_IDENTITY_LIVE_RESPONSE,
     MT_TWIN_SYNC,
     MT_DEVICE_REVOCATION,
     MT_ROTATION_REJECTION_ALERT,
@@ -349,8 +256,8 @@ class MessageType extends $pb.ProtobufEnum {
     MT_CALENDAR_RSVP,
     MT_CALENDAR_UPDATE,
     MT_CALENDAR_DELETE,
-    MT_FREE_BUSY_REQUEST,
-    MT_FREE_BUSY_RESPONSE,
+    MT_CALENDAR_COPY_WRITE,
+    MT_CALENDAR_COPY_DELETE,
     MT_POLL_CREATE,
     MT_POLL_VOTE,
     MT_POLL_VOTE_ANONYMOUS,
@@ -364,6 +271,7 @@ class MessageType extends $pb.ProtobufEnum {
     MT_SCREEN_SHARE_FRAME,
     MT_CALL_CHAT,
     MT_REMOTE_CONTROL_INPUT,
+    MT_CHANNEL_ADMIN_PSEUDONYM,
   ];
 
   static final $core.Map<$core.int, MessageType> _byValue = $pb.ProtobufEnum.initByValue(values);

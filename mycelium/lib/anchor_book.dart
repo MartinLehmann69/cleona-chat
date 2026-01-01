@@ -80,8 +80,12 @@ class _NoBook implements AnchorBook {
 ///
 /// [chainAllowed] is `false` where no chain can travel (a group message):
 /// then only 1 and the unrotated half of 3 apply.
+///
+/// [adopt] `false` (a tagged envelope from a sender that has shown the bit
+/// for signed key changes, D-161): in case 4 the held address stays and is
+/// returned — the tag proves the message, never a key (§4.4.3).
 Address senderAccept(AnchorBook book, Address claimed,
-    {bool chainAllowed = true}) {
+    {bool chainAllowed = true, bool adopt = true}) {
   final held = book.held(claimed.identifier);
   if (held != null) {
     if (held.sameKeys(claimed)) return claimed;
@@ -101,6 +105,7 @@ Address senderAccept(AnchorBook book, Address claimed,
     book.fork(held, claimed);
     throw EnvelopeBroken('fork');
   }
+  if (!adopt) return held;
   book.adopt(claimed);
   return claimed;
 }

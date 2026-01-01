@@ -1,0 +1,29 @@
+libsmb2 — vendored copy for Cleona (media archive over SMB2/3 on Android and iOS)
+
+Upstream:  https://github.com/sahlberg/libsmb2
+Tag:       libsmb2-7.0.0
+Commit:    62a861a043fadb69ee375464efb17e94099f8f76 (2026-11-19, "New version 7.0.0")
+Licence:   GNU Lesser General Public License, version 2.1 or later
+           (COPYING, LICENCE-LGPL-2.1.txt in this directory). The lib/ and
+           include/ directories copied here are all LGPL-2.1+; the BSD parts of
+           upstream (libdcerpc/, examples/) are NOT copied.
+
+What is copied (unchanged, byte for byte from the tag above):
+  COPYING, LICENCE-LGPL-2.1.txt, README
+  include/smb2/*.h, include/libsmb2-private.h, include/portable-endian.h,
+  include/slist.h, include/asprintf.h
+  lib/*.c, lib/*.h, lib/libsmb2.syms
+  cmake/config.h.cmake
+  (lib/CMakeLists.txt, lib/Makefile.*, and the console/embedded ports
+   lib/ps2/, lib/dreamcast/ are not copied: Cleona builds the library with its
+   own native/cleona_smb/cmake/CMakeLists.txt.)
+
+Nothing in this directory is modified. To update: check out the next tag with
+the same file list, update the tag/commit above, rebuild with
+scripts/build-android-libs.sh smb2 (both ABIs) and scripts/build-ios-libs.sh smb2.
+
+Relinking (LGPL-2.1 section 6): the library is shipped as its own dynamic
+library (Android: lib/<abi>/libsmb2.so in the APK; iOS: smb2.framework,
+dynamic), loaded by name at run time by lib/core/archive/smb2_ffi.dart. A user
+can rebuild it from this source with the build scripts named above and
+replace the file.

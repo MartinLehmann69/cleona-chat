@@ -83,6 +83,8 @@ const TwinSyncType$json = {
     {'1': 'TWIN_DEVICE_REVOKED', '2': 11},
     {'1': 'ROTATION_APPROVAL_REQUEST', '2': 12},
     {'1': 'ROTATION_APPROVAL_RESPONSE', '2': 13},
+    {'1': 'INVITE_LIST', '2': 14},
+    {'1': 'PREKEY_STOCK', '2': 15},
     {'1': 'DEVICE_SET_CHANGED', '2': 16},
     {'1': 'TWIN_IDENTITY_DELETED', '2': 17},
     {'1': 'DELIVERY_MIRROR', '2': 18},
@@ -91,10 +93,6 @@ const TwinSyncType$json = {
     {'1': 'GROUP_LEFT', '2': 21},
     {'1': 'CHANNEL_JOINED', '2': 22},
     {'1': 'IDENTITY_SET', '2': 23},
-  ],
-  '4': [
-    {'1': 14, '2': 14},
-    {'1': 15, '2': 15},
   ],
 };
 
@@ -105,10 +103,11 @@ final $typed_data.Uint8List twinSyncTypeDescriptor = $convert.base64Decode(
     'EAQSFQoRVFdJTl9SRUFEX1JFQ0VJUFQQBRIRCg1HUk9VUF9DUkVBVEVEEAYSEwoPUFJPRklMRV'
     '9DSEFOR0VEEAcSFAoQU0VUVElOR1NfQ0hBTkdFRBAIEhMKD0RFVklDRV9BTk5PVU5DRRAJEhIK'
     'DkRFVklDRV9SRU5BTUVEEAoSFwoTVFdJTl9ERVZJQ0VfUkVWT0tFRBALEh0KGVJPVEFUSU9OX0'
-    'FQUFJPVkFMX1JFUVVFU1QQDBIeChpST1RBVElPTl9BUFBST1ZBTF9SRVNQT05TRRANEhYKEkRF'
-    'VklDRV9TRVRfQ0hBTkdFRBAQEhkKFVRXSU5fSURFTlRJVFlfREVMRVRFRBAREhMKD0RFTElWRV'
-    'JZX01JUlJPUhASEg8KC0tFTV9ST1RBVEVEEBMSDQoJUkVDT05DSUxFEBQSDgoKR1JPVVBfTEVG'
-    'VBAVEhIKDkNIQU5ORUxfSk9JTkVEEBYSEAoMSURFTlRJVFlfU0VUEBciBAgOEA4iBAgPEA8=');
+    'FQUFJPVkFMX1JFUVVFU1QQDBIeChpST1RBVElPTl9BUFBST1ZBTF9SRVNQT05TRRANEg8KC0lO'
+    'VklURV9MSVNUEA4SEAoMUFJFS0VZX1NUT0NLEA8SFgoSREVWSUNFX1NFVF9DSEFOR0VEEBASGQ'
+    'oVVFdJTl9JREVOVElUWV9ERUxFVEVEEBESEwoPREVMSVZFUllfTUlSUk9SEBISDwoLS0VNX1JP'
+    'VEFURUQQExINCglSRUNPTkNJTEUQFBIOCgpHUk9VUF9MRUZUEBUSEgoOQ0hBTk5FTF9KT0lORU'
+    'QQFhIQCgxJREVOVElUWV9TRVQQFw==');
 
 @$core.Deprecated('Use devicePlatformDescriptor instead')
 const DevicePlatform$json = {
@@ -177,6 +176,19 @@ final $typed_data.Uint8List rsvpStatusDescriptor = $convert.base64Decode(
     'CgpSc3ZwU3RhdHVzEhEKDVJTVlBfQUNDRVBURUQQABIRCg1SU1ZQX0RFQ0xJTkVEEAESEgoOUl'
     'NWUF9URU5UQVRJVkUQAhIZChVSU1ZQX1BST1BPU0VfTkVXX1RJTUUQAw==');
 
+@$core.Deprecated('Use calendarCopyKindDescriptor instead')
+const CalendarCopyKind$json = {
+  '1': 'CalendarCopyKind',
+  '2': [
+    {'1': 'CC_FREE_BUSY', '2': 0},
+    {'1': 'CC_FULL', '2': 1},
+  ],
+};
+
+/// Descriptor for `CalendarCopyKind`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List calendarCopyKindDescriptor = $convert.base64Decode(
+    'ChBDYWxlbmRhckNvcHlLaW5kEhAKDENDX0ZSRUVfQlVTWRAAEgsKB0NDX0ZVTEwQAQ==');
+
 @$core.Deprecated('Use pollTypeDescriptor instead')
 const PollType$json = {
   '1': 'PollType',
@@ -228,26 +240,6 @@ const DateAvailability$json = {
 final $typed_data.Uint8List dateAvailabilityDescriptor = $convert.base64Decode(
     'ChBEYXRlQXZhaWxhYmlsaXR5EhIKDkRBVEVfQVZBSUxfWUVTEAASEQoNREFURV9BVkFJTF9OTx'
     'ABEhQKEERBVEVfQVZBSUxfTUFZQkUQAg==');
-
-@$core.Deprecated('Use deviceDelegationCapabilityDescriptor instead')
-const DeviceDelegationCapability$json = {
-  '1': 'DeviceDelegationCapability',
-  '2': [
-    {'1': 'DDC_UNSPECIFIED', '2': 0},
-    {'1': 'DDC_SEND_MESSAGES', '2': 1},
-    {'1': 'DDC_MANAGE_CONTACTS', '2': 2},
-    {'1': 'DDC_MANAGE_GROUPS', '2': 4},
-    {'1': 'DDC_MANAGE_CHANNELS', '2': 8},
-    {'1': 'DDC_ALL_STANDARD', '2': 15},
-  ],
-};
-
-/// Descriptor for `DeviceDelegationCapability`. Decode as a `google.protobuf.EnumDescriptorProto`.
-final $typed_data.Uint8List deviceDelegationCapabilityDescriptor = $convert.base64Decode(
-    'ChpEZXZpY2VEZWxlZ2F0aW9uQ2FwYWJpbGl0eRITCg9ERENfVU5TUEVDSUZJRUQQABIVChFERE'
-    'NfU0VORF9NRVNTQUdFUxABEhcKE0REQ19NQU5BR0VfQ09OVEFDVFMQAhIVChFERENfTUFOQUdF'
-    'X0dST1VQUxAEEhcKE0REQ19NQU5BR0VfQ0hBTk5FTFMQCBIUChBERENfQUxMX1NUQU5EQVJEEA'
-    '8=');
 
 @$core.Deprecated('Use approvalKindDescriptor instead')
 const ApprovalKind$json = {
@@ -359,30 +351,6 @@ final $typed_data.Uint8List peerAddressProtoDescriptor = $convert.base64Decode(
     'FAoFc2NvcmUYBCABKAFSBXNjb3JlEiEKDGxhc3Rfc3VjY2VzcxgFIAEoBFILbGFzdFN1Y2Nlc3'
     'MSIQoMbGFzdF9hdHRlbXB0GAYgASgEUgtsYXN0QXR0ZW1wdBIjCg1zdWNjZXNzX2NvdW50GAcg'
     'ASgNUgxzdWNjZXNzQ291bnQSHQoKZmFpbF9jb3VudBgIIAEoDVIJZmFpbENvdW50');
-
-@$core.Deprecated('Use contactRequestMsgDescriptor instead')
-const ContactRequestMsg$json = {
-  '1': 'ContactRequestMsg',
-  '2': [
-    {'1': 'display_name', '3': 1, '4': 1, '5': 9, '10': 'displayName'},
-    {'1': 'ed25519_public_key', '3': 2, '4': 1, '5': 12, '10': 'ed25519PublicKey'},
-    {'1': 'ml_dsa_public_key', '3': 3, '4': 1, '5': 12, '10': 'mlDsaPublicKey'},
-    {'1': 'x25519_public_key', '3': 4, '4': 1, '5': 12, '10': 'x25519PublicKey'},
-    {'1': 'ml_kem_public_key', '3': 5, '4': 1, '5': 12, '10': 'mlKemPublicKey'},
-    {'1': 'message', '3': 6, '4': 1, '5': 9, '10': 'message'},
-    {'1': 'profile_picture', '3': 7, '4': 1, '5': 12, '10': 'profilePicture'},
-    {'1': 'description', '3': 8, '4': 1, '5': 9, '10': 'description'},
-  ],
-};
-
-/// Descriptor for `ContactRequestMsg`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List contactRequestMsgDescriptor = $convert.base64Decode(
-    'ChFDb250YWN0UmVxdWVzdE1zZxIhCgxkaXNwbGF5X25hbWUYASABKAlSC2Rpc3BsYXlOYW1lEi'
-    'wKEmVkMjU1MTlfcHVibGljX2tleRgCIAEoDFIQZWQyNTUxOVB1YmxpY0tleRIpChFtbF9kc2Ff'
-    'cHVibGljX2tleRgDIAEoDFIObWxEc2FQdWJsaWNLZXkSKgoReDI1NTE5X3B1YmxpY19rZXkYBC'
-    'ABKAxSD3gyNTUxOVB1YmxpY0tleRIpChFtbF9rZW1fcHVibGljX2tleRgFIAEoDFIObWxLZW1Q'
-    'dWJsaWNLZXkSGAoHbWVzc2FnZRgGIAEoCVIHbWVzc2FnZRInCg9wcm9maWxlX3BpY3R1cmUYBy'
-    'ABKAxSDnByb2ZpbGVQaWN0dXJlEiAKC2Rlc2NyaXB0aW9uGAggASgJUgtkZXNjcmlwdGlvbg==');
 
 @$core.Deprecated('Use contactRequestResponseDescriptor instead')
 const ContactRequestResponse$json = {
@@ -684,6 +652,20 @@ final $typed_data.Uint8List channelRoleUpdateDescriptor = $convert.base64Decode(
     'ChFDaGFubmVsUm9sZVVwZGF0ZRIdCgpjaGFubmVsX2lkGAEgASgMUgljaGFubmVsSWQSGwoJdG'
     'FyZ2V0X2lkGAIgASgMUgh0YXJnZXRJZBIZCghuZXdfcm9sZRgDIAEoCVIHbmV3Um9sZQ==');
 
+@$core.Deprecated('Use channelAdminPseudonymDescriptor instead')
+const ChannelAdminPseudonym$json = {
+  '1': 'ChannelAdminPseudonym',
+  '2': [
+    {'1': 'channel_id', '3': 1, '4': 1, '5': 12, '10': 'channelId'},
+    {'1': 'pseudonym', '3': 2, '4': 1, '5': 12, '10': 'pseudonym'},
+  ],
+};
+
+/// Descriptor for `ChannelAdminPseudonym`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List channelAdminPseudonymDescriptor = $convert.base64Decode(
+    'ChVDaGFubmVsQWRtaW5Qc2V1ZG9ueW0SHQoKY2hhbm5lbF9pZBgBIAEoDFIJY2hhbm5lbElkEh'
+    'wKCXBzZXVkb255bRgCIAEoDFIJcHNldWRvbnlt');
+
 @$core.Deprecated('Use channelLeaveDescriptor instead')
 const ChannelLeave$json = {
   '1': 'ChannelLeave',
@@ -840,6 +822,7 @@ const CallInvite$json = {
     {'1': 'caller_video_format_max', '3': 12, '4': 1, '5': 13, '10': 'callerVideoFormatMax'},
     {'1': 'caller_candidates', '3': 13, '4': 1, '5': 12, '10': 'callerCandidates'},
     {'1': 'caller_d_cookie', '3': 14, '4': 1, '5': 12, '10': 'callerDCookie'},
+    {'1': 'caller_kem_key_id', '3': 15, '4': 1, '5': 12, '10': 'callerKemKeyId'},
   ],
   '9': [
     {'1': 7, '2': 8},
@@ -858,7 +841,8 @@ final $typed_data.Uint8List callInviteDescriptor = $convert.base64Decode(
     '1heBI1ChdjYWxsZXJfdmlkZW9fZm9ybWF0X21pbhgLIAEoDVIUY2FsbGVyVmlkZW9Gb3JtYXRN'
     'aW4SNQoXY2FsbGVyX3ZpZGVvX2Zvcm1hdF9tYXgYDCABKA1SFGNhbGxlclZpZGVvRm9ybWF0TW'
     'F4EisKEWNhbGxlcl9jYW5kaWRhdGVzGA0gASgMUhBjYWxsZXJDYW5kaWRhdGVzEiYKD2NhbGxl'
-    'cl9kX2Nvb2tpZRgOIAEoDFINY2FsbGVyRENvb2tpZUoECAcQCA==');
+    'cl9kX2Nvb2tpZRgOIAEoDFINY2FsbGVyRENvb2tpZRIpChFjYWxsZXJfa2VtX2tleV9pZBgPIA'
+    'EoDFIOY2FsbGVyS2VtS2V5SWRKBAgHEAg=');
 
 @$core.Deprecated('Use callAnswerDescriptor instead')
 const CallAnswer$json = {
@@ -871,6 +855,7 @@ const CallAnswer$json = {
     {'1': 'selected_video_format', '3': 5, '4': 1, '5': 13, '10': 'selectedVideoFormat'},
     {'1': 'callee_candidates', '3': 6, '4': 1, '5': 12, '10': 'calleeCandidates'},
     {'1': 'callee_d_cookie', '3': 7, '4': 1, '5': 12, '10': 'calleeDCookie'},
+    {'1': 'callee_kem_key_id', '3': 8, '4': 1, '5': 12, '10': 'calleeKemKeyId'},
   ],
 };
 
@@ -881,7 +866,8 @@ final $typed_data.Uint8List callAnswerDescriptor = $convert.base64Decode(
     'GAMgASgMUhNjYWxsZWVLZW1DaXBoZXJ0ZXh0EjIKFXNlbGVjdGVkX2F1ZGlvX2Zvcm1hdBgEIA'
     'EoDVITc2VsZWN0ZWRBdWRpb0Zvcm1hdBIyChVzZWxlY3RlZF92aWRlb19mb3JtYXQYBSABKA1S'
     'E3NlbGVjdGVkVmlkZW9Gb3JtYXQSKwoRY2FsbGVlX2NhbmRpZGF0ZXMYBiABKAxSEGNhbGxlZU'
-    'NhbmRpZGF0ZXMSJgoPY2FsbGVlX2RfY29va2llGAcgASgMUg1jYWxsZWVEQ29va2ll');
+    'NhbmRpZGF0ZXMSJgoPY2FsbGVlX2RfY29va2llGAcgASgMUg1jYWxsZWVEQ29va2llEikKEWNh'
+    'bGxlZV9rZW1fa2V5X2lkGAggASgMUg5jYWxsZWVLZW1LZXlJZA==');
 
 @$core.Deprecated('Use callRejectDescriptor instead')
 const CallReject$json = {
@@ -950,23 +936,6 @@ const CallMissed$json = {
 final $typed_data.Uint8List callMissedDescriptor = $convert.base64Decode(
     'CgpDYWxsTWlzc2VkEhcKB2NhbGxfaWQYASABKAxSBmNhbGxJZBIZCghpc192aWRlbxgCIAEoCF'
     'IHaXNWaWRlbw==');
-
-@$core.Deprecated('Use iceCandidateDescriptor instead')
-const IceCandidate$json = {
-  '1': 'IceCandidate',
-  '2': [
-    {'1': 'call_id', '3': 1, '4': 1, '5': 12, '10': 'callId'},
-    {'1': 'candidate', '3': 2, '4': 1, '5': 9, '10': 'candidate'},
-    {'1': 'sdp_mid', '3': 3, '4': 1, '5': 9, '10': 'sdpMid'},
-    {'1': 'sdp_m_line_index', '3': 4, '4': 1, '5': 13, '10': 'sdpMLineIndex'},
-  ],
-};
-
-/// Descriptor for `IceCandidate`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List iceCandidateDescriptor = $convert.base64Decode(
-    'CgxJY2VDYW5kaWRhdGUSFwoHY2FsbF9pZBgBIAEoDFIGY2FsbElkEhwKCWNhbmRpZGF0ZRgCIA'
-    'EoCVIJY2FuZGlkYXRlEhcKB3NkcF9taWQYAyABKAlSBnNkcE1pZBInChBzZHBfbV9saW5lX2lu'
-    'ZGV4GAQgASgNUg1zZHBNTGluZUluZGV4');
 
 @$core.Deprecated('Use callRejoinDescriptor instead')
 const CallRejoin$json = {
@@ -1217,40 +1186,6 @@ final $typed_data.Uint8List moderationProofRecordDescriptor = $convert.base64Dec
     'MhcuY2xlb25hLkp1cm9yVmVyZGljdFNpZ1IJanVyb3JTaWdzEjoKGWVsaWdpYmlsaXR5X3NuYX'
     'BzaG90X2hhc2gYCCABKAxSF2VsaWdpYmlsaXR5U25hcHNob3RIYXNo');
 
-@$core.Deprecated('Use csamReporterQuorumProofDescriptor instead')
-const CsamReporterQuorumProof$json = {
-  '1': 'CsamReporterQuorumProof',
-  '2': [
-    {'1': 'channel_id', '3': 1, '4': 1, '5': 12, '10': 'channelId'},
-    {'1': 'reporter_sigs', '3': 2, '4': 3, '5': 11, '6': '.cleona.CsamReportSig', '10': 'reporterSigs'},
-  ],
-};
-
-/// Descriptor for `CsamReporterQuorumProof`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List csamReporterQuorumProofDescriptor = $convert.base64Decode(
-    'ChdDc2FtUmVwb3J0ZXJRdW9ydW1Qcm9vZhIdCgpjaGFubmVsX2lkGAEgASgMUgljaGFubmVsSW'
-    'QSOgoNcmVwb3J0ZXJfc2lncxgCIAMoCzIVLmNsZW9uYS5Dc2FtUmVwb3J0U2lnUgxyZXBvcnRl'
-    'clNpZ3M=');
-
-@$core.Deprecated('Use csamReportSigDescriptor instead')
-const CsamReportSig$json = {
-  '1': 'CsamReportSig',
-  '2': [
-    {'1': 'reporter_user_id', '3': 1, '4': 1, '5': 12, '10': 'reporterUserId'},
-    {'1': 'sig_ed25519', '3': 2, '4': 1, '5': 12, '10': 'sigEd25519'},
-    {'1': 'sig_ml_dsa', '3': 3, '4': 1, '5': 12, '10': 'sigMlDsa'},
-    {'1': 'report_id', '3': 4, '4': 1, '5': 12, '10': 'reportId'},
-    {'1': 'reported_at_ms', '3': 5, '4': 1, '5': 4, '10': 'reportedAtMs'},
-  ],
-};
-
-/// Descriptor for `CsamReportSig`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List csamReportSigDescriptor = $convert.base64Decode(
-    'Cg1Dc2FtUmVwb3J0U2lnEigKEHJlcG9ydGVyX3VzZXJfaWQYASABKAxSDnJlcG9ydGVyVXNlck'
-    'lkEh8KC3NpZ19lZDI1NTE5GAIgASgMUgpzaWdFZDI1NTE5EhwKCnNpZ19tbF9kc2EYAyABKAxS'
-    'CHNpZ01sRHNhEhsKCXJlcG9ydF9pZBgEIAEoDFIIcmVwb3J0SWQSJAoOcmVwb3J0ZWRfYXRfbX'
-    'MYBSABKARSDHJlcG9ydGVkQXRNcw==');
-
 @$core.Deprecated('Use channelIndexEntryProtoDescriptor instead')
 const ChannelIndexEntryProto$json = {
   '1': 'ChannelIndexEntryProto',
@@ -1444,58 +1379,6 @@ final $typed_data.Uint8List reactionHolderDescriptor = $convert.base64Decode(
     'Cg5SZWFjdGlvbkhvbGRlchIXCgd1c2VyX2lkGAEgASgMUgZ1c2VySWQSFAoFZW1vamkYAiABKA'
     'lSBWVtb2pp');
 
-@$core.Deprecated('Use mediaChunkDescriptor instead')
-const MediaChunk$json = {
-  '1': 'MediaChunk',
-  '2': [
-    {'1': 'transfer_id', '3': 1, '4': 1, '5': 12, '10': 'transferId'},
-    {'1': 'chunk_index', '3': 2, '4': 1, '5': 13, '10': 'chunkIndex'},
-    {'1': 'total_chunks', '3': 3, '4': 1, '5': 13, '10': 'totalChunks'},
-    {'1': 'chunk_data', '3': 4, '4': 1, '5': 12, '10': 'chunkData'},
-    {'1': 'original_recipient_id', '3': 5, '4': 1, '5': 12, '10': 'originalRecipientId'},
-  ],
-};
-
-/// Descriptor for `MediaChunk`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List mediaChunkDescriptor = $convert.base64Decode(
-    'CgpNZWRpYUNodW5rEh8KC3RyYW5zZmVyX2lkGAEgASgMUgp0cmFuc2ZlcklkEh8KC2NodW5rX2'
-    'luZGV4GAIgASgNUgpjaHVua0luZGV4EiEKDHRvdGFsX2NodW5rcxgDIAEoDVILdG90YWxDaHVu'
-    'a3MSHQoKY2h1bmtfZGF0YRgEIAEoDFIJY2h1bmtEYXRhEjIKFW9yaWdpbmFsX3JlY2lwaWVudF'
-    '9pZBgFIAEoDFITb3JpZ2luYWxSZWNpcGllbnRJZA==');
-
-@$core.Deprecated('Use mediaRequestChunkDescriptor instead')
-const MediaRequestChunk$json = {
-  '1': 'MediaRequestChunk',
-  '2': [
-    {'1': 'media_id', '3': 1, '4': 1, '5': 12, '10': 'mediaId'},
-    {'1': 'chunk_index', '3': 2, '4': 1, '5': 13, '10': 'chunkIndex'},
-    {'1': 'total_chunks', '3': 3, '4': 1, '5': 13, '10': 'totalChunks'},
-    {'1': 'data', '3': 4, '4': 1, '5': 12, '10': 'data'},
-  ],
-};
-
-/// Descriptor for `MediaRequestChunk`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List mediaRequestChunkDescriptor = $convert.base64Decode(
-    'ChFNZWRpYVJlcXVlc3RDaHVuaxIZCghtZWRpYV9pZBgBIAEoDFIHbWVkaWFJZBIfCgtjaHVua1'
-    '9pbmRleBgCIAEoDVIKY2h1bmtJbmRleBIhCgx0b3RhbF9jaHVua3MYAyABKA1SC3RvdGFsQ2h1'
-    'bmtzEhIKBGRhdGEYBCABKAxSBGRhdGE=');
-
-@$core.Deprecated('Use mediaRequestCompleteDescriptor instead')
-const MediaRequestComplete$json = {
-  '1': 'MediaRequestComplete',
-  '2': [
-    {'1': 'media_id', '3': 1, '4': 1, '5': 12, '10': 'mediaId'},
-    {'1': 'content_hash', '3': 2, '4': 1, '5': 12, '10': 'contentHash'},
-    {'1': 'total_size', '3': 3, '4': 1, '5': 4, '10': 'totalSize'},
-  ],
-};
-
-/// Descriptor for `MediaRequestComplete`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List mediaRequestCompleteDescriptor = $convert.base64Decode(
-    'ChRNZWRpYVJlcXVlc3RDb21wbGV0ZRIZCghtZWRpYV9pZBgBIAEoDFIHbWVkaWFJZBIhCgxjb2'
-    '50ZW50X2hhc2gYAiABKAxSC2NvbnRlbnRIYXNoEh0KCnRvdGFsX3NpemUYAyABKARSCXRvdGFs'
-    'U2l6ZQ==');
-
 @$core.Deprecated('Use callRttPingDescriptor instead')
 const CallRttPing$json = {
   '1': 'CallRttPing',
@@ -1676,6 +1559,7 @@ const GroupCallSenderKey$json = {
     {'1': 'd_cookie', '3': 7, '4': 1, '5': 12, '10': 'dCookie'},
     {'1': 'd_candidates', '3': 8, '4': 1, '5': 12, '10': 'dCandidates'},
     {'1': 'joined_participants', '3': 9, '4': 3, '5': 12, '10': 'joinedParticipants'},
+    {'1': 'd_kem_key_id', '3': 10, '4': 1, '5': 12, '10': 'dKemKeyId'},
   ],
 };
 
@@ -1687,7 +1571,7 @@ final $typed_data.Uint8List groupCallSenderKeyDescriptor = $convert.base64Decode
     'gMUgxkRXBoWDI1NTE5UGsSKAoQZF9rZW1fY2lwaGVydGV4dBgGIAEoDFIOZEtlbUNpcGhlcnRl'
     'eHQSGQoIZF9jb29raWUYByABKAxSB2RDb29raWUSIQoMZF9jYW5kaWRhdGVzGAggASgMUgtkQ2'
     'FuZGlkYXRlcxIvChNqb2luZWRfcGFydGljaXBhbnRzGAkgAygMUhJqb2luZWRQYXJ0aWNpcGFu'
-    'dHM=');
+    'dHMSHwoMZF9rZW1fa2V5X2lkGAogASgMUglkS2VtS2V5SWQ=');
 
 @$core.Deprecated('Use whiteboardStrokeDescriptor instead')
 const WhiteboardStroke$json = {
@@ -1864,6 +1748,7 @@ const ReconcileFrame$json = {
     {'1': 'progress', '3': 6, '4': 1, '5': 11, '6': '.cleona.ReconcileProgress', '9': 0, '10': 'progress'},
     {'1': 'cancel', '3': 7, '4': 1, '5': 11, '6': '.cleona.ReconcileCancel', '9': 0, '10': 'cancel'},
     {'1': 'attachment', '3': 8, '4': 1, '5': 11, '6': '.cleona.ReconcileAttachment', '9': 0, '10': 'attachment'},
+    {'1': 'calendar', '3': 9, '4': 1, '5': 11, '6': '.cleona.ReconcileCalendar', '9': 0, '10': 'calendar'},
   ],
   '8': [
     {'1': 'kind'},
@@ -1879,7 +1764,8 @@ final $typed_data.Uint8List reconcileFrameDescriptor = $convert.base64Decode(
     'KAsyGC5jbGVvbmEuUmVjb25jaWxlRGVsaXZlckgAUgdkZWxpdmVyEjcKCHByb2dyZXNzGAYgAS'
     'gLMhkuY2xlb25hLlJlY29uY2lsZVByb2dyZXNzSABSCHByb2dyZXNzEjEKBmNhbmNlbBgHIAEo'
     'CzIXLmNsZW9uYS5SZWNvbmNpbGVDYW5jZWxIAFIGY2FuY2VsEj0KCmF0dGFjaG1lbnQYCCABKA'
-    'syGy5jbGVvbmEuUmVjb25jaWxlQXR0YWNobWVudEgAUgphdHRhY2htZW50QgYKBGtpbmQ=');
+    'syGy5jbGVvbmEuUmVjb25jaWxlQXR0YWNobWVudEgAUgphdHRhY2htZW50EjcKCGNhbGVuZGFy'
+    'GAkgASgLMhkuY2xlb25hLlJlY29uY2lsZUNhbGVuZGFySABSCGNhbGVuZGFyQgYKBGtpbmQ=');
 
 @$core.Deprecated('Use reconcileHeaderDescriptor instead')
 const ReconcileHeader$json = {
@@ -1989,6 +1875,8 @@ const ReconcileFetch$json = {
     {'1': 'newest', '3': 6, '4': 1, '5': 13, '10': 'newest'},
     {'1': 'window', '3': 7, '4': 1, '5': 13, '10': 'window'},
     {'1': 'since_ms', '3': 8, '4': 1, '5': 3, '10': 'sinceMs'},
+    {'1': 'restore', '3': 9, '4': 1, '5': 8, '10': 'restore'},
+    {'1': 'calendar', '3': 10, '4': 3, '5': 11, '6': '.cleona.ReconcileCalendarAsk', '10': 'calendar'},
   ],
   '4': [ReconcileFetch_Kind$json],
 };
@@ -2011,8 +1899,42 @@ final $typed_data.Uint8List reconcileFetchDescriptor = $convert.base64Decode(
     'gOMhsuY2xlb25hLlJlY29uY2lsZUZldGNoLktpbmRSBGtpbmQSGQoIY29udl9pZHMYAyADKAxS'
     'B2NvbnZJZHMSGwoJYmVmb3JlX21zGAQgASgDUghiZWZvcmVNcxIQCgNpZHMYBSADKAxSA2lkcx'
     'IWCgZuZXdlc3QYBiABKA1SBm5ld2VzdBIWCgZ3aW5kb3cYByABKA1SBndpbmRvdxIZCghzaW5j'
-    'ZV9tcxgIIAEoA1IHc2luY2VNcyJKCgRLaW5kEgwKCE1BTklGRVNUEAASDAoITUVTU0FHRVMQAR'
-    'IKCgZORVdFU1QQAhIJCgVTSU5DRRADEg8KC0FUVEFDSE1FTlRTEAQ=');
+    'ZV9tcxgIIAEoA1IHc2luY2VNcxIYCgdyZXN0b3JlGAkgASgIUgdyZXN0b3JlEjgKCGNhbGVuZG'
+    'FyGAogAygLMhwuY2xlb25hLlJlY29uY2lsZUNhbGVuZGFyQXNrUghjYWxlbmRhciJKCgRLaW5k'
+    'EgwKCE1BTklGRVNUEAASDAoITUVTU0FHRVMQARIKCgZORVdFU1QQAhIJCgVTSU5DRRADEg8KC0'
+    'FUVEFDSE1FTlRTEAQ=');
+
+@$core.Deprecated('Use reconcileCalendarAskDescriptor instead')
+const ReconcileCalendarAsk$json = {
+  '1': 'ReconcileCalendarAsk',
+  '2': [
+    {'1': 'value', '3': 1, '4': 1, '5': 12, '10': 'value'},
+    {'1': 'box_pk', '3': 2, '4': 1, '5': 12, '10': 'boxPk'},
+    {'1': 'signature', '3': 3, '4': 1, '5': 12, '10': 'signature'},
+  ],
+};
+
+/// Descriptor for `ReconcileCalendarAsk`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List reconcileCalendarAskDescriptor = $convert.base64Decode(
+    'ChRSZWNvbmNpbGVDYWxlbmRhckFzaxIUCgV2YWx1ZRgBIAEoDFIFdmFsdWUSFQoGYm94X3BrGA'
+    'IgASgMUgVib3hQaxIcCglzaWduYXR1cmUYAyABKAxSCXNpZ25hdHVyZQ==');
+
+@$core.Deprecated('Use reconcileCalendarDescriptor instead')
+const ReconcileCalendar$json = {
+  '1': 'ReconcileCalendar',
+  '2': [
+    {'1': 'fetch_id', '3': 1, '4': 1, '5': 12, '10': 'fetchId'},
+    {'1': 'value', '3': 2, '4': 1, '5': 12, '10': 'value'},
+    {'1': 'seq', '3': 3, '4': 1, '5': 4, '10': 'seq'},
+    {'1': 'entries', '3': 4, '4': 3, '5': 12, '10': 'entries'},
+  ],
+};
+
+/// Descriptor for `ReconcileCalendar`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List reconcileCalendarDescriptor = $convert.base64Decode(
+    'ChFSZWNvbmNpbGVDYWxlbmRhchIZCghmZXRjaF9pZBgBIAEoDFIHZmV0Y2hJZBIUCgV2YWx1ZR'
+    'gCIAEoDFIFdmFsdWUSEAoDc2VxGAMgASgEUgNzZXESGAoHZW50cmllcxgEIAMoDFIHZW50cmll'
+    'cw==');
 
 @$core.Deprecated('Use reconcileDeliverDescriptor instead')
 const ReconcileDeliver$json = {
@@ -2027,6 +1949,7 @@ const ReconcileDeliver$json = {
     {'1': 'complete', '3': 7, '4': 1, '5': 8, '10': 'complete'},
     {'1': 'seq', '3': 8, '4': 1, '5': 13, '10': 'seq'},
     {'1': 'round_end', '3': 9, '4': 1, '5': 8, '10': 'roundEnd'},
+    {'1': 'heads', '3': 10, '4': 3, '5': 11, '6': '.cleona.ReconcileChat', '10': 'heads'},
   ],
 };
 
@@ -2037,7 +1960,8 @@ final $typed_data.Uint8List reconcileDeliverDescriptor = $convert.base64Decode(
     'ZRgDIAMoDFIIdG9vTGFyZ2USEgoEaGVsZBgEIAMoDFIEaGVsZBIYCgdkZWxldGVkGAUgAygMUg'
     'dkZWxldGVkEjIKB2V4cGlyZWQYBiADKAsyGC5jbGVvbmEuUmVjb25jaWxlRXhwaXJlZFIHZXhw'
     'aXJlZBIaCghjb21wbGV0ZRgHIAEoCFIIY29tcGxldGUSEAoDc2VxGAggASgNUgNzZXESGwoJcm'
-    '91bmRfZW5kGAkgASgIUghyb3VuZEVuZA==');
+    '91bmRfZW5kGAkgASgIUghyb3VuZEVuZBIrCgVoZWFkcxgKIAMoCzIVLmNsZW9uYS5SZWNvbmNp'
+    'bGVDaGF0UgVoZWFkcw==');
 
 @$core.Deprecated('Use reconcileExpiredDescriptor instead')
 const ReconcileExpired$json = {
@@ -2139,6 +2063,7 @@ const TwinSyncEnvelope$json = {
     {'1': 'delivery_id', '3': 6, '4': 1, '5': 12, '10': 'deliveryId'},
     {'1': 'neighbours', '3': 7, '4': 1, '5': 12, '10': 'neighbours'},
     {'1': 'segment_addresses', '3': 8, '4': 1, '5': 12, '10': 'segmentAddresses'},
+    {'1': 'node', '3': 9, '4': 1, '5': 12, '10': 'node'},
   ],
 };
 
@@ -2149,7 +2074,7 @@ final $typed_data.Uint8List twinSyncEnvelopeDescriptor = $convert.base64Decode(
     'dHlwZRgEIAEoDjIULmNsZW9uYS5Ud2luU3luY1R5cGVSCHN5bmNUeXBlEhgKB3BheWxvYWQYBS'
     'ABKAxSB3BheWxvYWQSHwoLZGVsaXZlcnlfaWQYBiABKAxSCmRlbGl2ZXJ5SWQSHgoKbmVpZ2hi'
     'b3VycxgHIAEoDFIKbmVpZ2hib3VycxIrChFzZWdtZW50X2FkZHJlc3NlcxgIIAEoDFIQc2VnbW'
-    'VudEFkZHJlc3Nlcw==');
+    'VudEFkZHJlc3NlcxISCgRub2RlGAkgASgMUgRub2Rl');
 
 @$core.Deprecated('Use deviceRecordDescriptor instead')
 const DeviceRecord$json = {
@@ -2330,53 +2255,46 @@ final $typed_data.Uint8List calendarDeleteMsgDescriptor = $convert.base64Decode(
     'ChFDYWxlbmRhckRlbGV0ZU1zZxIZCghldmVudF9pZBgBIAEoDFIHZXZlbnRJZBIdCgpkZWxldG'
     'VkX2F0GAIgASgDUglkZWxldGVkQXQ=');
 
-@$core.Deprecated('Use freeBusyRequestMsgDescriptor instead')
-const FreeBusyRequestMsg$json = {
-  '1': 'FreeBusyRequestMsg',
+@$core.Deprecated('Use calendarCopyWriteDescriptor instead')
+const CalendarCopyWrite$json = {
+  '1': 'CalendarCopyWrite',
   '2': [
-    {'1': 'query_start', '3': 1, '4': 1, '5': 3, '10': 'queryStart'},
-    {'1': 'query_end', '3': 2, '4': 1, '5': 3, '10': 'queryEnd'},
-    {'1': 'request_id', '3': 3, '4': 1, '5': 12, '10': 'requestId'},
+    {'1': 'kind', '3': 1, '4': 1, '5': 14, '6': '.cleona.CalendarCopyKind', '10': 'kind'},
+    {'1': 'rewrite', '3': 2, '4': 1, '5': 8, '10': 'rewrite'},
+    {'1': 'entries', '3': 3, '4': 3, '5': 12, '10': 'entries'},
+    {'1': 'written_at', '3': 4, '4': 1, '5': 3, '10': 'writtenAt'},
+    {'1': 'value', '3': 5, '4': 1, '5': 12, '10': 'value'},
+    {'1': 'box_pk', '3': 6, '4': 1, '5': 12, '10': 'boxPk'},
+    {'1': 'seq', '3': 7, '4': 1, '5': 4, '10': 'seq'},
+    {'1': 'signature', '3': 8, '4': 1, '5': 12, '10': 'signature'},
   ],
 };
 
-/// Descriptor for `FreeBusyRequestMsg`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List freeBusyRequestMsgDescriptor = $convert.base64Decode(
-    'ChJGcmVlQnVzeVJlcXVlc3RNc2cSHwoLcXVlcnlfc3RhcnQYASABKANSCnF1ZXJ5U3RhcnQSGw'
-    'oJcXVlcnlfZW5kGAIgASgDUghxdWVyeUVuZBIdCgpyZXF1ZXN0X2lkGAMgASgMUglyZXF1ZXN0'
-    'SWQ=');
+/// Descriptor for `CalendarCopyWrite`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List calendarCopyWriteDescriptor = $convert.base64Decode(
+    'ChFDYWxlbmRhckNvcHlXcml0ZRIsCgRraW5kGAEgASgOMhguY2xlb25hLkNhbGVuZGFyQ29weU'
+    'tpbmRSBGtpbmQSGAoHcmV3cml0ZRgCIAEoCFIHcmV3cml0ZRIYCgdlbnRyaWVzGAMgAygMUgdl'
+    'bnRyaWVzEh0KCndyaXR0ZW5fYXQYBCABKANSCXdyaXR0ZW5BdBIUCgV2YWx1ZRgFIAEoDFIFdm'
+    'FsdWUSFQoGYm94X3BrGAYgASgMUgVib3hQaxIQCgNzZXEYByABKARSA3NlcRIcCglzaWduYXR1'
+    'cmUYCCABKAxSCXNpZ25hdHVyZQ==');
 
-@$core.Deprecated('Use freeBusyResponseMsgDescriptor instead')
-const FreeBusyResponseMsg$json = {
-  '1': 'FreeBusyResponseMsg',
+@$core.Deprecated('Use calendarCopyDeleteDescriptor instead')
+const CalendarCopyDelete$json = {
+  '1': 'CalendarCopyDelete',
   '2': [
-    {'1': 'request_id', '3': 1, '4': 1, '5': 12, '10': 'requestId'},
-    {'1': 'blocks', '3': 2, '4': 3, '5': 11, '6': '.cleona.FreeBusyBlock', '10': 'blocks'},
+    {'1': 'kind', '3': 1, '4': 1, '5': 14, '6': '.cleona.CalendarCopyKind', '10': 'kind'},
+    {'1': 'value', '3': 2, '4': 1, '5': 12, '10': 'value'},
+    {'1': 'box_pk', '3': 3, '4': 1, '5': 12, '10': 'boxPk'},
+    {'1': 'seq', '3': 4, '4': 1, '5': 4, '10': 'seq'},
+    {'1': 'signature', '3': 5, '4': 1, '5': 12, '10': 'signature'},
   ],
 };
 
-/// Descriptor for `FreeBusyResponseMsg`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List freeBusyResponseMsgDescriptor = $convert.base64Decode(
-    'ChNGcmVlQnVzeVJlc3BvbnNlTXNnEh0KCnJlcXVlc3RfaWQYASABKAxSCXJlcXVlc3RJZBItCg'
-    'ZibG9ja3MYAiADKAsyFS5jbGVvbmEuRnJlZUJ1c3lCbG9ja1IGYmxvY2tz');
-
-@$core.Deprecated('Use freeBusyBlockDescriptor instead')
-const FreeBusyBlock$json = {
-  '1': 'FreeBusyBlock',
-  '2': [
-    {'1': 'start', '3': 1, '4': 1, '5': 3, '10': 'start'},
-    {'1': 'end', '3': 2, '4': 1, '5': 3, '10': 'end'},
-    {'1': 'level', '3': 3, '4': 1, '5': 14, '6': '.cleona.FreeBusyLevel', '10': 'level'},
-    {'1': 'title', '3': 4, '4': 1, '5': 9, '10': 'title'},
-    {'1': 'location', '3': 5, '4': 1, '5': 9, '10': 'location'},
-  ],
-};
-
-/// Descriptor for `FreeBusyBlock`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List freeBusyBlockDescriptor = $convert.base64Decode(
-    'Cg1GcmVlQnVzeUJsb2NrEhQKBXN0YXJ0GAEgASgDUgVzdGFydBIQCgNlbmQYAiABKANSA2VuZB'
-    'IrCgVsZXZlbBgDIAEoDjIVLmNsZW9uYS5GcmVlQnVzeUxldmVsUgVsZXZlbBIUCgV0aXRsZRgE'
-    'IAEoCVIFdGl0bGUSGgoIbG9jYXRpb24YBSABKAlSCGxvY2F0aW9u');
+/// Descriptor for `CalendarCopyDelete`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List calendarCopyDeleteDescriptor = $convert.base64Decode(
+    'ChJDYWxlbmRhckNvcHlEZWxldGUSLAoEa2luZBgBIAEoDjIYLmNsZW9uYS5DYWxlbmRhckNvcH'
+    'lLaW5kUgRraW5kEhQKBXZhbHVlGAIgASgMUgV2YWx1ZRIVCgZib3hfcGsYAyABKAxSBWJveFBr'
+    'EhAKA3NlcRgEIAEoBFIDc2VxEhwKCXNpZ25hdHVyZRgFIAEoDFIJc2lnbmF0dXJl');
 
 @$core.Deprecated('Use pollOptionMsgDescriptor instead')
 const PollOptionMsg$json = {
@@ -2589,79 +2507,6 @@ final $typed_data.Uint8List pollVoteRevokeMsgDescriptor = $convert.base64Decode(
     'ZRIhCgxyaW5nX21lbWJlcnMYBCADKAxSC3JpbmdNZW1iZXJzEh0KCnJldm9rZWRfYXQYBSABKA'
     'NSCXJldm9rZWRBdA==');
 
-@$core.Deprecated('Use pollAnonSubmitEntryDescriptor instead')
-const PollAnonSubmitEntry$json = {
-  '1': 'PollAnonSubmitEntry',
-  '2': [
-    {'1': 'recipient_user_id', '3': 1, '4': 1, '5': 12, '10': 'recipientUserId'},
-    {'1': 'kem_blob', '3': 2, '4': 1, '5': 12, '10': 'kemBlob'},
-    {'1': 'device_ids', '3': 3, '4': 3, '5': 12, '10': 'deviceIds'},
-  ],
-};
-
-/// Descriptor for `PollAnonSubmitEntry`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List pollAnonSubmitEntryDescriptor = $convert.base64Decode(
-    'ChNQb2xsQW5vblN1Ym1pdEVudHJ5EioKEXJlY2lwaWVudF91c2VyX2lkGAEgASgMUg9yZWNpcG'
-    'llbnRVc2VySWQSGQoIa2VtX2Jsb2IYAiABKAxSB2tlbUJsb2ISHQoKZGV2aWNlX2lkcxgDIAMo'
-    'DFIJZGV2aWNlSWRz');
-
-@$core.Deprecated('Use pollAnonSubmitMsgDescriptor instead')
-const PollAnonSubmitMsg$json = {
-  '1': 'PollAnonSubmitMsg',
-  '2': [
-    {'1': 'poll_id', '3': 1, '4': 1, '5': 12, '10': 'pollId'},
-    {'1': 'entries', '3': 2, '4': 3, '5': 11, '6': '.cleona.PollAnonSubmitEntry', '10': 'entries'},
-    {'1': 'pow_nonce', '3': 3, '4': 1, '5': 4, '10': 'powNonce'},
-  ],
-};
-
-/// Descriptor for `PollAnonSubmitMsg`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List pollAnonSubmitMsgDescriptor = $convert.base64Decode(
-    'ChFQb2xsQW5vblN1Ym1pdE1zZxIXCgdwb2xsX2lkGAEgASgMUgZwb2xsSWQSNQoHZW50cmllcx'
-    'gCIAMoCzIbLmNsZW9uYS5Qb2xsQW5vblN1Ym1pdEVudHJ5UgdlbnRyaWVzEhsKCXBvd19ub25j'
-    'ZRgDIAEoBFIIcG93Tm9uY2U=');
-
-@$core.Deprecated('Use pollAnonSubmitAckMsgDescriptor instead')
-const PollAnonSubmitAckMsg$json = {
-  '1': 'PollAnonSubmitAckMsg',
-  '2': [
-    {'1': 'poll_id', '3': 1, '4': 1, '5': 12, '10': 'pollId'},
-    {'1': 'accepted', '3': 2, '4': 1, '5': 8, '10': 'accepted'},
-    {'1': 'reject_reason', '3': 3, '4': 1, '5': 9, '10': 'rejectReason'},
-  ],
-};
-
-/// Descriptor for `PollAnonSubmitAckMsg`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List pollAnonSubmitAckMsgDescriptor = $convert.base64Decode(
-    'ChRQb2xsQW5vblN1Ym1pdEFja01zZxIXCgdwb2xsX2lkGAEgASgMUgZwb2xsSWQSGgoIYWNjZX'
-    'B0ZWQYAiABKAhSCGFjY2VwdGVkEiMKDXJlamVjdF9yZWFzb24YAyABKAlSDHJlamVjdFJlYXNv'
-    'bg==');
-
-@$core.Deprecated('Use deviceDelegationCertProtoDescriptor instead')
-const DeviceDelegationCertProto$json = {
-  '1': 'DeviceDelegationCertProto',
-  '2': [
-    {'1': 'device_id', '3': 1, '4': 1, '5': 12, '10': 'deviceId'},
-    {'1': 'delegated_ed25519_pk', '3': 2, '4': 1, '5': 12, '10': 'delegatedEd25519Pk'},
-    {'1': 'delegated_ml_dsa_pk', '3': 3, '4': 1, '5': 12, '10': 'delegatedMlDsaPk'},
-    {'1': 'capabilities', '3': 4, '4': 1, '5': 13, '10': 'capabilities'},
-    {'1': 'issued_at_ms', '3': 5, '4': 1, '5': 4, '10': 'issuedAtMs'},
-    {'1': 'max_valid_until_ms', '3': 6, '4': 1, '5': 4, '10': 'maxValidUntilMs'},
-    {'1': 'user_ed25519_sig', '3': 7, '4': 1, '5': 12, '10': 'userEd25519Sig'},
-    {'1': 'user_ml_dsa_sig', '3': 8, '4': 1, '5': 12, '10': 'userMlDsaSig'},
-  ],
-};
-
-/// Descriptor for `DeviceDelegationCertProto`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List deviceDelegationCertProtoDescriptor = $convert.base64Decode(
-    'ChlEZXZpY2VEZWxlZ2F0aW9uQ2VydFByb3RvEhsKCWRldmljZV9pZBgBIAEoDFIIZGV2aWNlSW'
-    'QSMAoUZGVsZWdhdGVkX2VkMjU1MTlfcGsYAiABKAxSEmRlbGVnYXRlZEVkMjU1MTlQaxItChNk'
-    'ZWxlZ2F0ZWRfbWxfZHNhX3BrGAMgASgMUhBkZWxlZ2F0ZWRNbERzYVBrEiIKDGNhcGFiaWxpdG'
-    'llcxgEIAEoDVIMY2FwYWJpbGl0aWVzEiAKDGlzc3VlZF9hdF9tcxgFIAEoBFIKaXNzdWVkQXRN'
-    'cxIrChJtYXhfdmFsaWRfdW50aWxfbXMYBiABKARSD21heFZhbGlkVW50aWxNcxIoChB1c2VyX2'
-    'VkMjU1MTlfc2lnGAcgASgMUg51c2VyRWQyNTUxOVNpZxIlCg91c2VyX21sX2RzYV9zaWcYCCAB'
-    'KAxSDHVzZXJNbERzYVNpZw==');
-
 @$core.Deprecated('Use textMessageDescriptor instead')
 const TextMessage$json = {
   '1': 'TextMessage',
@@ -2680,53 +2525,6 @@ final $typed_data.Uint8List textMessageDescriptor = $convert.base64Decode(
     'pmb3JtYXRIaW50Ei0KE3JlcGx5X3RvX21lc3NhZ2VfaWQYAyABKAxSEHJlcGx5VG9NZXNzYWdl'
     'SWQSKAoQcmVwbHlfdG9fc25pcHBldBgEIAEoCVIOcmVwbHlUb1NuaXBwZXQSNgoMbGlua19wcm'
     'V2aWV3GAUgASgLMhMuY2xlb25hLkxpbmtQcmV2aWV3UgtsaW5rUHJldmlldw==');
-
-@$core.Deprecated('Use devicePairRequestDescriptor instead')
-const DevicePairRequest$json = {
-  '1': 'DevicePairRequest',
-  '2': [
-    {'1': 'device_ed25519_pk', '3': 1, '4': 1, '5': 12, '10': 'deviceEd25519Pk'},
-    {'1': 'device_ml_dsa_pk', '3': 2, '4': 1, '5': 12, '10': 'deviceMlDsaPk'},
-    {'1': 'pair_token_signature', '3': 3, '4': 1, '5': 12, '10': 'pairTokenSignature'},
-    {'1': 'timestamp_ms', '3': 4, '4': 1, '5': 4, '10': 'timestampMs'},
-  ],
-};
-
-/// Descriptor for `DevicePairRequest`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List devicePairRequestDescriptor = $convert.base64Decode(
-    'ChFEZXZpY2VQYWlyUmVxdWVzdBIqChFkZXZpY2VfZWQyNTUxOV9waxgBIAEoDFIPZGV2aWNlRW'
-    'QyNTUxOVBrEicKEGRldmljZV9tbF9kc2FfcGsYAiABKAxSDWRldmljZU1sRHNhUGsSMAoUcGFp'
-    'cl90b2tlbl9zaWduYXR1cmUYAyABKAxSEnBhaXJUb2tlblNpZ25hdHVyZRIhCgx0aW1lc3RhbX'
-    'BfbXMYBCABKARSC3RpbWVzdGFtcE1z');
-
-@$core.Deprecated('Use devicePairApproveDescriptor instead')
-const DevicePairApprove$json = {
-  '1': 'DevicePairApprove',
-  '2': [
-    {'1': 'delegated_ed25519_pk', '3': 1, '4': 1, '5': 12, '10': 'delegatedEd25519Pk'},
-    {'1': 'delegated_ed25519_sk', '3': 2, '4': 1, '5': 12, '10': 'delegatedEd25519Sk'},
-    {'1': 'delegated_ml_dsa_pk', '3': 3, '4': 1, '5': 12, '10': 'delegatedMlDsaPk'},
-    {'1': 'delegated_ml_dsa_sk', '3': 4, '4': 1, '5': 12, '10': 'delegatedMlDsaSk'},
-    {'1': 'user_x25519_sk', '3': 5, '4': 1, '5': 12, '10': 'userX25519Sk'},
-    {'1': 'user_ml_kem_sk', '3': 6, '4': 1, '5': 12, '10': 'userMlKemSk'},
-    {'1': 'delegation_cert', '3': 7, '4': 1, '5': 11, '6': '.cleona.DeviceDelegationCertProto', '10': 'delegationCert'},
-    {'1': 'user_id', '3': 8, '4': 1, '5': 12, '10': 'userId'},
-    {'1': 'display_name', '3': 9, '4': 1, '5': 9, '10': 'displayName'},
-    {'1': 'profile_picture', '3': 10, '4': 1, '5': 12, '10': 'profilePicture'},
-  ],
-};
-
-/// Descriptor for `DevicePairApprove`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List devicePairApproveDescriptor = $convert.base64Decode(
-    'ChFEZXZpY2VQYWlyQXBwcm92ZRIwChRkZWxlZ2F0ZWRfZWQyNTUxOV9waxgBIAEoDFISZGVsZW'
-    'dhdGVkRWQyNTUxOVBrEjAKFGRlbGVnYXRlZF9lZDI1NTE5X3NrGAIgASgMUhJkZWxlZ2F0ZWRF'
-    'ZDI1NTE5U2sSLQoTZGVsZWdhdGVkX21sX2RzYV9waxgDIAEoDFIQZGVsZWdhdGVkTWxEc2FQax'
-    'ItChNkZWxlZ2F0ZWRfbWxfZHNhX3NrGAQgASgMUhBkZWxlZ2F0ZWRNbERzYVNrEiQKDnVzZXJf'
-    'eDI1NTE5X3NrGAUgASgMUgx1c2VyWDI1NTE5U2sSIwoOdXNlcl9tbF9rZW1fc2sYBiABKAxSC3'
-    'VzZXJNbEtlbVNrEkoKD2RlbGVnYXRpb25fY2VydBgHIAEoCzIhLmNsZW9uYS5EZXZpY2VEZWxl'
-    'Z2F0aW9uQ2VydFByb3RvUg5kZWxlZ2F0aW9uQ2VydBIXCgd1c2VyX2lkGAggASgMUgZ1c2VySW'
-    'QSIQoMZGlzcGxheV9uYW1lGAkgASgJUgtkaXNwbGF5TmFtZRInCg9wcm9maWxlX3BpY3R1cmUY'
-    'CiABKAxSDnByb2ZpbGVQaWN0dXJl');
 
 @$core.Deprecated('Use authorizedDeviceSigningKeysDescriptor instead')
 const AuthorizedDeviceSigningKeys$json = {
@@ -2926,64 +2724,6 @@ final $typed_data.Uint8List systemChannelRecordDescriptor = $convert.base64Decod
     'wKCnNpZ19tbF9kc2EYDCABKAxSCHNpZ01sRHNhEkIKDnJvdGF0aW9uX2NoYWluGA0gAygLMhsu'
     'Y2xlb25hLlN5c0NoYW5Sb3RhdGlvbkxpbmtSDXJvdGF0aW9uQ2hhaW4=');
 
-@$core.Deprecated('Use sysChanDigestDescriptor instead')
-const SysChanDigest$json = {
-  '1': 'SysChanDigest',
-  '2': [
-    {'1': 'channel_id', '3': 1, '4': 1, '5': 12, '10': 'channelId'},
-    {'1': 'record_count', '3': 2, '4': 1, '5': 13, '10': 'recordCount'},
-    {'1': 'set_hash', '3': 3, '4': 1, '5': 12, '10': 'setHash'},
-  ],
-};
-
-/// Descriptor for `SysChanDigest`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List sysChanDigestDescriptor = $convert.base64Decode(
-    'Cg1TeXNDaGFuRGlnZXN0Eh0KCmNoYW5uZWxfaWQYASABKAxSCWNoYW5uZWxJZBIhCgxyZWNvcm'
-    'RfY291bnQYAiABKA1SC3JlY29yZENvdW50EhkKCHNldF9oYXNoGAMgASgMUgdzZXRIYXNo');
-
-@$core.Deprecated('Use sysChanSummaryDescriptor instead')
-const SysChanSummary$json = {
-  '1': 'SysChanSummary',
-  '2': [
-    {'1': 'channel_id', '3': 1, '4': 1, '5': 12, '10': 'channelId'},
-    {'1': 'fingerprints', '3': 2, '4': 3, '5': 12, '10': 'fingerprints'},
-  ],
-};
-
-/// Descriptor for `SysChanSummary`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List sysChanSummaryDescriptor = $convert.base64Decode(
-    'Cg5TeXNDaGFuU3VtbWFyeRIdCgpjaGFubmVsX2lkGAEgASgMUgljaGFubmVsSWQSIgoMZmluZ2'
-    'VycHJpbnRzGAIgAygMUgxmaW5nZXJwcmludHM=');
-
-@$core.Deprecated('Use sysChanWantDescriptor instead')
-const SysChanWant$json = {
-  '1': 'SysChanWant',
-  '2': [
-    {'1': 'channel_id', '3': 1, '4': 1, '5': 12, '10': 'channelId'},
-    {'1': 'fingerprints', '3': 2, '4': 3, '5': 12, '10': 'fingerprints'},
-  ],
-};
-
-/// Descriptor for `SysChanWant`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List sysChanWantDescriptor = $convert.base64Decode(
-    'CgtTeXNDaGFuV2FudBIdCgpjaGFubmVsX2lkGAEgASgMUgljaGFubmVsSWQSIgoMZmluZ2VycH'
-    'JpbnRzGAIgAygMUgxmaW5nZXJwcmludHM=');
-
-@$core.Deprecated('Use sysChanPushDescriptor instead')
-const SysChanPush$json = {
-  '1': 'SysChanPush',
-  '2': [
-    {'1': 'channel_id', '3': 1, '4': 1, '5': 12, '10': 'channelId'},
-    {'1': 'records', '3': 2, '4': 3, '5': 12, '10': 'records'},
-    {'1': 'ttl', '3': 3, '4': 1, '5': 13, '10': 'ttl'},
-  ],
-};
-
-/// Descriptor for `SysChanPush`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List sysChanPushDescriptor = $convert.base64Decode(
-    'CgtTeXNDaGFuUHVzaBIdCgpjaGFubmVsX2lkGAEgASgMUgljaGFubmVsSWQSGAoHcmVjb3Jkcx'
-    'gCIAMoDFIHcmVjb3JkcxIQCgN0dGwYAyABKA1SA3R0bA==');
-
 @$core.Deprecated('Use capabilityNoticeDescriptor instead')
 const CapabilityNotice$json = {
   '1': 'CapabilityNotice',
@@ -3062,6 +2802,8 @@ const SharedKeyPost$json = {
     {'1': 'next_author_pk', '3': 4, '4': 1, '5': 12, '10': 'nextAuthorPk'},
     {'1': 'keepers', '3': 5, '4': 3, '5': 12, '10': 'keepers'},
     {'1': 'keepers_version', '3': 6, '4': 1, '5': 13, '10': 'keepersVersion'},
+    {'1': 'author_pk', '3': 7, '4': 1, '5': 12, '10': 'authorPk'},
+    {'1': 'certificate', '3': 8, '4': 1, '5': 12, '10': 'certificate'},
   ],
 };
 
@@ -3070,7 +2812,8 @@ final $typed_data.Uint8List sharedKeyPostDescriptor = $convert.base64Decode(
     'Cg1TaGFyZWRLZXlQb3N0EhQKBWZyYW1lGAEgASgMUgVmcmFtZRIcCglzaWduYXR1cmUYAiABKA'
     'xSCXNpZ25hdHVyZRIYCgdvYmplY3RzGAMgAygMUgdvYmplY3RzEiQKDm5leHRfYXV0aG9yX3Br'
     'GAQgASgMUgxuZXh0QXV0aG9yUGsSGAoHa2VlcGVycxgFIAMoDFIHa2VlcGVycxInCg9rZWVwZX'
-    'JzX3ZlcnNpb24YBiABKA1SDmtlZXBlcnNWZXJzaW9u');
+    'JzX3ZlcnNpb24YBiABKA1SDmtlZXBlcnNWZXJzaW9uEhsKCWF1dGhvcl9waxgHIAEoDFIIYXV0'
+    'aG9yUGsSIAoLY2VydGlmaWNhdGUYCCABKAxSC2NlcnRpZmljYXRl');
 
 @$core.Deprecated('Use sharedKeyStepDescriptor instead')
 const SharedKeyStep$json = {

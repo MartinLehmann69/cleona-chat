@@ -28,13 +28,11 @@
 #       [--bin-dir DIR] [--dht-tag TAG | --dht-tag PLATFORM=TAG ...] [--mono-seq N] \
 #       [--prev PLATFORM=VERSION=FILE ...] [--delta-out DIR]
 #
-# Example (legacy, no hard-block):
-#   ./scripts/sign-update-manifest.sh "3.1.71" "https://github.com/.../cleona-linux.tar.gz" \
-#     "abc123..." "Test release"
+# --mono-seq is mandatory (S368, see below); a call without it exits 1.
 #
-# Example (V3.1.72+ with hard-block):
+# Example (with hard-block):
 #   ./scripts/sign-update-manifest.sh "3.1.72" "https://github.com/.../cleona-linux.tar.gz" \
-#     "abc123..." "KEM v2 cutover" "3.1.72" "update_required_kem_v2"
+#     "abc123..." "KEM v2 cutover" "3.1.72" "update_required_kem_v2" --mono-seq 43
 #
 # Example (§19.6 in-network distribution — per-platform binary hash/sig/size + DHT tags):
 #   ./scripts/sign-update-manifest.sh "3.1.125" "https://github.com/.../cleona-linux.tar.gz" \
@@ -50,7 +48,9 @@
 #                      an Ed25519 signature (maintainer key) over the raw 32-byte hash — the
 #                      same trust anchor verified by BinaryUpdateManager.verify() /
 #                      PhysicalTransferHelper.importAndVerifyBinary() on the receiving node.
-#                      Populates the manifest's binHash / binSig / binSize maps.
+#                      Populates the manifest's binHash / binSig / binSize maps, and
+#                      binSigPq (ML-DSA-65 over the same digest, S437) — outside the
+#                      signed payload.
 #   --dht-tag TAG              Apply TAG to every platform found via --bin-dir (only makes
 #                               sense with a single-platform --bin-dir; see below).
 #   --dht-tag PLATFORM=TAG     Set the DHT binary tag for one specific platform. Repeatable.
@@ -215,9 +215,10 @@ MIN_REQ_REASON="${6:-}"
 TIMESTAMP=$(date +%s)
 
 # --- §19.6.2: per-platform binary hash + signature + size ---
-declare -A BIN_HASH BIN_SIG BIN_SIZE
+declare -A BIN_HASH BIN_SIG BIN_SIG_PQ BIN_SIZE
 BIN_HASH_JSON=""
 BIN_SIG_JSON=""
+BIN_SIG_PQ_JSON=""
 BIN_SIZE_JSON=""
 
 if [ -n "$BIN_DIR" ]; then
@@ -239,9 +240,19 @@ if [ -n "$BIN_DIR" ]; then
         # receiving node (SodiumFFI().sha256() returns raw bytes, and
         # verifyEd25519() is called with those raw bytes as the message).
         SIG_B64=$(openssl dgst -sha256 -binary "$REAL_FILE" | ed25519_sign_stdin)
+        # S437 (owner S436 E-4 "M1 b"): the post-quantum companion, ML-DSA-65
+        # with the existing maintainer key over THE SAME raw 32-byte digest.
+        # It goes into `binSigPq`, OUTSIDE the signed payload below — readers
+        # of 4.2.8/4.2.9 pass the key by (UpdateManifest.binarySignaturesPq).
+        SIG_PQ_B64=$(openssl dgst -sha256 -binary "$REAL_FILE" | mldsa_sign_stdin)
+        if [ -z "$SIG_B64" ] || [ -z "$SIG_PQ_B64" ]; then
+            echo "ERROR: binary signature for $PLATFORM is empty (Ed25519 or ML-DSA-65)." >&2
+            exit 1
+        fi
 
         BIN_HASH["$PLATFORM"]="$HASH_HEX"
         BIN_SIG["$PLATFORM"]="$SIG_B64"
+        BIN_SIG_PQ["$PLATFORM"]="$SIG_PQ_B64"
         BIN_SIZE["$PLATFORM"]="$SIZE"
         echo "  [$PLATFORM] $BIN_FILE -> hash=$HASH_HEX size=${SIZE}B" >&2
     done
@@ -255,21 +266,23 @@ if [ -n "$BIN_DIR" ]; then
     # byte-for-byte match Dart's jsonEncode(Map) output, because the signed
     # payload embeds these strings directly and the receiver re-derives the
     # same payload from the decoded manifest to verify the signature.
-    BH="{"; BS="{"; BZ="{"
+    BH="{"; BS="{"; BQ="{"; BZ="{"
     FIRST=1
     for PLATFORM in "${PLATFORMS[@]}"; do
         [ -n "${BIN_HASH[$PLATFORM]:-}" ] || continue
         if [ "$FIRST" -eq 0 ]; then
-            BH+=","; BS+=","; BZ+=","
+            BH+=","; BS+=","; BQ+=","; BZ+=","
         fi
         FIRST=0
         BH+="\"$PLATFORM\":\"${BIN_HASH[$PLATFORM]}\""
         BS+="\"$PLATFORM\":\"${BIN_SIG[$PLATFORM]}\""
+        BQ+="\"$PLATFORM\":\"${BIN_SIG_PQ[$PLATFORM]}\""
         BZ+="\"$PLATFORM\":${BIN_SIZE[$PLATFORM]}"
     done
-    BH+="}"; BS+="}"; BZ+="}"
+    BH+="}"; BS+="}"; BQ+="}"; BZ+="}"
     BIN_HASH_JSON="$BH"
     BIN_SIG_JSON="$BS"
+    BIN_SIG_PQ_JSON="$BQ"
     BIN_SIZE_JSON="$BZ"
 fi
 
@@ -399,25 +412,21 @@ fi
 
 # --- Build payload — must match UpdateManifest.signedPayload in
 #     lib/core/update/update_manifest.dart exactly (byte-for-byte). ---
-HAS_BINARY_FIELDS=""
-if [ -n "$BIN_HASH_JSON" ] || [ -n "$DHT_BIN_JSON" ] || [ -n "$MONO_SEQ" ]; then
-    HAS_BINARY_FIELDS=1
-fi
-
-if [ -z "$MIN_REQ" ] && [ -z "$MIN_REQ_REASON" ] && [ -z "$HAS_BINARY_FIELDS" ]; then
-    # Legacy format — identical to pre-§19.6 manifests.
-    PAYLOAD="${VERSION}\n${URL}\n${HASH}\n${CHANGELOG}\n${TIMESTAMP}"
-else
-    PAYLOAD="${VERSION}\n${URL}\n${HASH}\n${CHANGELOG}\n${TIMESTAMP}\n${MIN_REQ}\n${MIN_REQ_REASON}"
-    if [ -n "$HAS_BINARY_FIELDS" ]; then
-        # S387: deltaBin sits in the second slot; hash and length of the deltas
-        # are appended at the end, ONLY if there are deltas — exactly like
-        # UpdateManifest.signedPayload.
-        PAYLOAD="${PAYLOAD}\n${DHT_BIN_JSON}\n${DELTA_BIN_JSON}\n${MONO_SEQ}\n${BIN_HASH_JSON}\n${BIN_SIG_JSON}\n${BIN_SIZE_JSON}"
-        if [ -n "$DELTA_HASH_JSON" ]; then
-            PAYLOAD="${PAYLOAD}\n${DELTA_HASH_JSON}\n${DELTA_SIZE_JSON}"
-        fi
-    fi
+#
+# ONE layout (S436). Until then a 5-line and a 7-line "legacy" layout for
+# manifests from before §19.6 (the 3.x line) stood here; both were
+# unreachable since S368, because --mono-seq is mandatory above and a
+# sequence number always selected this long layout. The bytes of every
+# manifest this script can sign are therefore unchanged — 4.2.8 and 4.2.9
+# readers compute the same string.
+PAYLOAD="${VERSION}\n${URL}\n${HASH}\n${CHANGELOG}\n${TIMESTAMP}\n${MIN_REQ}\n${MIN_REQ_REASON}"
+# S387: deltaBin sits in the second slot; hash and length of the deltas
+# are appended at the end, ONLY if there are deltas — exactly like
+# UpdateManifest.signedPayload (compatibility within the 4.2 line: manifests
+# without deltas exist, e.g. 4.2.2).
+PAYLOAD="${PAYLOAD}\n${DHT_BIN_JSON}\n${DELTA_BIN_JSON}\n${MONO_SEQ}\n${BIN_HASH_JSON}\n${BIN_SIG_JSON}\n${BIN_SIZE_JSON}"
+if [ -n "$DELTA_HASH_JSON" ]; then
+    PAYLOAD="${PAYLOAD}\n${DELTA_HASH_JSON}\n${DELTA_SIZE_JSON}"
 fi
 
 # --- Hybrid signature: BOTH over exactly the same bytes ------------------
@@ -452,6 +461,8 @@ FIELDS+=("\"sigPq\": \"$SIGNATURE_PQ\"")
 [ -n "$MONO_SEQ" ] && FIELDS+=("\"monotoneSeq\": $MONO_SEQ")
 [ -n "$BIN_HASH_JSON" ] && FIELDS+=("\"binHash\": $BIN_HASH_JSON")
 [ -n "$BIN_SIG_JSON" ] && FIELDS+=("\"binSig\": $BIN_SIG_JSON")
+# Not in $PAYLOAD above, on purpose (S437, UpdateManifest.binarySignaturesPq).
+[ -n "$BIN_SIG_PQ_JSON" ] && FIELDS+=("\"binSigPq\": $BIN_SIG_PQ_JSON")
 [ -n "$BIN_SIZE_JSON" ] && FIELDS+=("\"binSize\": $BIN_SIZE_JSON")
 [ -n "$DELTA_BIN_JSON" ] && FIELDS+=("\"deltaBin\": $DELTA_BIN_JSON")
 [ -n "$DELTA_HASH_JSON" ] && FIELDS+=("\"deltaHash\": $DELTA_HASH_JSON")

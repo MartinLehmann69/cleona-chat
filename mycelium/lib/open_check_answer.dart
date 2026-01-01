@@ -32,11 +32,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart';
+import 'package:mycelium/code_move.dart' show codeMoveHold;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/neighbourhood.dart';
 import 'package:mycelium/node.dart';
 import 'package:mycelium/outside_address.dart' show fromOutsideReachable;
 import 'package:mycelium/outside_route.dart' show kIdentifierLength;
+import 'package:mycelium/trace.dart' show traceOn;
 
 /// At most one answer per device, and one `0x4A` per target address.
 const Duration kOpenAnswerEvery = Duration(minutes: 1);
@@ -75,8 +77,13 @@ class OpenCheckAnswer {
 
   OpenCheckAnswer(this._k);
 
-  /// `0x48` and `0x49` at the data port. A `0x4A` belongs to an untouched
-  /// port and is dropped here.
+  /// A `0x4A` reached the data port — the answer to this node's own check of
+  /// its data port (`open_check.dart`, S437 E-7/E-9); set by the host network.
+  void Function(Uint8List packet, InternetAddress from, int fromPort)? onOpen;
+
+  /// `0x48` and `0x49` at the data port; a `0x4A` there answers the check of
+  /// the data port and goes to [onOpen] (one at an untouched port never
+  /// comes here).
   void receive(Uint8List packet, InternetAddress from, int fromPort) {
     if (packet.isEmpty) return;
     switch (packet[0]) {
@@ -84,6 +91,8 @@ class OpenCheckAnswer {
         _onAsk(packet, from, fromPort);
       case kinds.kTryFromHere:
         _onTry(packet, from, fromPort);
+      case kinds.kOpen:
+        onOpen?.call(packet, from, fromPort);
     }
   }
 
@@ -91,7 +100,20 @@ class OpenCheckAnswer {
     if (packet.length != 3 + kIdentifierLength) return;
     final device = _k.codeRoute.table.deviceAt(from, fromPort);
     if (device == null) {
-      droppedNotRegistered++;
+      // The registration of a new sender address was acknowledged, but the
+      // entry follows only on the answer to the one path request (§11.8.6,
+      // §11.8.9): hold the question until then (S448 FE-P2-4).
+      if (codeMoveHold(
+          _k,
+          from,
+          fromPort,
+          (
+            run: () => _onAsk(packet, from, fromPort),
+            drop: () => _notRegistered(from, fromPort)
+          ))) {
+        return;
+      }
+      _notRegistered(from, fromPort);
       return;
     }
     final t = now();
@@ -114,6 +136,21 @@ class OpenCheckAnswer {
     b.add(Uint8List.sublistView(packet, 3));
     _k.outsideRoute.send(b.toBytes(), helper.address, helper.port);
     passedOn++;
+  }
+
+  void _notRegistered(InternetAddress from, int fromPort) {
+    droppedNotRegistered++;
+    if (!traceOn) return;
+    // Measurement (S448 FE-13): is the device registered here under ANOTHER
+    // address of its own than the one the 0x48 came from?
+    final t = now();
+    final regs = _k.codeRoute.table.registrations
+        .map((r) => '${r.$1.substring(0, 8)}@${r.$2.address}:${r.$3} '
+            'age ${t.difference(r.$4).inSeconds}s')
+        .join(', ');
+    _k.report('TRACE open 0x48 from ${from.address}:$fromPort: not '
+        'registered here — dropped; registrations: '
+        '${regs.isEmpty ? 'none' : regs}');
   }
 
   /// One other open neighbour with a confirmed address in the asker's

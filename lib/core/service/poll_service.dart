@@ -236,9 +236,16 @@ class PollService {
 
   // ── Senders ───────────────────────────────────────────────────────
 
-  Future<void> _fanoutToEntity(String entityIdHex, proto.MessageType type, List<int> payload) async {
+  /// [withRoster]: the frame carries the sender's epoch and hash (fields
+  /// 18/19) — a poll change by an admin, which the receiver checks against
+  /// its member state (§16.2.2, D-152).
+  Future<void> _fanoutToEntity(String entityIdHex, proto.MessageType type, List<int> payload,
+      {bool withRoster = false}) async {
     final recipients = _pollRecipients(entityIdHex);
     if (recipients == null) return;
+    final roster = withRoster
+        ? _ctx.roleRoster(entityIdHex)
+        : (epoch: null, hash: null);
     // §16.2.5: on the shared key a poll or a vote is a post of its own —
     // deposited once and nudged; members without the capability keep legs.
     final pairwise = await _ctx.sharedKeyServe(
@@ -263,6 +270,8 @@ class PollService {
           messageType: type,
           payload: Uint8List.fromList(payload),
           groupId: channelIdBytes,
+          groupMembershipEpoch: roster.epoch,
+          groupMembershipHash: roster.hash,
         );
       }
       return;
@@ -273,6 +282,19 @@ class PollService {
     final groupIdBytes = hexToBytes(entityIdHex);
     for (final memberHex in recipients) {
       if (!leg(memberHex)) continue;
+      if (withRoster) {
+        // As `sendEncryptedPayload` sends a frame that names a group, with
+        // the epoch and hash (§16.2.2, D-152).
+        await _ctx.sendToUser(
+          recipientUserId: hexToBytes(memberHex),
+          messageType: type,
+          payload: Uint8List.fromList(payload),
+          groupId: groupIdBytes,
+          groupMembershipEpoch: roster.epoch,
+          groupMembershipHash: roster.hash,
+        );
+        continue;
+      }
       await _ctx.sendEncryptedPayload(
         hexToBytes(memberHex),
         type,
@@ -498,7 +520,8 @@ class PollService {
     if (removedOptions != null) msg.removedOptions.addAll(removedOptions);
     if (newDeadline != null) msg.newDeadline = Int64(newDeadline);
 
-    await _fanoutToEntity(poll.groupId, proto.MessageType.MT_POLL_UPDATE, msg.writeToBuffer());
+    await _fanoutToEntity(poll.groupId, proto.MessageType.MT_POLL_UPDATE, msg.writeToBuffer(),
+        withRoster: true);
   }
 
   Future<void> _broadcastPollSnapshot(Poll poll) async {
@@ -637,7 +660,10 @@ class PollService {
       return false;
     }
     final poll = pollManager.polls[pollId];
-    if (poll == null || poll.closed) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    // §18.3.4 rule 1: a vote cast after the deadline does not count — it
+    // is not sent either, also before the deadline tick closes the poll.
+    if (poll == null || !PollManager.openForVoting(poll, nowMs)) return false;
     if (poll.settings.anonymous) {
       throw StateError('Use submitPollVoteAnonymous for anonymous polls');
     }
@@ -649,7 +675,7 @@ class PollService {
       dateResponses: dateResponses ?? {},
       scaleValue: scaleValue ?? 0,
       freeText: freeText ?? '',
-      votedAt: DateTime.now().millisecondsSinceEpoch,
+      votedAt: nowMs,
     );
     if (!pollManager.recordVote(vote)) return false;
     await _sendPollVoteNonAnonymous(poll, vote);
@@ -675,7 +701,10 @@ class PollService {
       return false;
     }
     final poll = pollManager.polls[pollId];
-    if (poll == null || poll.closed) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    // §18.3.4 rule 1: checked here, before the old vote is revoked — the
+    // result of recordVote below does not stop the send on this path.
+    if (poll == null || !PollManager.openForVoting(poll, nowMs)) return false;
     if (!poll.settings.anonymous) {
       throw StateError('Poll is not configured as anonymous');
     }
@@ -688,7 +717,7 @@ class PollService {
       dateResponses: dateResponses ?? {},
       scaleValue: scaleValue ?? 0,
       freeText: freeText ?? '',
-      votedAt: DateTime.now().millisecondsSinceEpoch,
+      votedAt: nowMs,
       anonymous: true,
     );
 
@@ -1004,12 +1033,10 @@ class PollService {
         _log.debug('Duplicate key image for $pollIdHex, dropping');
         return;
       }
-      seen.add(keyImageHex);
 
       final voteMsg = proto.PollVoteMsg.fromBuffer(payload);
       final record = _decodePollVote(voteMsg, voterIdHex: keyImageHex, anonymous: true);
-      record.voterName = '';
-      pollManager.recordVote(PollVoteRecord(
+      final counted = pollManager.recordVote(PollVoteRecord(
         pollId: record.pollId,
         voterIdHex: keyImageHex,
         voterName: '',
@@ -1020,6 +1047,11 @@ class PollService {
         votedAt: record.votedAt,
         anonymous: true,
       ));
+      // A vote that does not count leaves no key image: the set says "a vote
+      // of this key image is counted", as init() rebuilds it from the stored
+      // votes and handlePollRevoke clears it.
+      if (!counted) return;
+      seen.add(keyImageHex);
       onPollTallyUpdated?.call(pollIdHex);
       _ctx.notifyStateChanged();
     } catch (e) {
@@ -1042,6 +1074,9 @@ class PollService {
       final isAdmin = role == 'owner' || role == 'admin';
       if (!isCreator && !isAdmin) {
         _log.warn('POLL_UPDATE from non-privileged ${senderHex.substring(0, 8)}, ignoring');
+        // §16.2.2 (D-152): an admin of a newer member state — the change
+        // waits for it.
+        _ctx.roleRefused(poll.groupId, event);
         return;
       }
 

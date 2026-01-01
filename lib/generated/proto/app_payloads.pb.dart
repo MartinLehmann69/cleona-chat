@@ -580,154 +580,6 @@ class PeerAddressProto extends $pb.GeneratedMessage {
   void clearFailCount() => clearField(8);
 }
 
-class ContactRequestMsg extends $pb.GeneratedMessage {
-  factory ContactRequestMsg({
-    $core.String? displayName,
-    $core.List<$core.int>? ed25519PublicKey,
-    $core.List<$core.int>? mlDsaPublicKey,
-    $core.List<$core.int>? x25519PublicKey,
-    $core.List<$core.int>? mlKemPublicKey,
-    $core.String? message,
-    $core.List<$core.int>? profilePicture,
-    $core.String? description,
-  }) {
-    final $result = create();
-    if (displayName != null) {
-      $result.displayName = displayName;
-    }
-    if (ed25519PublicKey != null) {
-      $result.ed25519PublicKey = ed25519PublicKey;
-    }
-    if (mlDsaPublicKey != null) {
-      $result.mlDsaPublicKey = mlDsaPublicKey;
-    }
-    if (x25519PublicKey != null) {
-      $result.x25519PublicKey = x25519PublicKey;
-    }
-    if (mlKemPublicKey != null) {
-      $result.mlKemPublicKey = mlKemPublicKey;
-    }
-    if (message != null) {
-      $result.message = message;
-    }
-    if (profilePicture != null) {
-      $result.profilePicture = profilePicture;
-    }
-    if (description != null) {
-      $result.description = description;
-    }
-    return $result;
-  }
-  ContactRequestMsg._() : super();
-  factory ContactRequestMsg.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory ContactRequestMsg.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'ContactRequestMsg', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..aOS(1, _omitFieldNames ? '' : 'displayName')
-    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'ed25519PublicKey', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'mlDsaPublicKey', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'x25519PublicKey', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(5, _omitFieldNames ? '' : 'mlKemPublicKey', $pb.PbFieldType.OY)
-    ..aOS(6, _omitFieldNames ? '' : 'message')
-    ..a<$core.List<$core.int>>(7, _omitFieldNames ? '' : 'profilePicture', $pb.PbFieldType.OY)
-    ..aOS(8, _omitFieldNames ? '' : 'description')
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  ContactRequestMsg clone() => ContactRequestMsg()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  ContactRequestMsg copyWith(void Function(ContactRequestMsg) updates) => super.copyWith((message) => updates(message as ContactRequestMsg)) as ContactRequestMsg;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static ContactRequestMsg create() => ContactRequestMsg._();
-  ContactRequestMsg createEmptyInstance() => create();
-  static $pb.PbList<ContactRequestMsg> createRepeated() => $pb.PbList<ContactRequestMsg>();
-  @$core.pragma('dart2js:noInline')
-  static ContactRequestMsg getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<ContactRequestMsg>(create);
-  static ContactRequestMsg? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get displayName => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set displayName($core.String v) { $_setString(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasDisplayName() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearDisplayName() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.int> get ed25519PublicKey => $_getN(1);
-  @$pb.TagNumber(2)
-  set ed25519PublicKey($core.List<$core.int> v) { $_setBytes(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasEd25519PublicKey() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearEd25519PublicKey() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.List<$core.int> get mlDsaPublicKey => $_getN(2);
-  @$pb.TagNumber(3)
-  set mlDsaPublicKey($core.List<$core.int> v) { $_setBytes(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasMlDsaPublicKey() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearMlDsaPublicKey() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.List<$core.int> get x25519PublicKey => $_getN(3);
-  @$pb.TagNumber(4)
-  set x25519PublicKey($core.List<$core.int> v) { $_setBytes(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasX25519PublicKey() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearX25519PublicKey() => clearField(4);
-
-  @$pb.TagNumber(5)
-  $core.List<$core.int> get mlKemPublicKey => $_getN(4);
-  @$pb.TagNumber(5)
-  set mlKemPublicKey($core.List<$core.int> v) { $_setBytes(4, v); }
-  @$pb.TagNumber(5)
-  $core.bool hasMlKemPublicKey() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearMlKemPublicKey() => clearField(5);
-
-  @$pb.TagNumber(6)
-  $core.String get message => $_getSZ(5);
-  @$pb.TagNumber(6)
-  set message($core.String v) { $_setString(5, v); }
-  @$pb.TagNumber(6)
-  $core.bool hasMessage() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearMessage() => clearField(6);
-
-  @$pb.TagNumber(7)
-  $core.List<$core.int> get profilePicture => $_getN(6);
-  @$pb.TagNumber(7)
-  set profilePicture($core.List<$core.int> v) { $_setBytes(6, v); }
-  @$pb.TagNumber(7)
-  $core.bool hasProfilePicture() => $_has(6);
-  @$pb.TagNumber(7)
-  void clearProfilePicture() => clearField(7);
-
-  @$pb.TagNumber(8)
-  $core.String get description => $_getSZ(7);
-  @$pb.TagNumber(8)
-  set description($core.String v) { $_setString(7, v); }
-  @$pb.TagNumber(8)
-  $core.bool hasDescription() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearDescription() => clearField(8);
-}
-
 class ContactRequestResponse extends $pb.GeneratedMessage {
   factory ContactRequestResponse({
     $core.bool? accepted,
@@ -2526,6 +2378,75 @@ class ChannelRoleUpdate extends $pb.GeneratedMessage {
   void clearNewRole() => clearField(3);
 }
 
+/// §16.3 "Directory" (S444 E-27): admin → owner of a public channel, once when
+/// the sender becomes admin (MT_CHANNEL_ADMIN_PSEUDONYM). The owner takes it
+/// only from a member that is admin in this channel and names it among "the
+/// publisher pseudonyms of its admins (at most 16)" at the next renewal.
+class ChannelAdminPseudonym extends $pb.GeneratedMessage {
+  factory ChannelAdminPseudonym({
+    $core.List<$core.int>? channelId,
+    $core.List<$core.int>? pseudonym,
+  }) {
+    final $result = create();
+    if (channelId != null) {
+      $result.channelId = channelId;
+    }
+    if (pseudonym != null) {
+      $result.pseudonym = pseudonym;
+    }
+    return $result;
+  }
+  ChannelAdminPseudonym._() : super();
+  factory ChannelAdminPseudonym.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
+  factory ChannelAdminPseudonym.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'ChannelAdminPseudonym', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
+    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'channelId', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'pseudonym', $pb.PbFieldType.OY)
+    ..hasRequiredFields = false
+  ;
+
+  @$core.Deprecated(
+  'Using this can add significant overhead to your binary. '
+  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
+  'Will be removed in next major version')
+  ChannelAdminPseudonym clone() => ChannelAdminPseudonym()..mergeFromMessage(this);
+  @$core.Deprecated(
+  'Using this can add significant overhead to your binary. '
+  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
+  'Will be removed in next major version')
+  ChannelAdminPseudonym copyWith(void Function(ChannelAdminPseudonym) updates) => super.copyWith((message) => updates(message as ChannelAdminPseudonym)) as ChannelAdminPseudonym;
+
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static ChannelAdminPseudonym create() => ChannelAdminPseudonym._();
+  ChannelAdminPseudonym createEmptyInstance() => create();
+  static $pb.PbList<ChannelAdminPseudonym> createRepeated() => $pb.PbList<ChannelAdminPseudonym>();
+  @$core.pragma('dart2js:noInline')
+  static ChannelAdminPseudonym getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<ChannelAdminPseudonym>(create);
+  static ChannelAdminPseudonym? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.List<$core.int> get channelId => $_getN(0);
+  @$pb.TagNumber(1)
+  set channelId($core.List<$core.int> v) { $_setBytes(0, v); }
+  @$pb.TagNumber(1)
+  $core.bool hasChannelId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearChannelId() => clearField(1);
+
+  /// The sender's role pseudonym (§16.5), 32 bytes Ed25519.
+  @$pb.TagNumber(2)
+  $core.List<$core.int> get pseudonym => $_getN(1);
+  @$pb.TagNumber(2)
+  set pseudonym($core.List<$core.int> v) { $_setBytes(1, v); }
+  @$pb.TagNumber(2)
+  $core.bool hasPseudonym() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearPseudonym() => clearField(2);
+}
+
 class ChannelLeave extends $pb.GeneratedMessage {
   factory ChannelLeave({
     $core.List<$core.int>? channelId,
@@ -3298,6 +3219,7 @@ class CallInvite extends $pb.GeneratedMessage {
     $core.int? callerVideoFormatMax,
     $core.List<$core.int>? callerCandidates,
     $core.List<$core.int>? callerDCookie,
+    $core.List<$core.int>? callerKemKeyId,
   }) {
     final $result = create();
     if (callId != null) {
@@ -3339,6 +3261,9 @@ class CallInvite extends $pb.GeneratedMessage {
     if (callerDCookie != null) {
       $result.callerDCookie = callerDCookie;
     }
+    if (callerKemKeyId != null) {
+      $result.callerKemKeyId = callerKemKeyId;
+    }
     return $result;
   }
   CallInvite._() : super();
@@ -3359,6 +3284,7 @@ class CallInvite extends $pb.GeneratedMessage {
     ..a<$core.int>(12, _omitFieldNames ? '' : 'callerVideoFormatMax', $pb.PbFieldType.OU3)
     ..a<$core.List<$core.int>>(13, _omitFieldNames ? '' : 'callerCandidates', $pb.PbFieldType.OY)
     ..a<$core.List<$core.int>>(14, _omitFieldNames ? '' : 'callerDCookie', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(15, _omitFieldNames ? '' : 'callerKemKeyId', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -3666,6 +3592,24 @@ class CallInvite extends $pb.GeneratedMessage {
   $core.bool hasCallerDCookie() => $_has(12);
   @$pb.TagNumber(14)
   void clearCallerDCookie() => clearField(14);
+
+  /// Which ML-KEM key of the callee `caller_kem_ciphertext` was encapsulated
+  /// to: the first 4 B of SHA-256 over that public key (S442 V-1, owner E-13).
+  /// The callee decapsulates with the key it names, current or previous
+  /// (v4_2 §4.5.4 "Routine KEM rotation — retention of the previous keys").
+  /// ML-KEM never reports a wrong key — it returns a pseudo-random secret
+  /// (implicit rejection, FIPS 203) — so without this field a share sent to
+  /// the key from before a rotation yields two different `call_key`s and a
+  /// silent call. Empty: the sender is 4.2.8/4.2.9; the callee uses its
+  /// current key, as those versions do.
+  @$pb.TagNumber(15)
+  $core.List<$core.int> get callerKemKeyId => $_getN(13);
+  @$pb.TagNumber(15)
+  set callerKemKeyId($core.List<$core.int> v) { $_setBytes(13, v); }
+  @$pb.TagNumber(15)
+  $core.bool hasCallerKemKeyId() => $_has(13);
+  @$pb.TagNumber(15)
+  void clearCallerKemKeyId() => clearField(15);
 }
 
 class CallAnswer extends $pb.GeneratedMessage {
@@ -3677,6 +3621,7 @@ class CallAnswer extends $pb.GeneratedMessage {
     $core.int? selectedVideoFormat,
     $core.List<$core.int>? calleeCandidates,
     $core.List<$core.int>? calleeDCookie,
+    $core.List<$core.int>? calleeKemKeyId,
   }) {
     final $result = create();
     if (callId != null) {
@@ -3700,6 +3645,9 @@ class CallAnswer extends $pb.GeneratedMessage {
     if (calleeDCookie != null) {
       $result.calleeDCookie = calleeDCookie;
     }
+    if (calleeKemKeyId != null) {
+      $result.calleeKemKeyId = calleeKemKeyId;
+    }
     return $result;
   }
   CallAnswer._() : super();
@@ -3714,6 +3662,7 @@ class CallAnswer extends $pb.GeneratedMessage {
     ..a<$core.int>(5, _omitFieldNames ? '' : 'selectedVideoFormat', $pb.PbFieldType.OU3)
     ..a<$core.List<$core.int>>(6, _omitFieldNames ? '' : 'calleeCandidates', $pb.PbFieldType.OY)
     ..a<$core.List<$core.int>>(7, _omitFieldNames ? '' : 'calleeDCookie', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'calleeKemKeyId', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -3825,6 +3774,17 @@ class CallAnswer extends $pb.GeneratedMessage {
   $core.bool hasCalleeDCookie() => $_has(6);
   @$pb.TagNumber(7)
   void clearCalleeDCookie() => clearField(7);
+
+  /// Which ML-KEM key of the caller `callee_kem_ciphertext` was encapsulated
+  /// to — same form and reason as `CallInvite.caller_kem_key_id` (S442 V-1).
+  @$pb.TagNumber(8)
+  $core.List<$core.int> get calleeKemKeyId => $_getN(7);
+  @$pb.TagNumber(8)
+  set calleeKemKeyId($core.List<$core.int> v) { $_setBytes(7, v); }
+  @$pb.TagNumber(8)
+  $core.bool hasCalleeKemKeyId() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearCalleeKemKeyId() => clearField(8);
 }
 
 class CallReject extends $pb.GeneratedMessage {
@@ -4193,98 +4153,8 @@ class CallMissed extends $pb.GeneratedMessage {
   void clearIsVideo() => clearField(2);
 }
 
-class IceCandidate extends $pb.GeneratedMessage {
-  factory IceCandidate({
-    $core.List<$core.int>? callId,
-    $core.String? candidate,
-    $core.String? sdpMid,
-    $core.int? sdpMLineIndex,
-  }) {
-    final $result = create();
-    if (callId != null) {
-      $result.callId = callId;
-    }
-    if (candidate != null) {
-      $result.candidate = candidate;
-    }
-    if (sdpMid != null) {
-      $result.sdpMid = sdpMid;
-    }
-    if (sdpMLineIndex != null) {
-      $result.sdpMLineIndex = sdpMLineIndex;
-    }
-    return $result;
-  }
-  IceCandidate._() : super();
-  factory IceCandidate.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory IceCandidate.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'IceCandidate', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'callId', $pb.PbFieldType.OY)
-    ..aOS(2, _omitFieldNames ? '' : 'candidate')
-    ..aOS(3, _omitFieldNames ? '' : 'sdpMid')
-    ..a<$core.int>(4, _omitFieldNames ? '' : 'sdpMLineIndex', $pb.PbFieldType.OU3)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  IceCandidate clone() => IceCandidate()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  IceCandidate copyWith(void Function(IceCandidate) updates) => super.copyWith((message) => updates(message as IceCandidate)) as IceCandidate;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static IceCandidate create() => IceCandidate._();
-  IceCandidate createEmptyInstance() => create();
-  static $pb.PbList<IceCandidate> createRepeated() => $pb.PbList<IceCandidate>();
-  @$core.pragma('dart2js:noInline')
-  static IceCandidate getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<IceCandidate>(create);
-  static IceCandidate? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get callId => $_getN(0);
-  @$pb.TagNumber(1)
-  set callId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasCallId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearCallId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.String get candidate => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set candidate($core.String v) { $_setString(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasCandidate() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearCandidate() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.String get sdpMid => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set sdpMid($core.String v) { $_setString(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasSdpMid() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearSdpMid() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.int get sdpMLineIndex => $_getIZ(3);
-  @$pb.TagNumber(4)
-  set sdpMLineIndex($core.int v) { $_setUnsignedInt32(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasSdpMLineIndex() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearSdpMLineIndex() => clearField(4);
-}
-
+/// S438: `IceCandidate` (WebRTC-style signalling, never sent; calls punch per
+/// §17.3) deleted — no code user.
 class CallRejoin extends $pb.GeneratedMessage {
   factory CallRejoin({
     $core.List<$core.int>? callId,
@@ -5696,170 +5566,6 @@ class ModerationProofRecord extends $pb.GeneratedMessage {
   void clearEligibilitySnapshotHash() => clearField(8);
 }
 
-class CsamReporterQuorumProof extends $pb.GeneratedMessage {
-  factory CsamReporterQuorumProof({
-    $core.List<$core.int>? channelId,
-    $core.Iterable<CsamReportSig>? reporterSigs,
-  }) {
-    final $result = create();
-    if (channelId != null) {
-      $result.channelId = channelId;
-    }
-    if (reporterSigs != null) {
-      $result.reporterSigs.addAll(reporterSigs);
-    }
-    return $result;
-  }
-  CsamReporterQuorumProof._() : super();
-  factory CsamReporterQuorumProof.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory CsamReporterQuorumProof.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'CsamReporterQuorumProof', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'channelId', $pb.PbFieldType.OY)
-    ..pc<CsamReportSig>(2, _omitFieldNames ? '' : 'reporterSigs', $pb.PbFieldType.PM, subBuilder: CsamReportSig.create)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  CsamReporterQuorumProof clone() => CsamReporterQuorumProof()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  CsamReporterQuorumProof copyWith(void Function(CsamReporterQuorumProof) updates) => super.copyWith((message) => updates(message as CsamReporterQuorumProof)) as CsamReporterQuorumProof;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static CsamReporterQuorumProof create() => CsamReporterQuorumProof._();
-  CsamReporterQuorumProof createEmptyInstance() => create();
-  static $pb.PbList<CsamReporterQuorumProof> createRepeated() => $pb.PbList<CsamReporterQuorumProof>();
-  @$core.pragma('dart2js:noInline')
-  static CsamReporterQuorumProof getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<CsamReporterQuorumProof>(create);
-  static CsamReporterQuorumProof? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get channelId => $_getN(0);
-  @$pb.TagNumber(1)
-  set channelId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasChannelId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearChannelId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<CsamReportSig> get reporterSigs => $_getList(1);
-}
-
-class CsamReportSig extends $pb.GeneratedMessage {
-  factory CsamReportSig({
-    $core.List<$core.int>? reporterUserId,
-    $core.List<$core.int>? sigEd25519,
-    $core.List<$core.int>? sigMlDsa,
-    $core.List<$core.int>? reportId,
-    $fixnum.Int64? reportedAtMs,
-  }) {
-    final $result = create();
-    if (reporterUserId != null) {
-      $result.reporterUserId = reporterUserId;
-    }
-    if (sigEd25519 != null) {
-      $result.sigEd25519 = sigEd25519;
-    }
-    if (sigMlDsa != null) {
-      $result.sigMlDsa = sigMlDsa;
-    }
-    if (reportId != null) {
-      $result.reportId = reportId;
-    }
-    if (reportedAtMs != null) {
-      $result.reportedAtMs = reportedAtMs;
-    }
-    return $result;
-  }
-  CsamReportSig._() : super();
-  factory CsamReportSig.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory CsamReportSig.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'CsamReportSig', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'reporterUserId', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'sigEd25519', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'sigMlDsa', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'reportId', $pb.PbFieldType.OY)
-    ..a<$fixnum.Int64>(5, _omitFieldNames ? '' : 'reportedAtMs', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  CsamReportSig clone() => CsamReportSig()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  CsamReportSig copyWith(void Function(CsamReportSig) updates) => super.copyWith((message) => updates(message as CsamReportSig)) as CsamReportSig;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static CsamReportSig create() => CsamReportSig._();
-  CsamReportSig createEmptyInstance() => create();
-  static $pb.PbList<CsamReportSig> createRepeated() => $pb.PbList<CsamReportSig>();
-  @$core.pragma('dart2js:noInline')
-  static CsamReportSig getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<CsamReportSig>(create);
-  static CsamReportSig? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get reporterUserId => $_getN(0);
-  @$pb.TagNumber(1)
-  set reporterUserId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasReporterUserId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearReporterUserId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.int> get sigEd25519 => $_getN(1);
-  @$pb.TagNumber(2)
-  set sigEd25519($core.List<$core.int> v) { $_setBytes(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasSigEd25519() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearSigEd25519() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.List<$core.int> get sigMlDsa => $_getN(2);
-  @$pb.TagNumber(3)
-  set sigMlDsa($core.List<$core.int> v) { $_setBytes(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasSigMlDsa() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearSigMlDsa() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.List<$core.int> get reportId => $_getN(3);
-  @$pb.TagNumber(4)
-  set reportId($core.List<$core.int> v) { $_setBytes(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasReportId() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearReportId() => clearField(4);
-
-  @$pb.TagNumber(5)
-  $fixnum.Int64 get reportedAtMs => $_getI64(4);
-  @$pb.TagNumber(5)
-  set reportedAtMs($fixnum.Int64 v) { $_setInt64(4, v); }
-  @$pb.TagNumber(5)
-  $core.bool hasReportedAtMs() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearReportedAtMs() => clearField(5);
-}
-
 class ChannelIndexEntryProto extends $pb.GeneratedMessage {
   factory ChannelIndexEntryProto({
     $core.List<$core.int>? channelId,
@@ -6807,291 +6513,6 @@ class ReactionHolder extends $pb.GeneratedMessage {
   void clearEmoji() => clearField(2);
 }
 
-class MediaChunk extends $pb.GeneratedMessage {
-  factory MediaChunk({
-    $core.List<$core.int>? transferId,
-    $core.int? chunkIndex,
-    $core.int? totalChunks,
-    $core.List<$core.int>? chunkData,
-    $core.List<$core.int>? originalRecipientId,
-  }) {
-    final $result = create();
-    if (transferId != null) {
-      $result.transferId = transferId;
-    }
-    if (chunkIndex != null) {
-      $result.chunkIndex = chunkIndex;
-    }
-    if (totalChunks != null) {
-      $result.totalChunks = totalChunks;
-    }
-    if (chunkData != null) {
-      $result.chunkData = chunkData;
-    }
-    if (originalRecipientId != null) {
-      $result.originalRecipientId = originalRecipientId;
-    }
-    return $result;
-  }
-  MediaChunk._() : super();
-  factory MediaChunk.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory MediaChunk.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'MediaChunk', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'transferId', $pb.PbFieldType.OY)
-    ..a<$core.int>(2, _omitFieldNames ? '' : 'chunkIndex', $pb.PbFieldType.OU3)
-    ..a<$core.int>(3, _omitFieldNames ? '' : 'totalChunks', $pb.PbFieldType.OU3)
-    ..a<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'chunkData', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(5, _omitFieldNames ? '' : 'originalRecipientId', $pb.PbFieldType.OY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  MediaChunk clone() => MediaChunk()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  MediaChunk copyWith(void Function(MediaChunk) updates) => super.copyWith((message) => updates(message as MediaChunk)) as MediaChunk;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static MediaChunk create() => MediaChunk._();
-  MediaChunk createEmptyInstance() => create();
-  static $pb.PbList<MediaChunk> createRepeated() => $pb.PbList<MediaChunk>();
-  @$core.pragma('dart2js:noInline')
-  static MediaChunk getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<MediaChunk>(create);
-  static MediaChunk? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get transferId => $_getN(0);
-  @$pb.TagNumber(1)
-  set transferId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasTransferId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearTransferId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.int get chunkIndex => $_getIZ(1);
-  @$pb.TagNumber(2)
-  set chunkIndex($core.int v) { $_setUnsignedInt32(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasChunkIndex() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearChunkIndex() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.int get totalChunks => $_getIZ(2);
-  @$pb.TagNumber(3)
-  set totalChunks($core.int v) { $_setUnsignedInt32(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasTotalChunks() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearTotalChunks() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.List<$core.int> get chunkData => $_getN(3);
-  @$pb.TagNumber(4)
-  set chunkData($core.List<$core.int> v) { $_setBytes(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasChunkData() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearChunkData() => clearField(4);
-
-  @$pb.TagNumber(5)
-  $core.List<$core.int> get originalRecipientId => $_getN(4);
-  @$pb.TagNumber(5)
-  set originalRecipientId($core.List<$core.int> v) { $_setBytes(4, v); }
-  @$pb.TagNumber(5)
-  $core.bool hasOriginalRecipientId() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearOriginalRecipientId() => clearField(5);
-}
-
-///  ── Two-Stage Media Stage-2 (V3) ────────────────────────────────────
-///
-///  MEDIA_ANNOUNCE (Stage 1) carries metadata + thumbnail. The receiver
-///  then asks for the actual content via MT_MEDIA_REQUEST (payload =
-///  original messageId bytes). The sender splits the file into
-///  MediaRequestChunk frames, each shipped as its own ApplicationFrame
-///  (per-chunk KEM-encrypted via sendToUser), and finalises with a
-///  MediaRequestComplete carrying the SHA-256 of the assembled bytes for
-///  receiver-side integrity-check. Architecture §5.7 + §1797.
-class MediaRequestChunk extends $pb.GeneratedMessage {
-  factory MediaRequestChunk({
-    $core.List<$core.int>? mediaId,
-    $core.int? chunkIndex,
-    $core.int? totalChunks,
-    $core.List<$core.int>? data,
-  }) {
-    final $result = create();
-    if (mediaId != null) {
-      $result.mediaId = mediaId;
-    }
-    if (chunkIndex != null) {
-      $result.chunkIndex = chunkIndex;
-    }
-    if (totalChunks != null) {
-      $result.totalChunks = totalChunks;
-    }
-    if (data != null) {
-      $result.data = data;
-    }
-    return $result;
-  }
-  MediaRequestChunk._() : super();
-  factory MediaRequestChunk.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory MediaRequestChunk.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'MediaRequestChunk', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'mediaId', $pb.PbFieldType.OY)
-    ..a<$core.int>(2, _omitFieldNames ? '' : 'chunkIndex', $pb.PbFieldType.OU3)
-    ..a<$core.int>(3, _omitFieldNames ? '' : 'totalChunks', $pb.PbFieldType.OU3)
-    ..a<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'data', $pb.PbFieldType.OY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  MediaRequestChunk clone() => MediaRequestChunk()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  MediaRequestChunk copyWith(void Function(MediaRequestChunk) updates) => super.copyWith((message) => updates(message as MediaRequestChunk)) as MediaRequestChunk;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static MediaRequestChunk create() => MediaRequestChunk._();
-  MediaRequestChunk createEmptyInstance() => create();
-  static $pb.PbList<MediaRequestChunk> createRepeated() => $pb.PbList<MediaRequestChunk>();
-  @$core.pragma('dart2js:noInline')
-  static MediaRequestChunk getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<MediaRequestChunk>(create);
-  static MediaRequestChunk? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get mediaId => $_getN(0);
-  @$pb.TagNumber(1)
-  set mediaId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasMediaId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearMediaId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.int get chunkIndex => $_getIZ(1);
-  @$pb.TagNumber(2)
-  set chunkIndex($core.int v) { $_setUnsignedInt32(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasChunkIndex() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearChunkIndex() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.int get totalChunks => $_getIZ(2);
-  @$pb.TagNumber(3)
-  set totalChunks($core.int v) { $_setUnsignedInt32(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasTotalChunks() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearTotalChunks() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.List<$core.int> get data => $_getN(3);
-  @$pb.TagNumber(4)
-  set data($core.List<$core.int> v) { $_setBytes(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasData() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearData() => clearField(4);
-}
-
-class MediaRequestComplete extends $pb.GeneratedMessage {
-  factory MediaRequestComplete({
-    $core.List<$core.int>? mediaId,
-    $core.List<$core.int>? contentHash,
-    $fixnum.Int64? totalSize,
-  }) {
-    final $result = create();
-    if (mediaId != null) {
-      $result.mediaId = mediaId;
-    }
-    if (contentHash != null) {
-      $result.contentHash = contentHash;
-    }
-    if (totalSize != null) {
-      $result.totalSize = totalSize;
-    }
-    return $result;
-  }
-  MediaRequestComplete._() : super();
-  factory MediaRequestComplete.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory MediaRequestComplete.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'MediaRequestComplete', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'mediaId', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'contentHash', $pb.PbFieldType.OY)
-    ..a<$fixnum.Int64>(3, _omitFieldNames ? '' : 'totalSize', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  MediaRequestComplete clone() => MediaRequestComplete()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  MediaRequestComplete copyWith(void Function(MediaRequestComplete) updates) => super.copyWith((message) => updates(message as MediaRequestComplete)) as MediaRequestComplete;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static MediaRequestComplete create() => MediaRequestComplete._();
-  MediaRequestComplete createEmptyInstance() => create();
-  static $pb.PbList<MediaRequestComplete> createRepeated() => $pb.PbList<MediaRequestComplete>();
-  @$core.pragma('dart2js:noInline')
-  static MediaRequestComplete getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<MediaRequestComplete>(create);
-  static MediaRequestComplete? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get mediaId => $_getN(0);
-  @$pb.TagNumber(1)
-  set mediaId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasMediaId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearMediaId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.int> get contentHash => $_getN(1);
-  @$pb.TagNumber(2)
-  set contentHash($core.List<$core.int> v) { $_setBytes(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasContentHash() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearContentHash() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $fixnum.Int64 get totalSize => $_getI64(2);
-  @$pb.TagNumber(3)
-  set totalSize($fixnum.Int64 v) { $_setInt64(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasTotalSize() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearTotalSize() => clearField(3);
-}
-
 class CallRttPing extends $pb.GeneratedMessage {
   factory CallRttPing({
     $core.List<$core.int>? callId,
@@ -7992,6 +7413,7 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
     $core.List<$core.int>? dCookie,
     $core.List<$core.int>? dCandidates,
     $core.Iterable<$core.List<$core.int>>? joinedParticipants,
+    $core.List<$core.int>? dKemKeyId,
   }) {
     final $result = create();
     if (callId != null) {
@@ -8021,6 +7443,9 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
     if (joinedParticipants != null) {
       $result.joinedParticipants.addAll(joinedParticipants);
     }
+    if (dKemKeyId != null) {
+      $result.dKemKeyId = dKemKeyId;
+    }
     return $result;
   }
   GroupCallSenderKey._() : super();
@@ -8037,6 +7462,7 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(7, _omitFieldNames ? '' : 'dCookie', $pb.PbFieldType.OY)
     ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'dCandidates', $pb.PbFieldType.OY)
     ..p<$core.List<$core.int>>(9, _omitFieldNames ? '' : 'joinedParticipants', $pb.PbFieldType.PY)
+    ..a<$core.List<$core.int>>(10, _omitFieldNames ? '' : 'dKemKeyId', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -8185,6 +7611,17 @@ class GroupCallSenderKey extends $pb.GeneratedMessage {
   ///  and the receive path already checks it against the outer identifier.
   @$pb.TagNumber(9)
   $core.List<$core.List<$core.int>> get joinedParticipants => $_getList(8);
+
+  /// Which ML-KEM key of the recipient `d_kem_ciphertext` was encapsulated
+  /// to — same form and reason as `CallInvite.caller_kem_key_id` (S442 V-1).
+  @$pb.TagNumber(10)
+  $core.List<$core.int> get dKemKeyId => $_getN(9);
+  @$pb.TagNumber(10)
+  set dKemKeyId($core.List<$core.int> v) { $_setBytes(9, v); }
+  @$pb.TagNumber(10)
+  $core.bool hasDKemKeyId() => $_has(9);
+  @$pb.TagNumber(10)
+  void clearDKemKeyId() => clearField(10);
 }
 
 /// Whiteboard stroke data — real-time streaming via Overlay Multicast Tree.
@@ -9171,6 +8608,7 @@ enum ReconcileFrame_Kind {
   progress, 
   cancel, 
   attachment, 
+  calendar, 
   notSet
 }
 
@@ -9184,6 +8622,7 @@ class ReconcileFrame extends $pb.GeneratedMessage {
     ReconcileProgress? progress,
     ReconcileCancel? cancel,
     ReconcileAttachment? attachment,
+    ReconcileCalendar? calendar,
   }) {
     final $result = create();
     if (reconcileId != null) {
@@ -9210,6 +8649,9 @@ class ReconcileFrame extends $pb.GeneratedMessage {
     if (attachment != null) {
       $result.attachment = attachment;
     }
+    if (calendar != null) {
+      $result.calendar = calendar;
+    }
     return $result;
   }
   ReconcileFrame._() : super();
@@ -9224,10 +8666,11 @@ class ReconcileFrame extends $pb.GeneratedMessage {
     6 : ReconcileFrame_Kind.progress,
     7 : ReconcileFrame_Kind.cancel,
     8 : ReconcileFrame_Kind.attachment,
+    9 : ReconcileFrame_Kind.calendar,
     0 : ReconcileFrame_Kind.notSet
   };
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'ReconcileFrame', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..oo(0, [2, 3, 4, 5, 6, 7, 8])
+    ..oo(0, [2, 3, 4, 5, 6, 7, 8, 9])
     ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'reconcileId', $pb.PbFieldType.OY)
     ..aOM<ReconcileHeader>(2, _omitFieldNames ? '' : 'header', subBuilder: ReconcileHeader.create)
     ..aOM<ReconcileManifest>(3, _omitFieldNames ? '' : 'manifest', subBuilder: ReconcileManifest.create)
@@ -9236,6 +8679,7 @@ class ReconcileFrame extends $pb.GeneratedMessage {
     ..aOM<ReconcileProgress>(6, _omitFieldNames ? '' : 'progress', subBuilder: ReconcileProgress.create)
     ..aOM<ReconcileCancel>(7, _omitFieldNames ? '' : 'cancel', subBuilder: ReconcileCancel.create)
     ..aOM<ReconcileAttachment>(8, _omitFieldNames ? '' : 'attachment', subBuilder: ReconcileAttachment.create)
+    ..aOM<ReconcileCalendar>(9, _omitFieldNames ? '' : 'calendar', subBuilder: ReconcileCalendar.create)
     ..hasRequiredFields = false
   ;
 
@@ -9352,6 +8796,19 @@ class ReconcileFrame extends $pb.GeneratedMessage {
   void clearAttachment() => clearField(8);
   @$pb.TagNumber(8)
   ReconcileAttachment ensureAttachment() => $_ensure(7);
+
+  /// §13.5.2 (D-147): a full calendar copy handed back after a recovery —
+  /// outside the numbered packets of the answer.
+  @$pb.TagNumber(9)
+  ReconcileCalendar get calendar => $_getN(8);
+  @$pb.TagNumber(9)
+  set calendar(ReconcileCalendar v) { setField(9, v); }
+  @$pb.TagNumber(9)
+  $core.bool hasCalendar() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearCalendar() => clearField(9);
+  @$pb.TagNumber(9)
+  ReconcileCalendar ensureCalendar() => $_ensure(8);
 }
 
 /// What the handover does not carry (§14.6.3): the conversation list with
@@ -9912,6 +9369,8 @@ class ReconcileFetch extends $pb.GeneratedMessage {
     $core.int? newest,
     $core.int? window,
     $fixnum.Int64? sinceMs,
+    $core.bool? restore,
+    $core.Iterable<ReconcileCalendarAsk>? calendar,
   }) {
     final $result = create();
     if (fetchId != null) {
@@ -9938,6 +9397,12 @@ class ReconcileFetch extends $pb.GeneratedMessage {
     if (sinceMs != null) {
       $result.sinceMs = sinceMs;
     }
+    if (restore != null) {
+      $result.restore = restore;
+    }
+    if (calendar != null) {
+      $result.calendar.addAll(calendar);
+    }
     return $result;
   }
   ReconcileFetch._() : super();
@@ -9953,6 +9418,8 @@ class ReconcileFetch extends $pb.GeneratedMessage {
     ..a<$core.int>(6, _omitFieldNames ? '' : 'newest', $pb.PbFieldType.OU3)
     ..a<$core.int>(7, _omitFieldNames ? '' : 'window', $pb.PbFieldType.OU3)
     ..aInt64(8, _omitFieldNames ? '' : 'sinceMs')
+    ..aOB(9, _omitFieldNames ? '' : 'restore')
+    ..pc<ReconcileCalendarAsk>(10, _omitFieldNames ? '' : 'calendar', $pb.PbFieldType.PM, subBuilder: ReconcileCalendarAsk.create)
     ..hasRequiredFields = false
   ;
 
@@ -10036,6 +9503,194 @@ class ReconcileFetch extends $pb.GeneratedMessage {
   $core.bool hasSinceMs() => $_has(7);
   @$pb.TagNumber(8)
   void clearSinceMs() => clearField(8);
+
+  /// §13.5.1 (D-147), on a SINCE fetch: the restore mark. The party answers
+  /// with the head of each conversation in the pair's scope and its newest
+  /// `newest` messages — its own and those of the requester it holds — or,
+  /// with conv_ids named, the full history of those conversations. A 4.2.8 or
+  /// 4.2.9 party does not read the field and answers as to §9.5.
+  @$pb.TagNumber(9)
+  $core.bool get restore => $_getBF(8);
+  @$pb.TagNumber(9)
+  set restore($core.bool v) { $_setBool(8, v); }
+  @$pb.TagNumber(9)
+  $core.bool hasRestore() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearRestore() => clearField(9);
+
+  /// §13.5.2 "The calendar": the three values of the requester's full
+  /// calendar copy, each signed under its box key (§18.1.5).
+  @$pb.TagNumber(10)
+  $core.List<ReconcileCalendarAsk> get calendar => $_getList(9);
+}
+
+/// §13.5.2: one value of the full calendar copy, asked back after a recovery.
+/// signature: Ed25519 under box_pk over calendarSignatureInput(op: handout,
+/// value, seq: 0, entries: [fetch_id]) — bound to this request.
+class ReconcileCalendarAsk extends $pb.GeneratedMessage {
+  factory ReconcileCalendarAsk({
+    $core.List<$core.int>? value,
+    $core.List<$core.int>? boxPk,
+    $core.List<$core.int>? signature,
+  }) {
+    final $result = create();
+    if (value != null) {
+      $result.value = value;
+    }
+    if (boxPk != null) {
+      $result.boxPk = boxPk;
+    }
+    if (signature != null) {
+      $result.signature = signature;
+    }
+    return $result;
+  }
+  ReconcileCalendarAsk._() : super();
+  factory ReconcileCalendarAsk.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
+  factory ReconcileCalendarAsk.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'ReconcileCalendarAsk', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
+    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'value', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'boxPk', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'signature', $pb.PbFieldType.OY)
+    ..hasRequiredFields = false
+  ;
+
+  @$core.Deprecated(
+  'Using this can add significant overhead to your binary. '
+  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
+  'Will be removed in next major version')
+  ReconcileCalendarAsk clone() => ReconcileCalendarAsk()..mergeFromMessage(this);
+  @$core.Deprecated(
+  'Using this can add significant overhead to your binary. '
+  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
+  'Will be removed in next major version')
+  ReconcileCalendarAsk copyWith(void Function(ReconcileCalendarAsk) updates) => super.copyWith((message) => updates(message as ReconcileCalendarAsk)) as ReconcileCalendarAsk;
+
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static ReconcileCalendarAsk create() => ReconcileCalendarAsk._();
+  ReconcileCalendarAsk createEmptyInstance() => create();
+  static $pb.PbList<ReconcileCalendarAsk> createRepeated() => $pb.PbList<ReconcileCalendarAsk>();
+  @$core.pragma('dart2js:noInline')
+  static ReconcileCalendarAsk getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<ReconcileCalendarAsk>(create);
+  static ReconcileCalendarAsk? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.List<$core.int> get value => $_getN(0);
+  @$pb.TagNumber(1)
+  set value($core.List<$core.int> v) { $_setBytes(0, v); }
+  @$pb.TagNumber(1)
+  $core.bool hasValue() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearValue() => clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.List<$core.int> get boxPk => $_getN(1);
+  @$pb.TagNumber(2)
+  set boxPk($core.List<$core.int> v) { $_setBytes(1, v); }
+  @$pb.TagNumber(2)
+  $core.bool hasBoxPk() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearBoxPk() => clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.List<$core.int> get signature => $_getN(2);
+  @$pb.TagNumber(3)
+  set signature($core.List<$core.int> v) { $_setBytes(2, v); }
+  @$pb.TagNumber(3)
+  $core.bool hasSignature() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearSignature() => clearField(3);
+}
+
+/// §13.5.2: the full calendar copy a holder hands back with its answer —
+/// every entry it holds under the value and the last sequence number.
+class ReconcileCalendar extends $pb.GeneratedMessage {
+  factory ReconcileCalendar({
+    $core.List<$core.int>? fetchId,
+    $core.List<$core.int>? value,
+    $fixnum.Int64? seq,
+    $core.Iterable<$core.List<$core.int>>? entries,
+  }) {
+    final $result = create();
+    if (fetchId != null) {
+      $result.fetchId = fetchId;
+    }
+    if (value != null) {
+      $result.value = value;
+    }
+    if (seq != null) {
+      $result.seq = seq;
+    }
+    if (entries != null) {
+      $result.entries.addAll(entries);
+    }
+    return $result;
+  }
+  ReconcileCalendar._() : super();
+  factory ReconcileCalendar.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
+  factory ReconcileCalendar.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'ReconcileCalendar', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
+    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'fetchId', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'value', $pb.PbFieldType.OY)
+    ..a<$fixnum.Int64>(3, _omitFieldNames ? '' : 'seq', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
+    ..p<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'entries', $pb.PbFieldType.PY)
+    ..hasRequiredFields = false
+  ;
+
+  @$core.Deprecated(
+  'Using this can add significant overhead to your binary. '
+  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
+  'Will be removed in next major version')
+  ReconcileCalendar clone() => ReconcileCalendar()..mergeFromMessage(this);
+  @$core.Deprecated(
+  'Using this can add significant overhead to your binary. '
+  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
+  'Will be removed in next major version')
+  ReconcileCalendar copyWith(void Function(ReconcileCalendar) updates) => super.copyWith((message) => updates(message as ReconcileCalendar)) as ReconcileCalendar;
+
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static ReconcileCalendar create() => ReconcileCalendar._();
+  ReconcileCalendar createEmptyInstance() => create();
+  static $pb.PbList<ReconcileCalendar> createRepeated() => $pb.PbList<ReconcileCalendar>();
+  @$core.pragma('dart2js:noInline')
+  static ReconcileCalendar getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<ReconcileCalendar>(create);
+  static ReconcileCalendar? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.List<$core.int> get fetchId => $_getN(0);
+  @$pb.TagNumber(1)
+  set fetchId($core.List<$core.int> v) { $_setBytes(0, v); }
+  @$pb.TagNumber(1)
+  $core.bool hasFetchId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearFetchId() => clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.List<$core.int> get value => $_getN(1);
+  @$pb.TagNumber(2)
+  set value($core.List<$core.int> v) { $_setBytes(1, v); }
+  @$pb.TagNumber(2)
+  $core.bool hasValue() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearValue() => clearField(2);
+
+  @$pb.TagNumber(3)
+  $fixnum.Int64 get seq => $_getI64(2);
+  @$pb.TagNumber(3)
+  set seq($fixnum.Int64 v) { $_setInt64(2, v); }
+  @$pb.TagNumber(3)
+  $core.bool hasSeq() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearSeq() => clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.List<$core.List<$core.int>> get entries => $_getList(3);
 }
 
 /// §13.5.2 phase 3: the records, newest first.
@@ -10050,6 +9705,7 @@ class ReconcileDeliver extends $pb.GeneratedMessage {
     $core.bool? complete,
     $core.int? seq,
     $core.bool? roundEnd,
+    $core.Iterable<ReconcileChat>? heads,
   }) {
     final $result = create();
     if (fetchId != null) {
@@ -10079,6 +9735,9 @@ class ReconcileDeliver extends $pb.GeneratedMessage {
     if (roundEnd != null) {
       $result.roundEnd = roundEnd;
     }
+    if (heads != null) {
+      $result.heads.addAll(heads);
+    }
     return $result;
   }
   ReconcileDeliver._() : super();
@@ -10095,6 +9754,7 @@ class ReconcileDeliver extends $pb.GeneratedMessage {
     ..aOB(7, _omitFieldNames ? '' : 'complete')
     ..a<$core.int>(8, _omitFieldNames ? '' : 'seq', $pb.PbFieldType.OU3)
     ..aOB(9, _omitFieldNames ? '' : 'roundEnd')
+    ..pc<ReconcileChat>(10, _omitFieldNames ? '' : 'heads', $pb.PbFieldType.PM, subBuilder: ReconcileChat.create)
     ..hasRequiredFields = false
   ;
 
@@ -10172,6 +9832,12 @@ class ReconcileDeliver extends $pb.GeneratedMessage {
   $core.bool hasRoundEnd() => $_has(8);
   @$pb.TagNumber(9)
   void clearRoundEnd() => clearField(9);
+
+  /// §13.5.2 (answer to a restore request), first packet: per conversation
+  /// of the scope the count and size of the history the party holds there —
+  /// what the requester may ask for in full. conv_id empty: the pair's own.
+  @$pb.TagNumber(10)
+  $core.List<ReconcileChat> get heads => $_getList(9);
 }
 
 /// §21.5.3, §9.5: how many of the party's own messages in one conversation of
@@ -10706,6 +10372,7 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
     $core.List<$core.int>? deliveryId,
     $core.List<$core.int>? neighbours,
     $core.List<$core.int>? segmentAddresses,
+    $core.List<$core.int>? node,
   }) {
     final $result = create();
     if (syncId != null) {
@@ -10732,6 +10399,9 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
     if (segmentAddresses != null) {
       $result.segmentAddresses = segmentAddresses;
     }
+    if (node != null) {
+      $result.node = node;
+    }
     return $result;
   }
   TwinSyncEnvelope._() : super();
@@ -10747,6 +10417,7 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(6, _omitFieldNames ? '' : 'deliveryId', $pb.PbFieldType.OY)
     ..a<$core.List<$core.int>>(7, _omitFieldNames ? '' : 'neighbours', $pb.PbFieldType.OY)
     ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'segmentAddresses', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(9, _omitFieldNames ? '' : 'node', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -10852,6 +10523,19 @@ class TwinSyncEnvelope extends $pb.GeneratedMessage {
   $core.bool hasSegmentAddresses() => $_has(7);
   @$pb.TagNumber(8)
   void clearSegmentAddresses() => clearField(8);
+
+  /// §14.7 (D-169): the depositing device's node identifier of the current
+  /// run (16 bytes, §7.2), so that a sibling never chooses it as a holder of
+  /// its own post box under whatever address it knows it (§8.2). Added after
+  /// 4.2.9: an older device skips it and does not send it.
+  @$pb.TagNumber(9)
+  $core.List<$core.int> get node => $_getN(8);
+  @$pb.TagNumber(9)
+  set node($core.List<$core.int> v) { $_setBytes(8, v); }
+  @$pb.TagNumber(9)
+  $core.bool hasNode() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearNode() => clearField(9);
 }
 
 class DeviceRecord extends $pb.GeneratedMessage {
@@ -11914,32 +11598,59 @@ class CalendarDeleteMsg extends $pb.GeneratedMessage {
   void clearDeletedAt() => clearField(2);
 }
 
-class FreeBusyRequestMsg extends $pb.GeneratedMessage {
-  factory FreeBusyRequestMsg({
-    $fixnum.Int64? queryStart,
-    $fixnum.Int64? queryEnd,
-    $core.List<$core.int>? requestId,
+/// MT_CALENDAR_COPY_WRITE. Every entry is one size: 1,024 B for the
+/// Free/Busy copy, 1,064 B sealed for the full copy (calendar_copy.dart).
+class CalendarCopyWrite extends $pb.GeneratedMessage {
+  factory CalendarCopyWrite({
+    CalendarCopyKind? kind,
+    $core.bool? rewrite,
+    $core.Iterable<$core.List<$core.int>>? entries,
+    $fixnum.Int64? writtenAt,
+    $core.List<$core.int>? value,
+    $core.List<$core.int>? boxPk,
+    $fixnum.Int64? seq,
+    $core.List<$core.int>? signature,
   }) {
     final $result = create();
-    if (queryStart != null) {
-      $result.queryStart = queryStart;
+    if (kind != null) {
+      $result.kind = kind;
     }
-    if (queryEnd != null) {
-      $result.queryEnd = queryEnd;
+    if (rewrite != null) {
+      $result.rewrite = rewrite;
     }
-    if (requestId != null) {
-      $result.requestId = requestId;
+    if (entries != null) {
+      $result.entries.addAll(entries);
+    }
+    if (writtenAt != null) {
+      $result.writtenAt = writtenAt;
+    }
+    if (value != null) {
+      $result.value = value;
+    }
+    if (boxPk != null) {
+      $result.boxPk = boxPk;
+    }
+    if (seq != null) {
+      $result.seq = seq;
+    }
+    if (signature != null) {
+      $result.signature = signature;
     }
     return $result;
   }
-  FreeBusyRequestMsg._() : super();
-  factory FreeBusyRequestMsg.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory FreeBusyRequestMsg.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
+  CalendarCopyWrite._() : super();
+  factory CalendarCopyWrite.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
+  factory CalendarCopyWrite.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
 
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'FreeBusyRequestMsg', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..aInt64(1, _omitFieldNames ? '' : 'queryStart')
-    ..aInt64(2, _omitFieldNames ? '' : 'queryEnd')
-    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'requestId', $pb.PbFieldType.OY)
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'CalendarCopyWrite', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
+    ..e<CalendarCopyKind>(1, _omitFieldNames ? '' : 'kind', $pb.PbFieldType.OE, defaultOrMaker: CalendarCopyKind.CC_FREE_BUSY, valueOf: CalendarCopyKind.valueOf, enumValues: CalendarCopyKind.values)
+    ..aOB(2, _omitFieldNames ? '' : 'rewrite')
+    ..p<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'entries', $pb.PbFieldType.PY)
+    ..aInt64(4, _omitFieldNames ? '' : 'writtenAt')
+    ..a<$core.List<$core.int>>(5, _omitFieldNames ? '' : 'value', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(6, _omitFieldNames ? '' : 'boxPk', $pb.PbFieldType.OY)
+    ..a<$fixnum.Int64>(7, _omitFieldNames ? '' : 'seq', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
+    ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'signature', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -11947,72 +11658,130 @@ class FreeBusyRequestMsg extends $pb.GeneratedMessage {
   'Using this can add significant overhead to your binary. '
   'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
   'Will be removed in next major version')
-  FreeBusyRequestMsg clone() => FreeBusyRequestMsg()..mergeFromMessage(this);
+  CalendarCopyWrite clone() => CalendarCopyWrite()..mergeFromMessage(this);
   @$core.Deprecated(
   'Using this can add significant overhead to your binary. '
   'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
   'Will be removed in next major version')
-  FreeBusyRequestMsg copyWith(void Function(FreeBusyRequestMsg) updates) => super.copyWith((message) => updates(message as FreeBusyRequestMsg)) as FreeBusyRequestMsg;
+  CalendarCopyWrite copyWith(void Function(CalendarCopyWrite) updates) => super.copyWith((message) => updates(message as CalendarCopyWrite)) as CalendarCopyWrite;
 
   $pb.BuilderInfo get info_ => _i;
 
   @$core.pragma('dart2js:noInline')
-  static FreeBusyRequestMsg create() => FreeBusyRequestMsg._();
-  FreeBusyRequestMsg createEmptyInstance() => create();
-  static $pb.PbList<FreeBusyRequestMsg> createRepeated() => $pb.PbList<FreeBusyRequestMsg>();
+  static CalendarCopyWrite create() => CalendarCopyWrite._();
+  CalendarCopyWrite createEmptyInstance() => create();
+  static $pb.PbList<CalendarCopyWrite> createRepeated() => $pb.PbList<CalendarCopyWrite>();
   @$core.pragma('dart2js:noInline')
-  static FreeBusyRequestMsg getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<FreeBusyRequestMsg>(create);
-  static FreeBusyRequestMsg? _defaultInstance;
+  static CalendarCopyWrite getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<CalendarCopyWrite>(create);
+  static CalendarCopyWrite? _defaultInstance;
 
   @$pb.TagNumber(1)
-  $fixnum.Int64 get queryStart => $_getI64(0);
+  CalendarCopyKind get kind => $_getN(0);
   @$pb.TagNumber(1)
-  set queryStart($fixnum.Int64 v) { $_setInt64(0, v); }
+  set kind(CalendarCopyKind v) { setField(1, v); }
   @$pb.TagNumber(1)
-  $core.bool hasQueryStart() => $_has(0);
+  $core.bool hasKind() => $_has(0);
   @$pb.TagNumber(1)
-  void clearQueryStart() => clearField(1);
+  void clearKind() => clearField(1);
 
   @$pb.TagNumber(2)
-  $fixnum.Int64 get queryEnd => $_getI64(1);
+  $core.bool get rewrite => $_getBF(1);
   @$pb.TagNumber(2)
-  set queryEnd($fixnum.Int64 v) { $_setInt64(1, v); }
+  set rewrite($core.bool v) { $_setBool(1, v); }
   @$pb.TagNumber(2)
-  $core.bool hasQueryEnd() => $_has(1);
+  $core.bool hasRewrite() => $_has(1);
   @$pb.TagNumber(2)
-  void clearQueryEnd() => clearField(2);
+  void clearRewrite() => clearField(2);
 
   @$pb.TagNumber(3)
-  $core.List<$core.int> get requestId => $_getN(2);
-  @$pb.TagNumber(3)
-  set requestId($core.List<$core.int> v) { $_setBytes(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasRequestId() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearRequestId() => clearField(3);
+  $core.List<$core.List<$core.int>> get entries => $_getList(2);
+
+  @$pb.TagNumber(4)
+  $fixnum.Int64 get writtenAt => $_getI64(3);
+  @$pb.TagNumber(4)
+  set writtenAt($fixnum.Int64 v) { $_setInt64(3, v); }
+  @$pb.TagNumber(4)
+  $core.bool hasWrittenAt() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearWrittenAt() => clearField(4);
+
+  /// Full copy only: the value it is held under, the box key that proves
+  /// the owner, a rising sequence number and the box key's signature.
+  @$pb.TagNumber(5)
+  $core.List<$core.int> get value => $_getN(4);
+  @$pb.TagNumber(5)
+  set value($core.List<$core.int> v) { $_setBytes(4, v); }
+  @$pb.TagNumber(5)
+  $core.bool hasValue() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearValue() => clearField(5);
+
+  @$pb.TagNumber(6)
+  $core.List<$core.int> get boxPk => $_getN(5);
+  @$pb.TagNumber(6)
+  set boxPk($core.List<$core.int> v) { $_setBytes(5, v); }
+  @$pb.TagNumber(6)
+  $core.bool hasBoxPk() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearBoxPk() => clearField(6);
+
+  @$pb.TagNumber(7)
+  $fixnum.Int64 get seq => $_getI64(6);
+  @$pb.TagNumber(7)
+  set seq($fixnum.Int64 v) { $_setInt64(6, v); }
+  @$pb.TagNumber(7)
+  $core.bool hasSeq() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearSeq() => clearField(7);
+
+  @$pb.TagNumber(8)
+  $core.List<$core.int> get signature => $_getN(7);
+  @$pb.TagNumber(8)
+  set signature($core.List<$core.int> v) { $_setBytes(7, v); }
+  @$pb.TagNumber(8)
+  $core.bool hasSignature() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearSignature() => clearField(8);
 }
 
-class FreeBusyResponseMsg extends $pb.GeneratedMessage {
-  factory FreeBusyResponseMsg({
-    $core.List<$core.int>? requestId,
-    $core.Iterable<FreeBusyBlock>? blocks,
+/// MT_CALENDAR_COPY_DELETE: the Free/Busy copy of the sender (release
+/// withdrawn), or the full copy under value (holder replaced), signed.
+class CalendarCopyDelete extends $pb.GeneratedMessage {
+  factory CalendarCopyDelete({
+    CalendarCopyKind? kind,
+    $core.List<$core.int>? value,
+    $core.List<$core.int>? boxPk,
+    $fixnum.Int64? seq,
+    $core.List<$core.int>? signature,
   }) {
     final $result = create();
-    if (requestId != null) {
-      $result.requestId = requestId;
+    if (kind != null) {
+      $result.kind = kind;
     }
-    if (blocks != null) {
-      $result.blocks.addAll(blocks);
+    if (value != null) {
+      $result.value = value;
+    }
+    if (boxPk != null) {
+      $result.boxPk = boxPk;
+    }
+    if (seq != null) {
+      $result.seq = seq;
+    }
+    if (signature != null) {
+      $result.signature = signature;
     }
     return $result;
   }
-  FreeBusyResponseMsg._() : super();
-  factory FreeBusyResponseMsg.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory FreeBusyResponseMsg.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
+  CalendarCopyDelete._() : super();
+  factory CalendarCopyDelete.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
+  factory CalendarCopyDelete.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
 
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'FreeBusyResponseMsg', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'requestId', $pb.PbFieldType.OY)
-    ..pc<FreeBusyBlock>(2, _omitFieldNames ? '' : 'blocks', $pb.PbFieldType.PM, subBuilder: FreeBusyBlock.create)
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'CalendarCopyDelete', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
+    ..e<CalendarCopyKind>(1, _omitFieldNames ? '' : 'kind', $pb.PbFieldType.OE, defaultOrMaker: CalendarCopyKind.CC_FREE_BUSY, valueOf: CalendarCopyKind.valueOf, enumValues: CalendarCopyKind.values)
+    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'value', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'boxPk', $pb.PbFieldType.OY)
+    ..a<$fixnum.Int64>(4, _omitFieldNames ? '' : 'seq', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
+    ..a<$core.List<$core.int>>(5, _omitFieldNames ? '' : 'signature', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -12020,140 +11789,67 @@ class FreeBusyResponseMsg extends $pb.GeneratedMessage {
   'Using this can add significant overhead to your binary. '
   'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
   'Will be removed in next major version')
-  FreeBusyResponseMsg clone() => FreeBusyResponseMsg()..mergeFromMessage(this);
+  CalendarCopyDelete clone() => CalendarCopyDelete()..mergeFromMessage(this);
   @$core.Deprecated(
   'Using this can add significant overhead to your binary. '
   'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
   'Will be removed in next major version')
-  FreeBusyResponseMsg copyWith(void Function(FreeBusyResponseMsg) updates) => super.copyWith((message) => updates(message as FreeBusyResponseMsg)) as FreeBusyResponseMsg;
+  CalendarCopyDelete copyWith(void Function(CalendarCopyDelete) updates) => super.copyWith((message) => updates(message as CalendarCopyDelete)) as CalendarCopyDelete;
 
   $pb.BuilderInfo get info_ => _i;
 
   @$core.pragma('dart2js:noInline')
-  static FreeBusyResponseMsg create() => FreeBusyResponseMsg._();
-  FreeBusyResponseMsg createEmptyInstance() => create();
-  static $pb.PbList<FreeBusyResponseMsg> createRepeated() => $pb.PbList<FreeBusyResponseMsg>();
+  static CalendarCopyDelete create() => CalendarCopyDelete._();
+  CalendarCopyDelete createEmptyInstance() => create();
+  static $pb.PbList<CalendarCopyDelete> createRepeated() => $pb.PbList<CalendarCopyDelete>();
   @$core.pragma('dart2js:noInline')
-  static FreeBusyResponseMsg getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<FreeBusyResponseMsg>(create);
-  static FreeBusyResponseMsg? _defaultInstance;
+  static CalendarCopyDelete getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<CalendarCopyDelete>(create);
+  static CalendarCopyDelete? _defaultInstance;
 
   @$pb.TagNumber(1)
-  $core.List<$core.int> get requestId => $_getN(0);
+  CalendarCopyKind get kind => $_getN(0);
   @$pb.TagNumber(1)
-  set requestId($core.List<$core.int> v) { $_setBytes(0, v); }
+  set kind(CalendarCopyKind v) { setField(1, v); }
   @$pb.TagNumber(1)
-  $core.bool hasRequestId() => $_has(0);
+  $core.bool hasKind() => $_has(0);
   @$pb.TagNumber(1)
-  void clearRequestId() => clearField(1);
+  void clearKind() => clearField(1);
 
   @$pb.TagNumber(2)
-  $core.List<FreeBusyBlock> get blocks => $_getList(1);
-}
-
-class FreeBusyBlock extends $pb.GeneratedMessage {
-  factory FreeBusyBlock({
-    $fixnum.Int64? start,
-    $fixnum.Int64? end,
-    FreeBusyLevel? level,
-    $core.String? title,
-    $core.String? location,
-  }) {
-    final $result = create();
-    if (start != null) {
-      $result.start = start;
-    }
-    if (end != null) {
-      $result.end = end;
-    }
-    if (level != null) {
-      $result.level = level;
-    }
-    if (title != null) {
-      $result.title = title;
-    }
-    if (location != null) {
-      $result.location = location;
-    }
-    return $result;
-  }
-  FreeBusyBlock._() : super();
-  factory FreeBusyBlock.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory FreeBusyBlock.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'FreeBusyBlock', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..aInt64(1, _omitFieldNames ? '' : 'start')
-    ..aInt64(2, _omitFieldNames ? '' : 'end')
-    ..e<FreeBusyLevel>(3, _omitFieldNames ? '' : 'level', $pb.PbFieldType.OE, defaultOrMaker: FreeBusyLevel.FB_FULL, valueOf: FreeBusyLevel.valueOf, enumValues: FreeBusyLevel.values)
-    ..aOS(4, _omitFieldNames ? '' : 'title')
-    ..aOS(5, _omitFieldNames ? '' : 'location')
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  FreeBusyBlock clone() => FreeBusyBlock()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  FreeBusyBlock copyWith(void Function(FreeBusyBlock) updates) => super.copyWith((message) => updates(message as FreeBusyBlock)) as FreeBusyBlock;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static FreeBusyBlock create() => FreeBusyBlock._();
-  FreeBusyBlock createEmptyInstance() => create();
-  static $pb.PbList<FreeBusyBlock> createRepeated() => $pb.PbList<FreeBusyBlock>();
-  @$core.pragma('dart2js:noInline')
-  static FreeBusyBlock getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<FreeBusyBlock>(create);
-  static FreeBusyBlock? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $fixnum.Int64 get start => $_getI64(0);
-  @$pb.TagNumber(1)
-  set start($fixnum.Int64 v) { $_setInt64(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasStart() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearStart() => clearField(1);
-
+  $core.List<$core.int> get value => $_getN(1);
   @$pb.TagNumber(2)
-  $fixnum.Int64 get end => $_getI64(1);
+  set value($core.List<$core.int> v) { $_setBytes(1, v); }
   @$pb.TagNumber(2)
-  set end($fixnum.Int64 v) { $_setInt64(1, v); }
+  $core.bool hasValue() => $_has(1);
   @$pb.TagNumber(2)
-  $core.bool hasEnd() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearEnd() => clearField(2);
+  void clearValue() => clearField(2);
 
   @$pb.TagNumber(3)
-  FreeBusyLevel get level => $_getN(2);
+  $core.List<$core.int> get boxPk => $_getN(2);
   @$pb.TagNumber(3)
-  set level(FreeBusyLevel v) { setField(3, v); }
+  set boxPk($core.List<$core.int> v) { $_setBytes(2, v); }
   @$pb.TagNumber(3)
-  $core.bool hasLevel() => $_has(2);
+  $core.bool hasBoxPk() => $_has(2);
   @$pb.TagNumber(3)
-  void clearLevel() => clearField(3);
+  void clearBoxPk() => clearField(3);
 
   @$pb.TagNumber(4)
-  $core.String get title => $_getSZ(3);
+  $fixnum.Int64 get seq => $_getI64(3);
   @$pb.TagNumber(4)
-  set title($core.String v) { $_setString(3, v); }
+  set seq($fixnum.Int64 v) { $_setInt64(3, v); }
   @$pb.TagNumber(4)
-  $core.bool hasTitle() => $_has(3);
+  $core.bool hasSeq() => $_has(3);
   @$pb.TagNumber(4)
-  void clearTitle() => clearField(4);
+  void clearSeq() => clearField(4);
 
   @$pb.TagNumber(5)
-  $core.String get location => $_getSZ(4);
+  $core.List<$core.int> get signature => $_getN(4);
   @$pb.TagNumber(5)
-  set location($core.String v) { $_setString(4, v); }
+  set signature($core.List<$core.int> v) { $_setBytes(4, v); }
   @$pb.TagNumber(5)
-  $core.bool hasLocation() => $_has(4);
+  $core.bool hasSignature() => $_has(4);
   @$pb.TagNumber(5)
-  void clearLocation() => clearField(5);
+  void clearSignature() => clearField(5);
 }
 
 class PollOptionMsg extends $pb.GeneratedMessage {
@@ -13329,392 +13025,15 @@ class PollVoteRevokeMsg extends $pb.GeneratedMessage {
   void clearRevokedAt() => clearField(5);
 }
 
-///  ── Anonymous Vote Re-Broadcaster (§11.4.8) ──────────────────────────
-///
-///  Voter bundles pre-encrypted per-recipient KEM blobs and sends them to
-///  a random DHT peer R via InfrastructureFrame. R re-originates each entry
-///  as a fresh APPLICATION_FRAME under its own device identity.
-class PollAnonSubmitEntry extends $pb.GeneratedMessage {
-  factory PollAnonSubmitEntry({
-    $core.List<$core.int>? recipientUserId,
-    $core.List<$core.int>? kemBlob,
-    $core.Iterable<$core.List<$core.int>>? deviceIds,
-  }) {
-    final $result = create();
-    if (recipientUserId != null) {
-      $result.recipientUserId = recipientUserId;
-    }
-    if (kemBlob != null) {
-      $result.kemBlob = kemBlob;
-    }
-    if (deviceIds != null) {
-      $result.deviceIds.addAll(deviceIds);
-    }
-    return $result;
-  }
-  PollAnonSubmitEntry._() : super();
-  factory PollAnonSubmitEntry.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory PollAnonSubmitEntry.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'PollAnonSubmitEntry', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'recipientUserId', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'kemBlob', $pb.PbFieldType.OY)
-    ..p<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'deviceIds', $pb.PbFieldType.PY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  PollAnonSubmitEntry clone() => PollAnonSubmitEntry()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  PollAnonSubmitEntry copyWith(void Function(PollAnonSubmitEntry) updates) => super.copyWith((message) => updates(message as PollAnonSubmitEntry)) as PollAnonSubmitEntry;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static PollAnonSubmitEntry create() => PollAnonSubmitEntry._();
-  PollAnonSubmitEntry createEmptyInstance() => create();
-  static $pb.PbList<PollAnonSubmitEntry> createRepeated() => $pb.PbList<PollAnonSubmitEntry>();
-  @$core.pragma('dart2js:noInline')
-  static PollAnonSubmitEntry getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<PollAnonSubmitEntry>(create);
-  static PollAnonSubmitEntry? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get recipientUserId => $_getN(0);
-  @$pb.TagNumber(1)
-  set recipientUserId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasRecipientUserId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearRecipientUserId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.int> get kemBlob => $_getN(1);
-  @$pb.TagNumber(2)
-  set kemBlob($core.List<$core.int> v) { $_setBytes(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasKemBlob() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearKemBlob() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.List<$core.List<$core.int>> get deviceIds => $_getList(2);
-}
-
-class PollAnonSubmitMsg extends $pb.GeneratedMessage {
-  factory PollAnonSubmitMsg({
-    $core.List<$core.int>? pollId,
-    $core.Iterable<PollAnonSubmitEntry>? entries,
-    $fixnum.Int64? powNonce,
-  }) {
-    final $result = create();
-    if (pollId != null) {
-      $result.pollId = pollId;
-    }
-    if (entries != null) {
-      $result.entries.addAll(entries);
-    }
-    if (powNonce != null) {
-      $result.powNonce = powNonce;
-    }
-    return $result;
-  }
-  PollAnonSubmitMsg._() : super();
-  factory PollAnonSubmitMsg.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory PollAnonSubmitMsg.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'PollAnonSubmitMsg', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'pollId', $pb.PbFieldType.OY)
-    ..pc<PollAnonSubmitEntry>(2, _omitFieldNames ? '' : 'entries', $pb.PbFieldType.PM, subBuilder: PollAnonSubmitEntry.create)
-    ..a<$fixnum.Int64>(3, _omitFieldNames ? '' : 'powNonce', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  PollAnonSubmitMsg clone() => PollAnonSubmitMsg()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  PollAnonSubmitMsg copyWith(void Function(PollAnonSubmitMsg) updates) => super.copyWith((message) => updates(message as PollAnonSubmitMsg)) as PollAnonSubmitMsg;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static PollAnonSubmitMsg create() => PollAnonSubmitMsg._();
-  PollAnonSubmitMsg createEmptyInstance() => create();
-  static $pb.PbList<PollAnonSubmitMsg> createRepeated() => $pb.PbList<PollAnonSubmitMsg>();
-  @$core.pragma('dart2js:noInline')
-  static PollAnonSubmitMsg getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<PollAnonSubmitMsg>(create);
-  static PollAnonSubmitMsg? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get pollId => $_getN(0);
-  @$pb.TagNumber(1)
-  set pollId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasPollId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearPollId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<PollAnonSubmitEntry> get entries => $_getList(1);
-
-  @$pb.TagNumber(3)
-  $fixnum.Int64 get powNonce => $_getI64(2);
-  @$pb.TagNumber(3)
-  set powNonce($fixnum.Int64 v) { $_setInt64(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasPowNonce() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearPowNonce() => clearField(3);
-}
-
-class PollAnonSubmitAckMsg extends $pb.GeneratedMessage {
-  factory PollAnonSubmitAckMsg({
-    $core.List<$core.int>? pollId,
-    $core.bool? accepted,
-    $core.String? rejectReason,
-  }) {
-    final $result = create();
-    if (pollId != null) {
-      $result.pollId = pollId;
-    }
-    if (accepted != null) {
-      $result.accepted = accepted;
-    }
-    if (rejectReason != null) {
-      $result.rejectReason = rejectReason;
-    }
-    return $result;
-  }
-  PollAnonSubmitAckMsg._() : super();
-  factory PollAnonSubmitAckMsg.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory PollAnonSubmitAckMsg.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'PollAnonSubmitAckMsg', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'pollId', $pb.PbFieldType.OY)
-    ..aOB(2, _omitFieldNames ? '' : 'accepted')
-    ..aOS(3, _omitFieldNames ? '' : 'rejectReason')
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  PollAnonSubmitAckMsg clone() => PollAnonSubmitAckMsg()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  PollAnonSubmitAckMsg copyWith(void Function(PollAnonSubmitAckMsg) updates) => super.copyWith((message) => updates(message as PollAnonSubmitAckMsg)) as PollAnonSubmitAckMsg;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static PollAnonSubmitAckMsg create() => PollAnonSubmitAckMsg._();
-  PollAnonSubmitAckMsg createEmptyInstance() => create();
-  static $pb.PbList<PollAnonSubmitAckMsg> createRepeated() => $pb.PbList<PollAnonSubmitAckMsg>();
-  @$core.pragma('dart2js:noInline')
-  static PollAnonSubmitAckMsg getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<PollAnonSubmitAckMsg>(create);
-  static PollAnonSubmitAckMsg? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get pollId => $_getN(0);
-  @$pb.TagNumber(1)
-  set pollId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasPollId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearPollId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.bool get accepted => $_getBF(1);
-  @$pb.TagNumber(2)
-  set accepted($core.bool v) { $_setBool(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasAccepted() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearAccepted() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.String get rejectReason => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set rejectReason($core.String v) { $_setString(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasRejectReason() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearRejectReason() => clearField(3);
-}
-
-///  ── Linked-Device Delegation (§7.1 LD-1) ───────────────────────────────
-///
-///  A DeviceDelegationCert authorizes a Linked Device to act for the user
-///  identity with bounded capabilities. The cert is signed by the User-Key
-///  (hybrid Ed25519 + ML-DSA) and carried inside the AuthManifest so
-///  receivers can verify delegated Inner-Frame signatures.
-///
-///  Security model: the Linked Device holds a per-device delegated Sig-Key
-///  (derived via HKDF from the master seed, deterministic per device_id) +
-///  the User-KEM-SK for message decryption. It does NOT hold the master
-///  seed, the User-Sig-SK, or the ability to rotate/revoke.
-class DeviceDelegationCertProto extends $pb.GeneratedMessage {
-  factory DeviceDelegationCertProto({
-    $core.List<$core.int>? deviceId,
-    $core.List<$core.int>? delegatedEd25519Pk,
-    $core.List<$core.int>? delegatedMlDsaPk,
-    $core.int? capabilities,
-    $fixnum.Int64? issuedAtMs,
-    $fixnum.Int64? maxValidUntilMs,
-    $core.List<$core.int>? userEd25519Sig,
-    $core.List<$core.int>? userMlDsaSig,
-  }) {
-    final $result = create();
-    if (deviceId != null) {
-      $result.deviceId = deviceId;
-    }
-    if (delegatedEd25519Pk != null) {
-      $result.delegatedEd25519Pk = delegatedEd25519Pk;
-    }
-    if (delegatedMlDsaPk != null) {
-      $result.delegatedMlDsaPk = delegatedMlDsaPk;
-    }
-    if (capabilities != null) {
-      $result.capabilities = capabilities;
-    }
-    if (issuedAtMs != null) {
-      $result.issuedAtMs = issuedAtMs;
-    }
-    if (maxValidUntilMs != null) {
-      $result.maxValidUntilMs = maxValidUntilMs;
-    }
-    if (userEd25519Sig != null) {
-      $result.userEd25519Sig = userEd25519Sig;
-    }
-    if (userMlDsaSig != null) {
-      $result.userMlDsaSig = userMlDsaSig;
-    }
-    return $result;
-  }
-  DeviceDelegationCertProto._() : super();
-  factory DeviceDelegationCertProto.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory DeviceDelegationCertProto.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'DeviceDelegationCertProto', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'deviceId', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'delegatedEd25519Pk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'delegatedMlDsaPk', $pb.PbFieldType.OY)
-    ..a<$core.int>(4, _omitFieldNames ? '' : 'capabilities', $pb.PbFieldType.OU3)
-    ..a<$fixnum.Int64>(5, _omitFieldNames ? '' : 'issuedAtMs', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
-    ..a<$fixnum.Int64>(6, _omitFieldNames ? '' : 'maxValidUntilMs', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
-    ..a<$core.List<$core.int>>(7, _omitFieldNames ? '' : 'userEd25519Sig', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'userMlDsaSig', $pb.PbFieldType.OY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  DeviceDelegationCertProto clone() => DeviceDelegationCertProto()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  DeviceDelegationCertProto copyWith(void Function(DeviceDelegationCertProto) updates) => super.copyWith((message) => updates(message as DeviceDelegationCertProto)) as DeviceDelegationCertProto;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static DeviceDelegationCertProto create() => DeviceDelegationCertProto._();
-  DeviceDelegationCertProto createEmptyInstance() => create();
-  static $pb.PbList<DeviceDelegationCertProto> createRepeated() => $pb.PbList<DeviceDelegationCertProto>();
-  @$core.pragma('dart2js:noInline')
-  static DeviceDelegationCertProto getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<DeviceDelegationCertProto>(create);
-  static DeviceDelegationCertProto? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get deviceId => $_getN(0);
-  @$pb.TagNumber(1)
-  set deviceId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasDeviceId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearDeviceId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.int> get delegatedEd25519Pk => $_getN(1);
-  @$pb.TagNumber(2)
-  set delegatedEd25519Pk($core.List<$core.int> v) { $_setBytes(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasDelegatedEd25519Pk() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearDelegatedEd25519Pk() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.List<$core.int> get delegatedMlDsaPk => $_getN(2);
-  @$pb.TagNumber(3)
-  set delegatedMlDsaPk($core.List<$core.int> v) { $_setBytes(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasDelegatedMlDsaPk() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearDelegatedMlDsaPk() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.int get capabilities => $_getIZ(3);
-  @$pb.TagNumber(4)
-  set capabilities($core.int v) { $_setUnsignedInt32(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasCapabilities() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearCapabilities() => clearField(4);
-
-  @$pb.TagNumber(5)
-  $fixnum.Int64 get issuedAtMs => $_getI64(4);
-  @$pb.TagNumber(5)
-  set issuedAtMs($fixnum.Int64 v) { $_setInt64(4, v); }
-  @$pb.TagNumber(5)
-  $core.bool hasIssuedAtMs() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearIssuedAtMs() => clearField(5);
-
-  @$pb.TagNumber(6)
-  $fixnum.Int64 get maxValidUntilMs => $_getI64(5);
-  @$pb.TagNumber(6)
-  set maxValidUntilMs($fixnum.Int64 v) { $_setInt64(5, v); }
-  @$pb.TagNumber(6)
-  $core.bool hasMaxValidUntilMs() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearMaxValidUntilMs() => clearField(6);
-
-  @$pb.TagNumber(7)
-  $core.List<$core.int> get userEd25519Sig => $_getN(6);
-  @$pb.TagNumber(7)
-  set userEd25519Sig($core.List<$core.int> v) { $_setBytes(6, v); }
-  @$pb.TagNumber(7)
-  $core.bool hasUserEd25519Sig() => $_has(6);
-  @$pb.TagNumber(7)
-  void clearUserEd25519Sig() => clearField(7);
-
-  @$pb.TagNumber(8)
-  $core.List<$core.int> get userMlDsaSig => $_getN(7);
-  @$pb.TagNumber(8)
-  set userMlDsaSig($core.List<$core.int> v) { $_setBytes(7, v); }
-  @$pb.TagNumber(8)
-  $core.bool hasUserMlDsaSig() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearUserMlDsaSig() => clearField(8);
-}
-
+///  S438 (inventory W3 C6): the V3 anonymous-vote re-broadcaster
+///  (`PollAnonSubmitEntry`/`Msg`/`AckMsg`: bundle to a random DHT peer via
+///  InfrastructureFrame) had no code user; 4.2 votes anonymously with the
+///  linkable ring signature over MT_POLL_VOTE_ANONYMOUS (§18.4). Deleted.
+///  S438 (inventory W3 C6, D-39 "no delegation certificate"): the 3.x
+///  linked-device delegation (`DeviceDelegationCertProto`,
+///  `DeviceDelegationCapability`) and its pairing flow (`DevicePairRequest`,
+///  `DevicePairApprove`, further down until S438) had no code user. Deleted;
+///  text in the Git history.
 ///  ── Payload type TEXT (new): explicit TextMessage instead of raw bytes ──────
 ///
 ///  V2 packed text as raw UTF-8 into encrypted_payload. V3 wraps every
@@ -13838,282 +13157,6 @@ class TextMessage extends $pb.GeneratedMessage {
   void clearLinkPreview() => clearField(5);
   @$pb.TagNumber(5)
   LinkPreview ensureLinkPreview() => $_ensure(4);
-}
-
-/// New device → Primary: "I want to pair, here are my device keys"
-class DevicePairRequest extends $pb.GeneratedMessage {
-  factory DevicePairRequest({
-    $core.List<$core.int>? deviceEd25519Pk,
-    $core.List<$core.int>? deviceMlDsaPk,
-    $core.List<$core.int>? pairTokenSignature,
-    $fixnum.Int64? timestampMs,
-  }) {
-    final $result = create();
-    if (deviceEd25519Pk != null) {
-      $result.deviceEd25519Pk = deviceEd25519Pk;
-    }
-    if (deviceMlDsaPk != null) {
-      $result.deviceMlDsaPk = deviceMlDsaPk;
-    }
-    if (pairTokenSignature != null) {
-      $result.pairTokenSignature = pairTokenSignature;
-    }
-    if (timestampMs != null) {
-      $result.timestampMs = timestampMs;
-    }
-    return $result;
-  }
-  DevicePairRequest._() : super();
-  factory DevicePairRequest.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory DevicePairRequest.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'DevicePairRequest', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'deviceEd25519Pk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'deviceMlDsaPk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'pairTokenSignature', $pb.PbFieldType.OY)
-    ..a<$fixnum.Int64>(4, _omitFieldNames ? '' : 'timestampMs', $pb.PbFieldType.OU6, defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  DevicePairRequest clone() => DevicePairRequest()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  DevicePairRequest copyWith(void Function(DevicePairRequest) updates) => super.copyWith((message) => updates(message as DevicePairRequest)) as DevicePairRequest;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static DevicePairRequest create() => DevicePairRequest._();
-  DevicePairRequest createEmptyInstance() => create();
-  static $pb.PbList<DevicePairRequest> createRepeated() => $pb.PbList<DevicePairRequest>();
-  @$core.pragma('dart2js:noInline')
-  static DevicePairRequest getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<DevicePairRequest>(create);
-  static DevicePairRequest? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get deviceEd25519Pk => $_getN(0);
-  @$pb.TagNumber(1)
-  set deviceEd25519Pk($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasDeviceEd25519Pk() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearDeviceEd25519Pk() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.int> get deviceMlDsaPk => $_getN(1);
-  @$pb.TagNumber(2)
-  set deviceMlDsaPk($core.List<$core.int> v) { $_setBytes(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasDeviceMlDsaPk() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearDeviceMlDsaPk() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.List<$core.int> get pairTokenSignature => $_getN(2);
-  @$pb.TagNumber(3)
-  set pairTokenSignature($core.List<$core.int> v) { $_setBytes(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasPairTokenSignature() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearPairTokenSignature() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $fixnum.Int64 get timestampMs => $_getI64(3);
-  @$pb.TagNumber(4)
-  set timestampMs($fixnum.Int64 v) { $_setInt64(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasTimestampMs() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearTimestampMs() => clearField(4);
-}
-
-/// Primary → New device: delegation material (KEM-encrypted end-to-end)
-class DevicePairApprove extends $pb.GeneratedMessage {
-  factory DevicePairApprove({
-    $core.List<$core.int>? delegatedEd25519Pk,
-    $core.List<$core.int>? delegatedEd25519Sk,
-    $core.List<$core.int>? delegatedMlDsaPk,
-    $core.List<$core.int>? delegatedMlDsaSk,
-    $core.List<$core.int>? userX25519Sk,
-    $core.List<$core.int>? userMlKemSk,
-    DeviceDelegationCertProto? delegationCert,
-    $core.List<$core.int>? userId,
-    $core.String? displayName,
-    $core.List<$core.int>? profilePicture,
-  }) {
-    final $result = create();
-    if (delegatedEd25519Pk != null) {
-      $result.delegatedEd25519Pk = delegatedEd25519Pk;
-    }
-    if (delegatedEd25519Sk != null) {
-      $result.delegatedEd25519Sk = delegatedEd25519Sk;
-    }
-    if (delegatedMlDsaPk != null) {
-      $result.delegatedMlDsaPk = delegatedMlDsaPk;
-    }
-    if (delegatedMlDsaSk != null) {
-      $result.delegatedMlDsaSk = delegatedMlDsaSk;
-    }
-    if (userX25519Sk != null) {
-      $result.userX25519Sk = userX25519Sk;
-    }
-    if (userMlKemSk != null) {
-      $result.userMlKemSk = userMlKemSk;
-    }
-    if (delegationCert != null) {
-      $result.delegationCert = delegationCert;
-    }
-    if (userId != null) {
-      $result.userId = userId;
-    }
-    if (displayName != null) {
-      $result.displayName = displayName;
-    }
-    if (profilePicture != null) {
-      $result.profilePicture = profilePicture;
-    }
-    return $result;
-  }
-  DevicePairApprove._() : super();
-  factory DevicePairApprove.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory DevicePairApprove.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'DevicePairApprove', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'delegatedEd25519Pk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'delegatedEd25519Sk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'delegatedMlDsaPk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'delegatedMlDsaSk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(5, _omitFieldNames ? '' : 'userX25519Sk', $pb.PbFieldType.OY)
-    ..a<$core.List<$core.int>>(6, _omitFieldNames ? '' : 'userMlKemSk', $pb.PbFieldType.OY)
-    ..aOM<DeviceDelegationCertProto>(7, _omitFieldNames ? '' : 'delegationCert', subBuilder: DeviceDelegationCertProto.create)
-    ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'userId', $pb.PbFieldType.OY)
-    ..aOS(9, _omitFieldNames ? '' : 'displayName')
-    ..a<$core.List<$core.int>>(10, _omitFieldNames ? '' : 'profilePicture', $pb.PbFieldType.OY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  DevicePairApprove clone() => DevicePairApprove()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  DevicePairApprove copyWith(void Function(DevicePairApprove) updates) => super.copyWith((message) => updates(message as DevicePairApprove)) as DevicePairApprove;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static DevicePairApprove create() => DevicePairApprove._();
-  DevicePairApprove createEmptyInstance() => create();
-  static $pb.PbList<DevicePairApprove> createRepeated() => $pb.PbList<DevicePairApprove>();
-  @$core.pragma('dart2js:noInline')
-  static DevicePairApprove getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<DevicePairApprove>(create);
-  static DevicePairApprove? _defaultInstance;
-
-  /// Delegated Sig keys (per-device, derived from seed via HKDF)
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get delegatedEd25519Pk => $_getN(0);
-  @$pb.TagNumber(1)
-  set delegatedEd25519Pk($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasDelegatedEd25519Pk() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearDelegatedEd25519Pk() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.int> get delegatedEd25519Sk => $_getN(1);
-  @$pb.TagNumber(2)
-  set delegatedEd25519Sk($core.List<$core.int> v) { $_setBytes(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasDelegatedEd25519Sk() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearDelegatedEd25519Sk() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.List<$core.int> get delegatedMlDsaPk => $_getN(2);
-  @$pb.TagNumber(3)
-  set delegatedMlDsaPk($core.List<$core.int> v) { $_setBytes(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasDelegatedMlDsaPk() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearDelegatedMlDsaPk() => clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.List<$core.int> get delegatedMlDsaSk => $_getN(3);
-  @$pb.TagNumber(4)
-  set delegatedMlDsaSk($core.List<$core.int> v) { $_setBytes(3, v); }
-  @$pb.TagNumber(4)
-  $core.bool hasDelegatedMlDsaSk() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearDelegatedMlDsaSk() => clearField(4);
-
-  /// User-KEM secret keys (for decrypting incoming Per-Message-KEM)
-  @$pb.TagNumber(5)
-  $core.List<$core.int> get userX25519Sk => $_getN(4);
-  @$pb.TagNumber(5)
-  set userX25519Sk($core.List<$core.int> v) { $_setBytes(4, v); }
-  @$pb.TagNumber(5)
-  $core.bool hasUserX25519Sk() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearUserX25519Sk() => clearField(5);
-
-  @$pb.TagNumber(6)
-  $core.List<$core.int> get userMlKemSk => $_getN(5);
-  @$pb.TagNumber(6)
-  set userMlKemSk($core.List<$core.int> v) { $_setBytes(5, v); }
-  @$pb.TagNumber(6)
-  $core.bool hasUserMlKemSk() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearUserMlKemSk() => clearField(6);
-
-  /// The signed delegation certificate (to be embedded in AuthManifest)
-  @$pb.TagNumber(7)
-  DeviceDelegationCertProto get delegationCert => $_getN(6);
-  @$pb.TagNumber(7)
-  set delegationCert(DeviceDelegationCertProto v) { setField(7, v); }
-  @$pb.TagNumber(7)
-  $core.bool hasDelegationCert() => $_has(6);
-  @$pb.TagNumber(7)
-  void clearDelegationCert() => clearField(7);
-  @$pb.TagNumber(7)
-  DeviceDelegationCertProto ensureDelegationCert() => $_ensure(6);
-
-  /// Identity metadata for the linked device to display
-  @$pb.TagNumber(8)
-  $core.List<$core.int> get userId => $_getN(7);
-  @$pb.TagNumber(8)
-  set userId($core.List<$core.int> v) { $_setBytes(7, v); }
-  @$pb.TagNumber(8)
-  $core.bool hasUserId() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearUserId() => clearField(8);
-
-  @$pb.TagNumber(9)
-  $core.String get displayName => $_getSZ(8);
-  @$pb.TagNumber(9)
-  set displayName($core.String v) { $_setString(8, v); }
-  @$pb.TagNumber(9)
-  $core.bool hasDisplayName() => $_has(8);
-  @$pb.TagNumber(9)
-  void clearDisplayName() => clearField(9);
-
-  @$pb.TagNumber(10)
-  $core.List<$core.int> get profilePicture => $_getN(9);
-  @$pb.TagNumber(10)
-  set profilePicture($core.List<$core.int> v) { $_setBytes(9, v); }
-  @$pb.TagNumber(10)
-  $core.bool hasProfilePicture() => $_has(9);
-  @$pb.TagNumber(10)
-  void clearProfilePicture() => clearField(10);
 }
 
 /// Device-Sig pubkeys embedded in AuthManifest for all authorized devices.
@@ -15335,275 +14378,6 @@ class SystemChannelRecord extends $pb.GeneratedMessage {
   $core.List<SysChanRotationLink> get rotationChain => $_getList(12);
 }
 
-/// Hourly anti-entropy Digest → Summary → Want → Push (§9.5.7 D1-S2),
-/// piggy-backed on the channel-index gossip slot. BOOT-path
-/// InfrastructureFrames (§2.3.5): HMAC + inner record self-signature.
-class SysChanDigest extends $pb.GeneratedMessage {
-  factory SysChanDigest({
-    $core.List<$core.int>? channelId,
-    $core.int? recordCount,
-    $core.List<$core.int>? setHash,
-  }) {
-    final $result = create();
-    if (channelId != null) {
-      $result.channelId = channelId;
-    }
-    if (recordCount != null) {
-      $result.recordCount = recordCount;
-    }
-    if (setHash != null) {
-      $result.setHash = setHash;
-    }
-    return $result;
-  }
-  SysChanDigest._() : super();
-  factory SysChanDigest.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory SysChanDigest.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'SysChanDigest', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'channelId', $pb.PbFieldType.OY)
-    ..a<$core.int>(2, _omitFieldNames ? '' : 'recordCount', $pb.PbFieldType.OU3)
-    ..a<$core.List<$core.int>>(3, _omitFieldNames ? '' : 'setHash', $pb.PbFieldType.OY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  SysChanDigest clone() => SysChanDigest()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  SysChanDigest copyWith(void Function(SysChanDigest) updates) => super.copyWith((message) => updates(message as SysChanDigest)) as SysChanDigest;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static SysChanDigest create() => SysChanDigest._();
-  SysChanDigest createEmptyInstance() => create();
-  static $pb.PbList<SysChanDigest> createRepeated() => $pb.PbList<SysChanDigest>();
-  @$core.pragma('dart2js:noInline')
-  static SysChanDigest getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<SysChanDigest>(create);
-  static SysChanDigest? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get channelId => $_getN(0);
-  @$pb.TagNumber(1)
-  set channelId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasChannelId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearChannelId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.int get recordCount => $_getIZ(1);
-  @$pb.TagNumber(2)
-  set recordCount($core.int v) { $_setUnsignedInt32(1, v); }
-  @$pb.TagNumber(2)
-  $core.bool hasRecordCount() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearRecordCount() => clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.List<$core.int> get setHash => $_getN(2);
-  @$pb.TagNumber(3)
-  set setHash($core.List<$core.int> v) { $_setBytes(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasSetHash() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearSetHash() => clearField(3);
-}
-
-class SysChanSummary extends $pb.GeneratedMessage {
-  factory SysChanSummary({
-    $core.List<$core.int>? channelId,
-    $core.Iterable<$core.List<$core.int>>? fingerprints,
-  }) {
-    final $result = create();
-    if (channelId != null) {
-      $result.channelId = channelId;
-    }
-    if (fingerprints != null) {
-      $result.fingerprints.addAll(fingerprints);
-    }
-    return $result;
-  }
-  SysChanSummary._() : super();
-  factory SysChanSummary.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory SysChanSummary.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'SysChanSummary', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'channelId', $pb.PbFieldType.OY)
-    ..p<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'fingerprints', $pb.PbFieldType.PY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  SysChanSummary clone() => SysChanSummary()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  SysChanSummary copyWith(void Function(SysChanSummary) updates) => super.copyWith((message) => updates(message as SysChanSummary)) as SysChanSummary;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static SysChanSummary create() => SysChanSummary._();
-  SysChanSummary createEmptyInstance() => create();
-  static $pb.PbList<SysChanSummary> createRepeated() => $pb.PbList<SysChanSummary>();
-  @$core.pragma('dart2js:noInline')
-  static SysChanSummary getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<SysChanSummary>(create);
-  static SysChanSummary? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get channelId => $_getN(0);
-  @$pb.TagNumber(1)
-  set channelId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasChannelId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearChannelId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.List<$core.int>> get fingerprints => $_getList(1);
-}
-
-class SysChanWant extends $pb.GeneratedMessage {
-  factory SysChanWant({
-    $core.List<$core.int>? channelId,
-    $core.Iterable<$core.List<$core.int>>? fingerprints,
-  }) {
-    final $result = create();
-    if (channelId != null) {
-      $result.channelId = channelId;
-    }
-    if (fingerprints != null) {
-      $result.fingerprints.addAll(fingerprints);
-    }
-    return $result;
-  }
-  SysChanWant._() : super();
-  factory SysChanWant.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory SysChanWant.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'SysChanWant', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'channelId', $pb.PbFieldType.OY)
-    ..p<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'fingerprints', $pb.PbFieldType.PY)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  SysChanWant clone() => SysChanWant()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  SysChanWant copyWith(void Function(SysChanWant) updates) => super.copyWith((message) => updates(message as SysChanWant)) as SysChanWant;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static SysChanWant create() => SysChanWant._();
-  SysChanWant createEmptyInstance() => create();
-  static $pb.PbList<SysChanWant> createRepeated() => $pb.PbList<SysChanWant>();
-  @$core.pragma('dart2js:noInline')
-  static SysChanWant getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<SysChanWant>(create);
-  static SysChanWant? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get channelId => $_getN(0);
-  @$pb.TagNumber(1)
-  set channelId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasChannelId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearChannelId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.List<$core.int>> get fingerprints => $_getList(1);
-}
-
-class SysChanPush extends $pb.GeneratedMessage {
-  factory SysChanPush({
-    $core.List<$core.int>? channelId,
-    $core.Iterable<$core.List<$core.int>>? records,
-    $core.int? ttl,
-  }) {
-    final $result = create();
-    if (channelId != null) {
-      $result.channelId = channelId;
-    }
-    if (records != null) {
-      $result.records.addAll(records);
-    }
-    if (ttl != null) {
-      $result.ttl = ttl;
-    }
-    return $result;
-  }
-  SysChanPush._() : super();
-  factory SysChanPush.fromBuffer($core.List<$core.int> i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromBuffer(i, r);
-  factory SysChanPush.fromJson($core.String i, [$pb.ExtensionRegistry r = $pb.ExtensionRegistry.EMPTY]) => create()..mergeFromJson(i, r);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'SysChanPush', package: const $pb.PackageName(_omitMessageNames ? '' : 'cleona'), createEmptyInstance: create)
-    ..a<$core.List<$core.int>>(1, _omitFieldNames ? '' : 'channelId', $pb.PbFieldType.OY)
-    ..p<$core.List<$core.int>>(2, _omitFieldNames ? '' : 'records', $pb.PbFieldType.PY)
-    ..a<$core.int>(3, _omitFieldNames ? '' : 'ttl', $pb.PbFieldType.OU3)
-    ..hasRequiredFields = false
-  ;
-
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.deepCopy] instead. '
-  'Will be removed in next major version')
-  SysChanPush clone() => SysChanPush()..mergeFromMessage(this);
-  @$core.Deprecated(
-  'Using this can add significant overhead to your binary. '
-  'Use [GeneratedMessageGenericExtensions.rebuild] instead. '
-  'Will be removed in next major version')
-  SysChanPush copyWith(void Function(SysChanPush) updates) => super.copyWith((message) => updates(message as SysChanPush)) as SysChanPush;
-
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  static SysChanPush create() => SysChanPush._();
-  SysChanPush createEmptyInstance() => create();
-  static $pb.PbList<SysChanPush> createRepeated() => $pb.PbList<SysChanPush>();
-  @$core.pragma('dart2js:noInline')
-  static SysChanPush getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<SysChanPush>(create);
-  static SysChanPush? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.List<$core.int> get channelId => $_getN(0);
-  @$pb.TagNumber(1)
-  set channelId($core.List<$core.int> v) { $_setBytes(0, v); }
-  @$pb.TagNumber(1)
-  $core.bool hasChannelId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearChannelId() => clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.List<$core.List<$core.int>> get records => $_getList(1);
-
-  @$pb.TagNumber(3)
-  $core.int get ttl => $_getIZ(2);
-  @$pb.TagNumber(3)
-  set ttl($core.int v) { $_setUnsignedInt32(2, v); }
-  @$pb.TagNumber(3)
-  $core.bool hasTtl() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearTtl() => clearField(3);
-}
-
 /// §16.2.5 "Mixed operation within 4.2": what this version builds, each a
 /// bit (1: the member list of §16.2.2 as owner and admins, changes as
 /// changes; 2: the shared key of §16.2.5), and the device class (1 desktop,
@@ -16051,6 +14825,8 @@ class SharedKeyPost extends $pb.GeneratedMessage {
     $core.List<$core.int>? nextAuthorPk,
     $core.Iterable<$core.List<$core.int>>? keepers,
     $core.int? keepersVersion,
+    $core.List<$core.int>? authorPk,
+    $core.List<$core.int>? certificate,
   }) {
     final $result = create();
     if (frame != null) {
@@ -16071,6 +14847,12 @@ class SharedKeyPost extends $pb.GeneratedMessage {
     if (keepersVersion != null) {
       $result.keepersVersion = keepersVersion;
     }
+    if (authorPk != null) {
+      $result.authorPk = authorPk;
+    }
+    if (certificate != null) {
+      $result.certificate = certificate;
+    }
     return $result;
   }
   SharedKeyPost._() : super();
@@ -16084,6 +14866,8 @@ class SharedKeyPost extends $pb.GeneratedMessage {
     ..a<$core.List<$core.int>>(4, _omitFieldNames ? '' : 'nextAuthorPk', $pb.PbFieldType.OY)
     ..p<$core.List<$core.int>>(5, _omitFieldNames ? '' : 'keepers', $pb.PbFieldType.PY)
     ..a<$core.int>(6, _omitFieldNames ? '' : 'keepersVersion', $pb.PbFieldType.OU3)
+    ..a<$core.List<$core.int>>(7, _omitFieldNames ? '' : 'authorPk', $pb.PbFieldType.OY)
+    ..a<$core.List<$core.int>>(8, _omitFieldNames ? '' : 'certificate', $pb.PbFieldType.OY)
     ..hasRequiredFields = false
   ;
 
@@ -16155,6 +14939,29 @@ class SharedKeyPost extends $pb.GeneratedMessage {
   $core.bool hasKeepersVersion() => $_has(5);
   @$pb.TagNumber(6)
   void clearKeepersVersion() => clearField(6);
+
+  /// §16.2.5 steps 1 and 5, §16.3 "Posting": in a public channel the post is
+  /// signed by the author's certified author key alone (`signature`), and
+  /// carries that key and its certificate under the generation public key —
+  /// a reader knows no member and checks the post against these two. Empty
+  /// in a group and a private channel (signed with the identity key).
+  @$pb.TagNumber(7)
+  $core.List<$core.int> get authorPk => $_getN(6);
+  @$pb.TagNumber(7)
+  set authorPk($core.List<$core.int> v) { $_setBytes(6, v); }
+  @$pb.TagNumber(7)
+  $core.bool hasAuthorPk() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearAuthorPk() => clearField(7);
+
+  @$pb.TagNumber(8)
+  $core.List<$core.int> get certificate => $_getN(7);
+  @$pb.TagNumber(8)
+  set certificate($core.List<$core.int> v) { $_setBytes(7, v); }
+  @$pb.TagNumber(8)
+  $core.bool hasCertificate() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearCertificate() => clearField(8);
 }
 
 /// §16.2.5 "Joining": the generation and step a membership update reports —

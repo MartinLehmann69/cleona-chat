@@ -4,6 +4,7 @@ import 'package:cleona/main.dart';
 import 'package:cleona/core/i18n/app_locale.dart';
 import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/ui/components/app_screenshot_button.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// Full-screen poll composer (§24.6). Launched from the chat action menu
 /// of a group or channel. Submits via [ICleonaService.createPoll] and
@@ -176,7 +177,7 @@ class _PollEditorScreenState extends State<PollEditorScreen> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(_dateOptions[i].label),
+                  child: Text(_dateOptions[i].label(locale)),
                 ),
                 IconButton(
                   icon: const Icon(Icons.remove_circle_outline),
@@ -287,7 +288,7 @@ class _PollEditorScreenState extends State<PollEditorScreen> {
           title: Text(locale.get('poll_deadline')),
           subtitle: Text(_deadline == null
               ? locale.get('poll_no_deadline')
-              : '${_deadline!.day}.${_deadline!.month}.${_deadline!.year}'),
+              : df.formatDateNumeric(_deadline!, locale)),
           trailing: const Icon(Icons.event),
           onTap: () async {
             final d = await showDatePicker(
@@ -363,7 +364,7 @@ class _PollEditorScreenState extends State<PollEditorScreen> {
           for (var i = 0; i < _dateOptions.length; i++)
             PollOption(
               optionId: i,
-              label: _dateOptions[i].label,
+              label: _dateOptions[i].label(locale),
               dateStart: _dateOptions[i].startMs,
               dateEnd: _dateOptions[i].endMs,
             ),
@@ -430,10 +431,11 @@ class _DateOption {
   final int endMs;
   _DateOption({required this.startMs, required this.endMs});
 
-  String get label {
+  String label(AppLocale locale) {
     final s = DateTime.fromMillisecondsSinceEpoch(startMs);
     final e = DateTime.fromMillisecondsSinceEpoch(endMs);
-    String fmt(DateTime d) => '${d.day}.${d.month}. ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    String fmt(DateTime d) =>
+        '${df.formatDayMonthNumeric(d, locale)} ${df.formatHourMinute(d)}';
     return '${fmt(s)} – ${fmt(e)}';
   }
 }

@@ -69,20 +69,62 @@ extension CleonaServiceBulk on CleonaService {
 
   /// Records and reports the progress of [messageId]. Only a change of the
   /// whole percent or of the phase goes out.
+  ///
+  /// [done] of [total] parts (stripes, §9.4) ride along (S436 F2): they are
+  /// recorded on every call, so the record and the state snapshot carry the
+  /// current count, but they never cause a report of their own — no more
+  /// reports than the percent makes. `total == 0`: no count known.
   void _transferProgress(
-      String conversationId, String messageId, TransferPhase phase, int percent) {
+      String conversationId, String messageId, TransferPhase phase, int percent,
+      {int done = 0, int total = 0}) {
     final p = percent.clamp(0, 100);
+    final t = total < 0 ? 0 : total;
+    final d = done.clamp(0, t);
     final last = _transferProgressMap[messageId];
+    _transferProgressMap[messageId] =
+        (phase: phase, percent: p, done: d, total: t);
     if (last != null && last.phase == phase && last.percent == p) return;
-    _transferProgressMap[messageId] = (phase: phase, percent: p);
     while (_transferProgressMap.length > _kTransferProgressAtMost) {
       _transferProgressMap.remove(_transferProgressMap.keys.first);
+    }
+    // S436 F2-a measurement (local log only): whether the service reported
+    // and whether anyone listened — once per phase and per tenth, so at
+    // most 13 lines per transfer and side.
+    if (last == null || last.phase != phase || last.percent ~/ 10 != p ~/ 10) {
+      _log.info('[E2E media-progress] msgId=${_short8(messageId)} '
+          'phase=${phase.wireName} percent=$p parts=$d/$t '
+          'listener=${onMediaTransferProgress != null}');
     }
     onMediaTransferProgress?.call(conversationId, messageId, phase, p);
   }
 
+  /// The pieces a sender handed over, counted in parts (stripes of
+  /// `kPiecesPerStripe` pieces, §9.4) — the unit the recipient counts in.
+  ({int done, int total}) _piecesAsParts(int sent, int total) => (
+        done: sent.clamp(0, total) ~/ mycelium.kPiecesPerStripe,
+        total: (total + mycelium.kPiecesPerStripe - 1) ~/
+            mycelium.kPiecesPerStripe,
+      );
+
+  static String _short8(String id) => id.length > 8 ? id.substring(0, 8) : id;
+
   void _transferProgressEnd(String messageId) =>
       _transferProgressMap.remove(messageId);
+
+  /// Probe access (S435 D-1): a progress report through the same path a
+  /// running transfer takes — recorded and handed to
+  /// [onMediaTransferProgress].
+  @visibleForTesting
+  void transferProgressForTesting(String conversationId, String messageId,
+          TransferPhase phase, int percent, {int done = 0, int total = 0}) =>
+      _transferProgress(conversationId, messageId, phase, percent,
+          done: done, total: total);
+
+  /// Probe access (S435 D-1): the silent end of a transfer, as
+  /// `_mediaFail` has it — the record goes, no event goes out.
+  @visibleForTesting
+  void transferProgressEndForTesting(String messageId) =>
+      _transferProgressEnd(messageId);
 
   // ── Sending ───────────────────────────────────────────────────────────
 
@@ -193,12 +235,19 @@ extension CleonaServiceBulk on CleonaService {
       if (streamRemainderForTesting != null)
         kStreamGaveUpKey: streamRemainderForTesting!.toList()..sort(),
     });
+    // Auto-download as for every file (§3.4.3 policy, per chat and global).
+    final allowed = conversations[conversationId]?.config.allowDownloads ?? true;
+    final auto = allowed && _mediaSettings.shouldAutoDownload(metadata.mimeType, size);
     // Without the file name: it is the text of the notification posted
-    // below, and that "is not written to a log" (§22.8).
+    // below, and that "is not written to a log" (§22.8). S436 F2-a: with the
+    // auto-download decision — without it the bubble waits for a click and
+    // no progress can show.
     _log.info('[E2E media-announce-mass-recv] from=${senderHex.substring(0, 8)} '
         'msgId=${msgId.substring(0, 8)} '
         'size=${a.length} holders=${a.holders.length} stream=${a.stream} '
-        'preview=${a.preview.length} B');
+        'preview=${a.preview.length} B '
+        'parts=${mycelium.stripeNumber(a.length)} '
+        'autoDownload=$auto (chat allows $allowed)');
     if (isNew &&
         !_shouldSuppressNotification(conversationId)) {
       // The sound only, as before S422 — through the one helper, so the
@@ -211,11 +260,7 @@ extension CleonaServiceBulk on CleonaService {
       _postAndroidNotification(senderName, '📎 ${metadata.filename}', conversationId);
       _lastNotifiedAt[conversationId] = DateTime.now();
     }
-    // Auto-download as for every file (§3.4.3 policy, per chat and global).
-    final allowed = conversations[conversationId]?.config.allowDownloads ?? true;
-    if (allowed && _mediaSettings.shouldAutoDownload(metadata.mimeType, size)) {
-      _bulkCollectStart(tag);
-    }
+    if (auto) _bulkCollectStart(tag);
   }
 
   /// Starts (or restarts) collecting the object of [tag] from the holders
@@ -242,7 +287,9 @@ extension CleonaServiceBulk on CleonaService {
     }
     e['started'] = true;
     _bulkIncomingPut(tag, e);
-    _transferProgress(conversationId, msgId, TransferPhase.collecting, 0);
+    final parts = mycelium.stripeNumber(a.length);
+    _transferProgress(conversationId, msgId, TransferPhase.collecting, 0,
+        total: parts);
     final t = p.bulkCollect(
       transferKey: a.transferKey,
       length: a.length,
@@ -250,8 +297,11 @@ extension CleonaServiceBulk on CleonaService {
       holders: a.holders,
       onObject: (t, o) => bulkObjectArrived(t, o),
       onFailure: (t, why) => bulkCollectionFailed(t, why),
-      progress: (t, complete, stripes) => _transferProgress(conversationId,
-          msgId, TransferPhase.collecting, complete * 100 ~/ stripes),
+      // S437 N-05: [held] = the pieces kept, counted in stripes of seven
+      // (`OnBulkProgress`), not the complete stripes only.
+      progress: (t, held, stripes) => _transferProgress(conversationId,
+          msgId, TransferPhase.collecting, held * 100 ~/ stripes,
+          done: held, total: stripes),
       // Lane 2 fell back: what the stream already opened lies on this
       // identity's disk (kept at the give-up, S407-N4) and is taken there.
       // `TTL_media` runs from the announcement, also across a restart — the
@@ -309,6 +359,7 @@ extension CleonaServiceBulk on CleonaService {
       msg.filePath = savePath;
       msg.fileSize = data.length;
       msg.mediaState = MediaDownloadState.completed;
+      msg.requestAgain = false; // S437 N-10
       if (mime.startsWith('image/') &&
           msg.thumbnailBase64 == null &&
           data.length <= 100 * 1024) {
@@ -322,7 +373,9 @@ extension CleonaServiceBulk on CleonaService {
             messageId: msgId, audioFilePath: savePath);
       }
     }
-    _transferProgress(conversationId, msgId, TransferPhase.collecting, 100);
+    final parts = mycelium.stripeNumber(object.length);
+    _transferProgress(conversationId, msgId, TransferPhase.collecting, 100,
+        done: parts, total: parts);
     _transferProgressEnd(msgId);
     _bulkReceiptsSend(e);
     _bulkIncomingRemove(key);
@@ -334,15 +387,9 @@ extension CleonaServiceBulk on CleonaService {
 
   /// Q1: holds back the mycelium receipt of a lane 3 announcement until
   /// its object decodes. Synchronous and before the app sees the inbound
-  /// (`Messages.receiptLater`); `false` for everything else.
-  bool _bulkReceiptLater(mycelium.Inbound e) {
-    if (e.kind != null) return false;
-    final proto.ApplicationFrame f;
-    try {
-      f = proto.ApplicationFrame.fromBuffer(e.content);
-    } catch (_) {
-      return false;
-    }
+  /// (`Messages.receiptLater`, asked by `_receiptLater`, which read [f] from
+  /// [e]); `false` for everything else.
+  bool _bulkReceiptLater(mycelium.Inbound e, proto.ApplicationFrame f) {
     if (f.messageType != proto.MessageType.MT_MEDIA_ANNOUNCE) return false;
     final msgId = bytesToHex(Uint8List.fromList(f.messageId));
     final conversationId = f.groupId.isNotEmpty
@@ -414,12 +461,14 @@ extension CleonaServiceBulk on CleonaService {
     if (e == null || _disposed) return false;
     // S422: an attachment bundle of the initial reconciliation failed.
     if (reconcileBundleFailed(key, e)) return true;
-    // D-34's one exception: an image asks its sender once for the stripes
-    // whose kept pieces were lost (`cleona_service_image_again.dart`).
-    if (_imageAskAgain(key, e, why)) return true;
+    // S437 N-10 (`cleona_service_image_again.dart`): the first failure asks
+    // the sender once by itself for the stripes not on disk; a failure
+    // after a request is `failed` and waits for the user's tap.
+    if (_fileAskAgain(key, e, why)) return true;
     final conversationId = e['conv'] as String;
     final msgId = e['msg'] as String;
     final (reason, complete, stripes) = _collectionFailureReason(why);
+    if (_fileAskManual(key, e, why, reason, complete, stripes)) return true;
     _log.warn('[E2E media-mass-recv-failed] msgId=${msgId.substring(0, 8)} — $why');
     _bulkIncomingRemove(key);
     // The collector leaves what it opened on disk when a collection fails
@@ -451,9 +500,16 @@ extension CleonaServiceBulk on CleonaService {
 
   /// The user asks for an announced lane 3 object (click on the bubble).
   /// `null` if [messageId] is no lane 3 announcement of this identity.
+  ///
+  /// S437 N-10: a file that failed after a request waits for this tap —
+  /// it sends exactly one request to the sender instead.
   bool? _bulkAcceptDownload(String messageId) {
     for (final e in _bulkIncoming.entries) {
-      if (e.value['msg'] == messageId) return _bulkCollectStart(e.key);
+      if (e.value['msg'] != messageId) continue;
+      if (e.value[kAskManualKey] == true) {
+        return _fileAskAgain(e.key, e.value, '', tap: true);
+      }
+      return _bulkCollectStart(e.key);
     }
     return null;
   }
@@ -524,7 +580,11 @@ extension CleonaServiceBulk on CleonaService {
     myceliumMailbox?.bulkCollector.keepOnly(_bulkIncoming.keys.map(hexToBytes));
     var resumed = 0;
     for (final e in _bulkIncoming.entries.toList()) {
-      if (e.value['started'] == true && _bulkCollectStart(e.key, ask: false)) {
+      // S437 N-10: a file that waits for the user's tap is not collected
+      // again by itself.
+      if (e.value['started'] == true &&
+          e.value[kAskManualKey] != true &&
+          _bulkCollectStart(e.key, ask: false)) {
         resumed++;
       }
     }
@@ -592,6 +652,11 @@ extension CleonaServiceBulk on CleonaService {
         msg.mediaState != MediaDownloadState.failed) {
       _mediaFail(msg, FailureReason.holdersGone,
           'displaced by the bound of $_kBulkIncomingAtMost waiting files');
+    } else if (msg != null && msg.requestAgain) {
+      // S437 N-10: without its entry a tap could ask for nothing.
+      msg.requestAgain = false;
+      persistMessage(msg.conversationId, msg);
+      onStateChanged?.call();
     }
     final from = e['from'] as String?;
     if (from != null) {

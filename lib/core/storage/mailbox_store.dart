@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:async';
@@ -114,59 +113,24 @@ class StoredFragment {
     );
   }
 
-  // ── Legacy JSON (read-only, for migration) ───────────────────────
-  static StoredFragment fromJson(Map<String, dynamic> json) => StoredFragment(
-        mailboxId: hexToBytes(json['mailboxId'] as String),
-        messageId: hexToBytes(json['messageId'] as String),
-        fragmentIndex: json['fragmentIndex'] as int,
-        totalFragments: json['totalFragments'] as int,
-        requiredFragments: json['requiredFragments'] as int,
-        data: base64Decode(json['data'] as String),
-        originalSize: json['originalSize'] as int,
-        storedAt: DateTime.fromMillisecondsSinceEpoch(json['storedAt'] as int),
-        expiresAt: DateTime.fromMillisecondsSinceEpoch(json['expiresAt'] as int),
-      );
+  // (The legacy JSON reader `fromJson` fell in S438, inventory W3 C7.)
 }
 
-/// In-memory push state for proactive fragment push (Architecture §3.5).
-/// Tracks per-fragment delivery state to the mailbox owner so that a relay
-/// can retry on no-ACK within the 3-attempt budget. Reachability events do
-/// not trigger fresh push series (V3.1.75 §3.5 "No re-push on reachability").
-/// Not persisted: rebuilt on relay-node restart from current reachability —
-/// restart resets the budget exactly once (architectural exception).
-/// Duplicate pushes after a restart are deduplicated by `MailboxStore.storeFragment`.
-class FragmentPushState {
-  final Uint8List ownerNodeId;
-  int attempts = 0;
-  DateTime? lastPushAt;
-  bool pushAcked = false;
-  /// Active retry timer — cancelled on ACK or when max attempts reached.
-  /// Single timer per (storeKey, owner) ensures idempotent retry chain.
-  Timer? retryTimer;
-  FragmentPushState(this.ownerNodeId);
-
-  void cancelRetry() {
-    retryTimer?.cancel();
-    retryTimer = null;
-  }
-}
+// S438 (inventory W3 C8): `FragmentPushState` — the V3 proactive push of a
+// stored erasure fragment to its mailbox owner, with retry timer and
+// re-arm — fell. Nothing in `lib/` called `pushStateFor`,
+// `recordPushAttempt`, `markPushAcked`, `resetPushBudget`,
+// `rearmablePushEntries`, `orphanedFragmentKeys` or `pendingPushesFor`.
 
 /// Persistent fragment store for relay and own mailbox.
 /// Fragments stored as binary files (.bin) in the profile mailbox directory.
-/// Migrates legacy .json files on load.
 class MailboxStore {
   final String profileDir;
   final CLogger _log;
   final Map<String, StoredFragment> _fragments = {};
-  /// In-memory push state per storeKey. See `FragmentPushState`.
-  final Map<String, FragmentPushState> _pushState = {};
   Timer? _flushTimer;
   Timer? _pruneTimer;
   bool _dirty = false;
-
-  /// Max push attempts per fragment before giving up proactive push.
-  /// (Architecture §3.5 — same semantics as §3.3.7 maxPushCount.)
-  static const int maxPushAttempts = 3;
 
   /// Fragment TTL for DHT-stored Reed-Solomon fragments (7 days).
   /// Matches `StoredFragment` default `expiresAt` (line 32 above).
@@ -203,24 +167,15 @@ class MailboxStore {
     final files = dir.listSync().whereType<File>();
     var loaded = 0;
     var expired = 0;
-    var migrated = 0;
     final now = DateTime.now();
 
     for (final file in files) {
       try {
-        StoredFragment? frag;
-
-        if (file.path.endsWith('.bin')) {
-          frag = StoredFragment.fromBinary(file.readAsBytesSync());
-        } else if (file.path.endsWith('.json')) {
-          // Legacy migration: read JSON, will be saved as .bin on next flush
-          final json = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-          frag = StoredFragment.fromJson(json);
-          migrated++;
-        } else {
-          continue;
-        }
-
+        // Only the binary form (since 05.04.2026). Until S438 JSON fragments
+        // of an earlier build were taken over here; they stem from V3
+        // profiles, which are wiped at first start (inventory W3 C7).
+        if (!file.path.endsWith('.bin')) continue;
+        final frag = StoredFragment.fromBinary(file.readAsBytesSync());
         if (frag == null) continue;
 
         if (frag.expiresAt.isBefore(now)) {
@@ -230,20 +185,11 @@ class MailboxStore {
         }
         _fragments[frag.storeKey] = frag;
         loaded++;
-
-        // Delete legacy JSON after successful load (will be saved as .bin)
-        if (file.path.endsWith('.json')) {
-          file.deleteSync();
-          _dirty = true;
-        }
       } catch (e) {
         _log.debug('Failed to load fragment ${file.path}: $e');
       }
     }
 
-    if (migrated > 0) {
-      _log.info('Migrated $migrated legacy JSON fragments to binary');
-    }
     _log.info('Loaded $loaded fragments ($expired expired)');
     await _updateBudget();
     _startFlushTimer();
@@ -325,7 +271,6 @@ class MailboxStore {
     }
     for (final key in expired) {
       _fragments.remove(key);
-      _pushState.remove(key)?.cancelRetry();
       _deleteFragmentFile(key);
     }
     return expired.length;
@@ -396,107 +341,17 @@ class MailboxStore {
     }
     for (final key in keysToRemove) {
       _fragments.remove(key);
-      _pushState.remove(key)?.cancelRetry();
       _deleteFragmentFile(key);
     }
   }
 
-  // ── Proactive push state (Architecture §3.5) ──────────────────────
-
-  /// Get or create push state for a fragment + owner.
-  /// Returns null if fragment is no longer stored.
-  FragmentPushState? pushStateFor(String storeKey, Uint8List ownerNodeId) {
-    if (!_fragments.containsKey(storeKey)) return null;
-    var state = _pushState[storeKey];
-    if (state == null || !_bytesEqual(state.ownerNodeId, ownerNodeId)) {
-      state = FragmentPushState(Uint8List.fromList(ownerNodeId));
-      _pushState[storeKey] = state;
-    }
-    return state;
-  }
-
-  /// Mark a push attempt (increments counter, records timestamp).
-  void recordPushAttempt(String storeKey, Uint8List ownerNodeId) {
-    final state = pushStateFor(storeKey, ownerNodeId);
-    if (state == null) return;
-    state.attempts++;
-    state.lastPushAt = DateTime.now();
-  }
-
-  /// Mark a fragment as ACKed by the owner. Looks up by messageId+index.
-  /// Cancels any pending retry timer. Returns the storeKey if found, else null.
-  String? markPushAcked(Uint8List messageId, int fragmentIndex) {
-    for (final entry in _fragments.entries) {
-      final f = entry.value;
-      if (f.fragmentIndex == fragmentIndex &&
-          _bytesEqual(f.messageId, messageId)) {
-        final state = _pushState[entry.key];
-        if (state != null) {
-          state.pushAcked = true;
-          state.cancelRetry();
-        }
-        return entry.key;
-      }
-    }
-    return null;
-  }
-
-  /// Reset push budget for a specific storeKey so it can be re-attempted.
-  /// Used by the §5.4 V3.1.138 re-arm-on-owner-reappearance mechanism.
-  void resetPushBudget(String storeKey) {
-    final state = _pushState[storeKey];
-    if (state == null) return;
-    if (state.pushAcked) return;
-    state.cancelRetry();
-    state.attempts = 0;
-    state.lastPushAt = null;
-  }
-
-  /// Fragments whose push is stalled (never started, stranded mid-chain,
-  /// or budget exhausted) and not ACKed — candidates for re-arm when the
-  /// owner (re)appears. Excludes live chains (active retry timer).
-  List<MapEntry<String, FragmentPushState>> rearmablePushEntries() {
-    return _pushState.entries
-        .where((e) => !e.value.pushAcked &&
-            !(e.value.retryTimer?.isActive ?? false) &&
-            _fragments.containsKey(e.key))
-        .toList();
-  }
-
-  /// Fragment storeKeys loaded from disk that lost their push state on restart.
-  /// These need a fresh push cycle when the owner appears (§5.4).
-  List<String> orphanedFragmentKeys() {
-    return _fragments.keys
-        .where((k) => !_pushState.containsKey(k))
-        .toList();
-  }
-
-  /// Pending pushes (not acked, attempts < max) for a specific owner.
-  /// Diagnostic / test inspection only — production wiring no longer triggers
-  /// re-pushes on reachability changes (V3.1.75 §3.5).
-  List<StoredFragment> pendingPushesFor(Uint8List ownerNodeId) {
-    final result = <StoredFragment>[];
-    for (final entry in _fragments.entries) {
-      final state = _pushState[entry.key];
-      if (state == null) continue;
-      if (state.pushAcked) continue;
-      if (state.attempts >= maxPushAttempts) continue;
-      if (!_bytesEqual(state.ownerNodeId, ownerNodeId)) continue;
-      result.add(entry.value);
-    }
-    return result;
-  }
-
   void _deleteFragmentFile(String key) {
     final safeName = key.replaceAll(':', '_');
-    // Delete both formats (migration cleanup)
-    for (final ext in ['.bin', '.json']) {
-      final file = File('$profileDir/mailbox/$safeName$ext');
-      if (file.existsSync()) {
-        try {
-          file.deleteSync();
-        } catch (_) {}
-      }
+    final file = File('$profileDir/mailbox/$safeName.bin');
+    if (file.existsSync()) {
+      try {
+        file.deleteSync();
+      } catch (_) {}
     }
   }
 
@@ -533,9 +388,6 @@ class MailboxStore {
   void dispose() {
     _flushTimer?.cancel();
     _pruneTimer?.cancel();
-    for (final s in _pushState.values) {
-      s.cancelRetry();
-    }
     _flush();
   }
 }

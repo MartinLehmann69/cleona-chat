@@ -82,7 +82,7 @@ enum MediaSendFailure {
   /// Neither holds anymore. **§17.1.1 gives Plane D a FOURTH kind**
   /// ([DFrameKind.control]) and enumerates what it carries: speech level,
   /// readiness, presentation role, layout size, **tree assignments** and
-  /// RTT probes. And **K31-3 was closed on 05.09.2026 by §17.7**;
+  /// RTT probes. And **§17.7 settled the group topology on 05.09.2026**;
   /// the group topology is no longer open, it is normative.
   ///
   /// The value stays and now means exactly one thing: **a payload

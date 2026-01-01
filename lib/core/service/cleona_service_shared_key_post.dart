@@ -92,6 +92,15 @@ extension CleonaServiceSharedKeyPost on CleonaService {
           '(${gen.number}, ${gen.day}, ${gen.step}) — pairwise legs this time');
       return null;
     }
+    // §16.2.5 step 1, §16.3 "Posting": in a public channel the certified
+    // author key alone signs, and the post names the channel as its sender
+    // — the identity signing key does not sign there.
+    final public = _skPublic(gid);
+    if (public && (gen.certificate == null || gen.authorSk == null)) {
+      _log.warn('shared key ${_skShort(gid)}: no certified author key for '
+          'generation ${gen.number} — pairwise legs this time');
+      return null;
+    }
     final served = _skServed(s);
     final pairwise = {
       for (final hex in _skRoles(gid).keys)
@@ -106,7 +115,7 @@ extension CleonaServiceSharedKeyPost on CleonaService {
     }
     final frame = _innerFrame(
       recipientUserId: hexToBytes(gid),
-      senderUserId: identity.userId,
+      senderUserId: public ? hexToBytes(gid) : identity.userId,
       messageId: messageId,
       messageType: type,
       payload: object != null ? Uint8List(0) : payload,
@@ -138,10 +147,15 @@ extension CleonaServiceSharedKeyPost on CleonaService {
       ..frame = frameBytes
       ..signature = SodiumFFI().signEd25519(
           Uint8List.fromList([..._kSkPostDomain, ...ph.toBytes(), ...frameBytes]),
-          identity.signingEd25519Sk)
+          public ? gen.authorSk! : identity.signingEd25519Sk)
       ..objects.addAll(objects)
       ..keepers.addAll(s.keepers)
       ..keepersVersion = s.keepersVersion;
+    if (public) {
+      post
+        ..authorPk = gen.authorPk!
+        ..certificate = gen.certificate!;
+    }
     if (!_skIsChannel(gid)) post.nextAuthorPk = _skNameAuthorKey(s);
     final entry = centry.entrySeal(ph, step, Uint8List.fromList(post.writeToBuffer()));
     entries.add(entry);

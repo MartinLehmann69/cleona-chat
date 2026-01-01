@@ -392,7 +392,7 @@ class _NfcExchangeScreenState extends State<NfcExchangeScreen> {
               style: TextStyle(color: colorScheme.error)),
         ] else if (reading != null && reading.expiresSoon) ...[
           const SizedBox(height: 8),
-          Text(invitationExpiryWarning(locale, reading.daysLeft!),
+          Text(invitationExpiryWarning(locale, reading.hoursLeft!),
               textAlign: TextAlign.center),
         ],
         const SizedBox(height: 24),

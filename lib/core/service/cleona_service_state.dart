@@ -1,4 +1,5 @@
-// AP-1c step 3 (docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6) — CLASS B.
+// AP-1c step 3 (deleted plan docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6, git
+// `e5ce37ece`) — CLASS B.
 //
 // State information of the service to the outside: the snapshot for IPC
 // and GUI, the discard counter and the question whether a peer is known
@@ -91,6 +92,8 @@ extension StateSnapshotOps on CleonaService {
       'isRunning': isRunning,
       // B-4b (§14.6.1, D-39, D-40): the enrolment for the interface.
       'enrolment': enrolmentView.toJson(),
+      // §13.4 (D-160, S448 Notruf P5): the distress call for the interface.
+      'distress': distressView.toJson(),
       // D-99 (§14.9.2): the devices of the user over all identities.
       'userDevices': userDevices.toJson(),
       'profilePicture': _profilePictureBase64,
@@ -115,9 +118,33 @@ extension StateSnapshotOps on CleonaService {
         for (final id in [..._groups.keys, ..._channels.keys])
           if (!anonymousPollPossible(id)) id,
       ],
+      // §16.3, §8.1 (S446 K8a): the public channels this reader cannot
+      // collect right now (`channelCannotCollect`); additive like the list
+      // above.
+      'channelsCannotCollect': _skCannotCollect.toList(),
       'channels':
           _channels.map((k, v) => MapEntry(k, v.toJson(withEntries: false))),
       'conversations': conversations.map((k, v) => MapEntry(k, v.toJson())),
+      // §22.5.1 (S435 D-1): the running lane 2/3 transfers of this identity
+      // with their last phase and percent. A GUI that connects, switches to
+      // this identity or comes back after a dropped connection has seen no
+      // event for them; without this list it shows nothing until the next
+      // whole percent — and nothing at all while a collection waits. The
+      // list is the whole truth of the identity: what is absent has ended.
+      // Additive: a GUI that does not know the key ignores it. Bounded by
+      // `_kTransferProgressAtMost` (cleona_service_bulk.dart).
+      'transferProgress': [
+        for (final e in _transferProgressMap.entries)
+          {
+            'messageId': e.key,
+            'phase': e.value.phase.wireName,
+            'percent': e.value.percent,
+            // S436 F2: the parts count; additive like the list itself — a
+            // GUI that does not know the keys shows the percent.
+            if (e.value.total > 0) 'done': e.value.done,
+            if (e.value.total > 0) 'total': e.value.total,
+          },
+      ],
       'acceptedContacts': acceptedContacts.map((c) => c.toJson()).toList(),
       'pendingContacts': pendingContacts.map((c) => c.toJson()).toList(),
       'pendingOutgoingContacts': pendingOutgoingContacts.map((c) => c.toJson()).toList(),

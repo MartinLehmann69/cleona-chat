@@ -122,6 +122,18 @@ class LoadedRequest implements WaitingRequest {
 class RequestBuffer {
   final List<WaitingRequest> _list = [];
 
+  /// At most this many wait — [kBufferPerInvitation] for an invitation
+  /// (§15.4). A distress record (§13.4.3, `invitation_box_values.dart`)
+  /// holds 7 × 100: the bound of 100 per post-box value (§8.2) times its
+  /// seven values.
+  int atMost = kBufferPerInvitation;
+
+  /// The post-box value a request lies under (distress record only, `null`
+  /// for an invitation): at most [perValue] wait per value, the oldest of
+  /// that value gives way.
+  int Function(WaitingRequest a)? valueOf;
+  int perValue = kBufferPerInvitation;
+
   /// The waiting requests, oldest first.
   List<WaitingRequest> get all => List.unmodifiable(_list);
 
@@ -129,23 +141,43 @@ class RequestBuffer {
 
   /// §15.4 point 2: „This invitation is at its buffer limit" — the next
   /// request displaces the oldest.
-  bool get atThreshold => _list.length >= kBufferPerInvitation;
+  bool get atThreshold => _list.length >= atMost;
 
   bool leads(WaitingRequest a) => _list.contains(a);
 
   /// Admits [a]. A renewed request from the SAME peer replaces the
-  /// waiting one (and is not a second question); above [kBufferPerInvitation]
-  /// the oldest unanswered one falls — §15.4 point 1: displace, never
-  /// block. Says whether [a] is a NEW question.
+  /// waiting one (and is not a second question); above [atMost] (and above
+  /// [perValue] of its value) the oldest unanswered one falls — §15.4 point
+  /// 1: displace, never block. Says whether [a] is a NEW question.
   bool admit(WaitingRequest a) {
     final before = _list.length;
     _list.removeWhere((x) => x.who.sameIdentity(a.who));
     final fresh = _list.length == before;
     _list.add(a);
-    while (_list.length > kBufferPerInvitation) {
+    _cap();
+    return fresh;
+  }
+
+  void _cap() {
+    final of = valueOf;
+    if (of != null) {
+      final count = <int, int>{};
+      for (final x in _list) {
+        count[of(x)] = (count[of(x)] ?? 0) + 1;
+      }
+      for (var i = 0; i < _list.length;) {
+        final v = of(_list[i]);
+        if (count[v]! > perValue) {
+          count[v] = count[v]! - 1;
+          _list.removeAt(i);
+        } else {
+          i++;
+        }
+      }
+    }
+    while (_list.length > atMost) {
       _list.removeAt(0);
     }
-    return fresh;
   }
 
   /// Takes [a] out without an answer — the displacement from §15.4 and the
@@ -154,15 +186,13 @@ class RequestBuffer {
 
   /// Adopts what came from memory — in the order read,
   /// so that the displacement order survives the restart, and with
-  /// the same cap: what goes beyond [kBufferPerInvitation] falls
+  /// the same cap: what goes beyond [atMost] falls
   /// off at the front (the oldest), as in ongoing operation too.
   void adopt(Iterable<WaitingRequest> loaded) {
     _list
       ..clear()
       ..addAll(loaded);
-    while (_list.length > kBufferPerInvitation) {
-      _list.removeAt(0);
-    }
+    _cap();
   }
 
   /// Exchanges every [LoadedRequest] for the living version that knows its

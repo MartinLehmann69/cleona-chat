@@ -104,7 +104,7 @@ class Node {
   /// Remembered ones and what the call finds; cap and displacement: [Neighbourhood] (§11.8).
   final Neighbourhood neighbourhood = Neighbourhood();
   /// How many of them answer — §22.7.1, see `readiness.dart`.
-  late final Readiness readiness = Readiness(neighbourhood)..report = report;
+  late final Readiness readiness = Readiness(neighbourhood)..report = report..dropped.report = report;
 
   /// The same, in the form the tree reads. READ ONLY.
   List<({InternetAddress address, int port})> get foundNeighbours =>
@@ -161,22 +161,18 @@ class Node {
     if (postBoxes.isEmpty) {
       throw ArgumentError('a node needs at least one identity');
     }
-    final (wire, shell, coverStream) =
-        await socketBuild(port: port, report: report);
-    final k = Node._(wire, shell, coverStream,
-        devicesCode ?? newDevicesCode(),
-        report: report,
-        onMessage: onMessage,
-        onRequest: onRequest,
-        onReaction: onReaction,
-        onEdit: onEdit,
-        onReadMark: onReadMark);
-    k._wireUp(records);
-    postBoxes.forEach(k.register);
-    k._neighbours = await neighbourSearchOpen(k,
-        dataPort: wire.port,
-        report: report,
-        onNewNeighbours: onNewNeighbours);
+    // S451: each step says its duration ([startStep]) — a measurement.
+    final (wire, shell, coverStream) = await startStepAsync('node sockets',
+        report, () => socketBuild(port: port, report: report));
+    final k = startStep('node build', report, () => Node._(wire, shell,
+        coverStream, devicesCode ?? newDevicesCode(), report: report,
+        onMessage: onMessage, onRequest: onRequest, onReaction: onReaction,
+        onEdit: onEdit, onReadMark: onReadMark));
+    startStep('node wire-up (held stock)', report, () => k._wireUp(records));
+    startStep('node identities', report, () => postBoxes.forEach(k.register));
+    k._neighbours = await startStepAsync('node neighbour search', report,
+        () => neighbourSearchOpen(k, dataPort: wire.port, report: report,
+            onNewNeighbours: onNewNeighbours));
     k.coverStream.start(); // §5.1: always, as long as the node runs (W3)
     return k;
   }

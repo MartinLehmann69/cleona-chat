@@ -1,4 +1,5 @@
-// AP-1c step 3 (docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6) — CLASS B.
+// AP-1c step 3 (deleted plan docs/MIGRATION_V3_TO_V4_0_MYZEL.md §4c.6, git
+// `e5ce37ece`) — CLASS B.
 //
 // Message state care: expiry deadlines, catching up a status by message
 // ID and the reception of the delivery receipt.

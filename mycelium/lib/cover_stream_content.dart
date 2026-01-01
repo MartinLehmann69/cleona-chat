@@ -17,10 +17,13 @@
 ///   §5.5, §8.1 — F-B, owner 06.10.2026)
 ///   0x04 keep-alive         content: device code 16 | token 8 (§8.1)
 ///   0x05 identifiers        content: count 1 | count × 20 (`durable_id.dart`, §16.0)
+///   0x06 moderation object  content: length u16 LE | framed object, without
+///                           its attestations (§5.5, §16.5 "Feed-in")
 /// ```
 ///
 /// A reader that does not know a content byte treats the packet as fill
-/// ([coverPayloadRead] returns `null`, §5.5) — this is how 4.2.3 reads `0x05`.
+/// ([coverPayloadRead] returns `null`, §5.5) — this is how 4.2.3 reads `0x05`
+/// and 4.2.8/4.2.9 read `0x06`.
 ///
 /// ── WHY THE TWO ZERO BYTES ─────────────────────────────────────────────
 ///
@@ -70,6 +73,8 @@ const int kContentEntries = kinds.kCoverEntries;
 const int kContentKeepAlive = kinds.kCoverKeepAlive;
 /// Durable-object identifiers (§5.5 rule 2, §16.0).
 const int kContentIdentifiers = kinds.kCoverIdentifiers;
+/// One whole moderation object (§5.5, §16.5 "Feed-in", `cover_moderation.dart`).
+const int kContentModeration = kinds.kCoverModeration;
 
 /// Device code (16 B) + token (8 B) of a keep-alive.
 const int kKeepAliveContent = 24;
@@ -85,6 +90,10 @@ const int kCoverHeader = kHeader;
 /// piece of the fetch path (`update_piece.dart`, 1042 B) fits.
 const int kPieceAtMost = kCoverPayload - kCoverHeader - 2;
 
+/// The largest moderation object that rides whole (§5.5 `0x06`: "only an
+/// object that fits the payload") — the same room as an update piece.
+const int kWholeAtMost = kPieceAtMost;
+
 /// Is [payload] a cover packet with content? Only the feature, not the
 /// validity — that is checked by [coverPayloadRead].
 bool isCoverPayload(Uint8List payload) {
@@ -98,15 +107,16 @@ bool isCoverPayload(Uint8List payload) {
 ///
 /// [piece] for [kContentPiece], [entries] for
 /// [kContentEntries], [piece] of exactly [kKeepAliveContent] B for
-/// [kContentKeepAlive].
-/// Too many entries (`addressListWrite`) or a piece above
-/// [kPieceAtMost] are a programming error of the caller.
+/// [kContentKeepAlive], [whole] for [kContentModeration].
+/// Too many entries (`addressListWrite`), a piece above [kPieceAtMost] or
+/// an object above [kWholeAtMost] are a programming error of the caller.
 Uint8List coverPayloadBuild(
   int kind,
   Random random, {
   Uint8List? piece,
   AddressList? entries,
   List<DurableId>? identifiers,
+  Uint8List? whole,
 }) {
   final b = BytesBuilder(copy: false);
   switch (kind) {
@@ -136,6 +146,15 @@ Uint8List coverPayloadBuild(
         throw ArgumentError('${l.length} identifiers, 1 to $kIdentifiersPerCover');
       }
       identifiersWrite(b, l);
+    case kContentModeration:
+      final s = whole ?? (throw ArgumentError('Object missing'));
+      if (s.isEmpty || s.length > kWholeAtMost) {
+        throw ArgumentError('Object ${s.length} B, 1 to $kWholeAtMost');
+      }
+      b
+        ..addByte(s.length & 0xFF)
+        ..addByte(s.length >> 8)
+        ..add(s);
     default:
       throw ArgumentError('unknown content kind $kind');
   }
@@ -159,6 +178,7 @@ typedef CoverContent = ({
   AddressList? entries,
   Uint8List? keepAlive,
   List<DurableId>? identifiers,
+  Uint8List? whole,
 });
 
 /// Reads a cover payload; `null` if it is not a valid one. An error
@@ -182,7 +202,8 @@ CoverContent? coverPayloadRead(Uint8List p) {
           piece: null,
           entries: null,
           keepAlive: null,
-          identifiers: null
+          identifiers: null,
+          whole: null
         );
       case kContentPiece:
         final l = read(2);
@@ -193,7 +214,8 @@ CoverContent? coverPayloadRead(Uint8List p) {
           piece: Uint8List.fromList(read(n)),
           entries: null,
           keepAlive: null,
-          identifiers: null
+          identifiers: null,
+          whole: null
         );
       case kContentEntries:
         return (
@@ -201,7 +223,8 @@ CoverContent? coverPayloadRead(Uint8List p) {
           piece: null,
           entries: addressListRead(read),
           keepAlive: null,
-          identifiers: null
+          identifiers: null,
+          whole: null
         );
       case kContentKeepAlive:
         return (
@@ -209,7 +232,8 @@ CoverContent? coverPayloadRead(Uint8List p) {
           piece: null,
           entries: null,
           keepAlive: Uint8List.fromList(read(kKeepAliveContent)),
-          identifiers: null
+          identifiers: null,
+          whole: null
         );
       case kContentIdentifiers:
         final l = identifiersRead(read);
@@ -219,7 +243,20 @@ CoverContent? coverPayloadRead(Uint8List p) {
           piece: null,
           entries: null,
           keepAlive: null,
-          identifiers: l
+          identifiers: l,
+          whole: null
+        );
+      case kContentModeration:
+        final l = read(2);
+        final n = l[0] | (l[1] << 8);
+        if (n == 0 || n > kWholeAtMost) return null;
+        return (
+          kind: kContentModeration,
+          piece: null,
+          entries: null,
+          keepAlive: null,
+          identifiers: null,
+          whole: Uint8List.fromList(read(n))
         );
       default:
         return null;

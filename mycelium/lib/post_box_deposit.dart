@@ -122,6 +122,23 @@ class PostBoxDeposit {
   /// diagnostics, so that the re-deposit loop from S384 is measurable.
   int get deposits => _holder.deposits;
 
+  /// The last [_kSeenAtMost] `0x30` that reached this holder: time, id, day
+  /// value, sender, and whether it became a new entry — diagnostics, read only
+  /// (S448 P8: which deposits make a count rise).
+  final List<({DateTime at, Uint8List id, Uint8List value, String from, bool taken})>
+      _seen = [];
+  static const int _kSeenAtMost = 64;
+
+  /// [_seen] as one line each.
+  List<String> get depositsSeen => [
+        for (final s in _seen)
+          '${s.at.toIso8601String()} id ${_short(s.id)} value ${_short(s.value)} '
+              'from ${s.from} ${s.taken ? 'NEW ENTRY' : 'not new'}'
+      ];
+
+  static String _short(Uint8List b) =>
+      b.take(4).map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+
   /// Packets this node holds right now — the network statistics (§25.6).
   int get held => _holder.held;
 
@@ -259,7 +276,18 @@ class PostBoxDeposit {
     _lengths.check(packet, n); // log only: a discard for length is named
     switch (packet[0]) {
       case kinds.kDeposit:
+        final before = _holder.deposits;
         _holder.onDeposit(packet, n);
+        if (packet.length >= 1 + kIdLength + kValueLength) {
+          if (_seen.length >= _kSeenAtMost) _seen.removeAt(0);
+          _seen.add((
+            at: now(),
+            id: packet.sublist(1, 1 + kIdLength),
+            value: packet.sublist(1 + kIdLength, 1 + kIdLength + kValueLength),
+            from: neighbourKey(n),
+            taken: _holder.deposits > before
+          ));
+        }
       case kinds.kDeposited:
         // No running deposit with this id: then it is the delete receipt of
         // a collector for an own entry (0x31 carries both roles,

@@ -60,7 +60,8 @@
 /// address in an own address family (§8.1, §11.1 V1).
 ///
 /// A sender the recipient names, holding the code, hands the `0x20` to the
-/// device directly ([heldHereFirst], D-110).
+/// device directly ([heldHereFirst], D-110); a named sender never names its
+/// own address in the `0x22`, held or not (S453 NA-1).
 ///
 /// Pure function over lists; `node_codes.dart` applies it. A separate file
 /// because `node_codes.dart` stands at the line budget.
@@ -70,6 +71,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:mycelium/card_address.dart';
+import 'package:mycelium/code_send_urgent.dart';
 export 'package:mycelium/code_send_urgent.dart' show resortAtOnce, resortAtOnceLine; // D-127
 import 'package:mycelium/neighbour.dart';
 import 'package:mycelium/neighbour_list.dart';
@@ -92,6 +94,27 @@ typedef StepThreePlan = ({
   // names no open set).
   String open,
 });
+
+/// Whether the inner `0x20` goes to [resort] now, beside the first hop
+/// [hop] — and the log line of that sending (§8.1: each is reported), or
+/// `null`. Two cases, one way (§8.1 "Signals of a running call"): a call
+/// signal whose first hop is not live ([urgent], D-127), and — always — the
+/// signed bundle request of a recovering device ([resortToo], owner S450
+/// E-5 RB-2 a): after a recovery the one node that holds the contact's
+/// codes may be a fixed neighbour of the sender too, and the first hop may
+/// hand the request to the lost device.
+String? resortNowLine(bool urgent, bool resortToo, CardAddress hop,
+    CardAddress? resort, bool Function(CardAddress) live) {
+  if (resort == null || resort.equal(hop)) return null;
+  if (resortToo) {
+    return 'Step 3: signed bundle request also to the last resort $resort '
+        'at once, beside the first hop $hop (§8.1, §15.1); this node sees '
+        'both ends of this request';
+  }
+  return resortAtOnce(urgent, hop, resort, live)
+      ? resortAtOnceLine(resort, hop)
+      : null;
+}
 
 /// The open set with the neighbours whose link is live first (OP-23, S398):
 /// a silent intermediary loses step 3 until the requester collects at its
@@ -160,13 +183,17 @@ String _openNote(List<Neighbour> open, bool Function(Neighbour n) live,
 /// the recipient's device directly, as forwarder step 2 does; its `0x22`
 /// names only the other neighbours" (D-110, owner 07.11.2026).
 ///
-/// Both conditions hold together: [next] names this node ([self]: an own
-/// interface, the confirmed public address of §7.3 or one the shell proved,
-/// `ownTarget`), and [device] — the device that registered the code HERE
-/// (`CodeTable.who`) — is known. Then [direct] gets the device's address,
-/// and what comes back is [next] without the own addresses: the rest for
-/// the `0x22`, empty when the recipient named no other neighbour. Otherwise
-/// [next] comes back unchanged.
+/// Whenever [next] names this node ([self]: an own interface, the confirmed
+/// public address of §7.3 or one the shell proved, `ownTarget`), what comes
+/// back is [next] without the own addresses: the rest for the `0x22`, empty
+/// when the recipient named no other neighbour (then step 3 sends nothing;
+/// step 4 leaves on its own, §3.4). The direct way needs both conditions
+/// together: this node is named, and [device] — the device that registered
+/// the code HERE (`CodeTable.who`) — is known; then [direct] gets the
+/// device's address. Named without holding the code (S453 NA-1: the
+/// recipient named this node while its `0x24` never arrived here), a `0x22`
+/// to the own address could only come back here and be answered `0x21`
+/// (forwarder step 3) — it never delivered. Not named: [next] unchanged.
 ///
 /// Holding the code alone is not enough: a former fixed neighbour keeps a
 /// device's codes until the end of the day after their day (§8.1) without
@@ -186,10 +213,16 @@ List<CardAddress> heldHereFirst(
     required void Function(CardAddress to) direct,
     String code = '',
     void Function(String)? report}) {
-  if (device == null || !next.any(self)) return next;
+  if (!next.any(self)) return next;
+  final rest = [for (final a in next) if (!self(a)) a];
+  if (device == null) {
+    report?.call('Step 3: code $code is not registered here although the '
+        'recipient named this node — own address left out of the 0x22 (§8.1)'
+        '${rest.isEmpty ? ', no 0x22' : ''}');
+    return rest;
+  }
   final to = CardAddress(Uint8List.fromList(device.address.rawAddress), device.port);
   direct(to);
-  final rest = [for (final a in next) if (!self(a)) a];
   report?.call('Step 3: code $code is registered here — this node is a '
       'neighbour the recipient named; 0x20 directly to its device $to (§8.1, '
       'forwarder step 2)${rest.isEmpty ? ', no 0x22' : ''}');

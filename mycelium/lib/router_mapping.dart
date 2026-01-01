@@ -88,6 +88,11 @@ final class PortMapping {
   bool get ipv4Proven => _mapper.hasMapping;
   bool get ipv6Proven => _pinhole.proven;
 
+  /// The router granted IPv4, but under an outer address behind carrier NAT
+  /// (S447 B-8): no mapping, no [onMapping], never advertised (v4_2 §31.3).
+  /// The address is the evidence of the CGNAT note (§25.9); `null` otherwise.
+  String? get carrierOutside => _mapper.carrierOutsideIp;
+
   /// The IPv6 half — for an integrator and the guard.
   Ipv6Pinhole get pinhole => _pinhole;
 
@@ -178,6 +183,31 @@ final class PortMapping {
       }(),
       _pinhole.toEdge(),
     ]);
+  }
+
+  /// The edges start and network change WITHOUT asking (S437 E-7/E-9): what
+  /// the old network granted is cleared — the IPv4 mapping ([PortMapper.reset])
+  /// and the pinhole —, and each family is asked on its own with [askFamily]
+  /// once the open check of §8.1 did not find the data port open.
+  Future<void> forget() async {
+    if (!active) return;
+    await Future.wait<void>([
+      if (_started) _mapper.reset(),
+      _pinhole.giveUp(),
+    ]);
+  }
+
+  /// Asks the router for ONE family (S436 E-9 O-3): IPv4 the mapping, IPv6
+  /// the pinhole — the halves [toEdge] asks side by side. With [active]
+  /// `false`: no-op, no datagram (W9).
+  Future<void> askFamily(InternetAddressType type) async {
+    if (!active) return;
+    if (type == InternetAddressType.IPv4) {
+      _started = true;
+      await _mapper.start();
+    } else {
+      await _pinhole.toEdge();
+    }
   }
 
   /// MANDATORY on shutdown. See file header.

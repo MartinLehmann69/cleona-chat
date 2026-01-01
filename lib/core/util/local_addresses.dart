@@ -151,6 +151,104 @@ List<String> dialableFrom(Iterable<NetworkInterface> interfaces) {
   return <String>[...private, ...public, ...v6];
 }
 
+/// The IPv4 address of this device in the network of its own router — the
+/// address a port forward has to name (S447 B-5).
+///
+/// Until S447 the NAT assistant showed the FIRST dialable address
+/// (`localIps.first`): on a device with a VPN or a second network card that
+/// can be an address the router has never seen. Chosen from evidence the
+/// device already holds, without a packet, in this order:
+///  1. the address on [defaultRouteInterface] — the interface of the IPv4
+///     default route (`/proc/net/route`, `parseDefaultRouteInterface`);
+///  2. the address sharing the longest prefix with [router] — the LAN
+///     address of the router that answered (NAT-PMP gateway, UPnP IGD);
+///  3. otherwise the first private address, as before.
+/// Only private IPv4 of interfaces that lead outside count; `null` if none.
+String? routerFacingIpv4(Iterable<NetworkInterface> interfaces,
+    {String? defaultRouteInterface, String? router}) {
+  final own = <(String, String)>[]; // (interface, address)
+  for (final iface in interfaces) {
+    if (!interfaceLeadsAfterOutside(iface.name)) continue;
+    for (final addr in iface.addresses) {
+      if (addr.type != InternetAddressType.IPv4) continue;
+      if (isPrivateIpv4(addr.address)) own.add((iface.name, addr.address));
+    }
+  }
+  if (own.isEmpty) return null;
+  if (defaultRouteInterface != null) {
+    for (final (name, ip) in own) {
+      if (name == defaultRouteInterface) return ip;
+    }
+  }
+  final gw = _ipv4Bits(router ?? '');
+  if (gw != null) {
+    String? best;
+    var bestBits = 0;
+    for (final (_, ip) in own) {
+      final bits = _ipv4Bits(ip);
+      if (bits == null) continue;
+      var same = 0;
+      while (same < 32 &&
+          ((bits >> (31 - same)) & 1) == ((gw >> (31 - same)) & 1)) {
+        same++;
+      }
+      if (same > bestBits) {
+        bestBits = same;
+        best = ip;
+      }
+    }
+    if (best != null) return best;
+  }
+  return own.first.$2;
+}
+
+int? _ipv4Bits(String ip) {
+  final parts = ip.split('.');
+  if (parts.length != 4) return null;
+  var v = 0;
+  for (final p in parts) {
+    final o = int.tryParse(p);
+    if (o == null || o < 0 || o > 255) return null;
+    v = (v << 8) | o;
+  }
+  return v;
+}
+
+/// A carrier-grade shared IPv4 address: `100.64/10` (CGNAT, RFC 6598) or
+/// `192.0.0.0/29` (DS-Lite B4, 464XLAT CLAT, RFC 6333/6877).
+bool isCarrierSharedIpv4(String ip) =>
+    isUndialableIpv4(ip) && !ip.startsWith('169.254.');
+
+/// Is the IPv4 side of this device EVIDENCED behind carrier-grade NAT or
+/// DS-Lite (S447 B-2)? Then a forward at the own router cannot help over
+/// IPv4 — IPv6 carries (§31, "IPv6 carries, carrier IPv4 is the fallback").
+///
+/// Only two pieces of evidence count, both already held, no packet:
+///  * [routerOutside] — the outer IPv4 address the own router reported for
+///    a granted mapping — is itself a carrier-shared address: the router
+///    sits behind the carrier's NAT;
+///  * every IPv4 address of this device on an interface that leads outside
+///    is carrier-shared (a phone on mobile data, 464XLAT).
+/// Nothing else is taken as CGNAT — no guess from silence (§11.3a).
+bool carrierSharedIpv4Evidenced(Iterable<NetworkInterface> interfaces,
+    {String? routerOutside}) {
+  if (routerOutside != null && isCarrierSharedIpv4(routerOutside)) {
+    return true;
+  }
+  var any = false;
+  for (final iface in interfaces) {
+    if (!interfaceLeadsAfterOutside(iface.name)) continue;
+    for (final addr in iface.addresses) {
+      if (addr.type != InternetAddressType.IPv4 || addr.isLoopback) continue;
+      final ip = addr.address;
+      if (ip.startsWith('169.254.') || ip == '0.0.0.0') continue;
+      if (!isCarrierSharedIpv4(ip)) return false;
+      any = true;
+    }
+  }
+  return any;
+}
+
 /// An IPv6 address from `fc00::/7` — Unique Local Address (RFC 4193).
 ///
 /// It looks like a global IPv6 (no `fe80:` prefix, no

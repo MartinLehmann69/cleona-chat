@@ -117,6 +117,20 @@ défaut de Cleona.
    depuis des sources inconnues (Android te le demande automatiquement).
 3. Appuie sur « Installer » et attends que l'installation soit terminée.
 
+**Téléphones Samsung : « Blocage automatique » (Auto Blocker).** Si ton Samsung
+signale qu'une app inconnue a été bloquée alors que tu as autorisé
+l'installation, le Blocage automatique est activé. Il bloque toute app qui ne
+vient pas du Play Store ou du Galaxy Store -- les mises à jour de Cleona
+aussi. Voici comment faire :
+1. Ouvre Paramètres, puis « Sécurité et confidentialité » (Security and
+   privacy), puis « Blocage automatique » (Auto Blocker) ; sur certaines
+   versions, il se trouve sous « Paramètres de sécurité supplémentaires »
+   (More security settings).
+2. Désactive le Blocage automatique.
+3. Installe Cleona ou la mise à jour.
+4. Ensuite, tu peux réactiver le Blocage automatique. Pour chaque mise à jour
+   ultérieure, tu dois le désactiver à nouveau brièvement.
+
 **iOS :**
 1. Ouvre le lien d'invitation TestFlight sur ton iPhone.
 2. Appuie sur « Installer ». TestFlight est le moyen officiel d'Apple pour
@@ -187,6 +201,165 @@ verrouillage d'écran.
 
 Pour discuter avec quelqu'un, tu dois d'abord l'ajouter comme contact. Il y a
 plusieurs moyens pour cela -- tous sont expliqués dans la section suivante.
+
+**Configurer la redirection de port**
+
+Après le premier démarrage, un coup d'œil à ton routeur vaut le coup.
+Sur un ordinateur et sur un téléphone dans le Wi-Fi de chez toi, tu ne
+devrais pas sauter cette étape.
+
+*Pourquoi ?* Tes messages arrivent aussi sans redirection de port :
+Cleona établit chaque connexion depuis ton appareil, et les messages
+pour toi passent par tes voisins fixes. Sans redirection, en
+revanche, personne ne peut te joindre directement depuis l'extérieur.
+Cela a des conséquences :
+
+- **Les appels entrants** n'atteignent qu'un appareil joignable
+  depuis l'extérieur.
+- **Tes contacts perdent un voisin de confiance.** Comme voisins
+  fixes, Cleona préfère les appareils de tes contacts -- mais
+  seulement ceux qui sont joignables depuis l'extérieur (voir
+  chapitre 14). Si le tien ne l'est pas, les messages de tes contacts
+  passent par d'autres appareils du réseau.
+- **Les grands groupes :** Dans les groupes de plus de 16 membres,
+  les ordinateurs du propriétaire, des administrateurs et des membres
+  gardent les messages pour tous -- mais seulement des ordinateurs
+  joignables depuis l'extérieur.
+- **Les gros fichiers :** Des parties de gros fichiers d'autres
+  personnes ne sont gardées que par un appareil joignable depuis
+  l'extérieur (voir « Cache pour les médias des autres » au
+  chapitre 13).
+- **Batterie et données :** Sans redirection, ton appareil doit
+  garder ouvert avec de petits paquets le chemin vers ses voisins --
+  au début toutes les 30 secondes (IPv4) et toutes les 60 secondes
+  (IPv6), jusqu'à ce que Cleona ait mesuré combien de temps ton
+  routeur garde le chemin ouvert tout seul. Si ton port est ouvert
+  depuis l'extérieur, ces paquets disparaissent.
+
+*Qui est particulièrement concerné :*
+
+- **Les ordinateurs** comptent dans Cleona comme des appareils qui
+  tournent en continu. Le réseau s'appuie surtout sur eux : comme
+  voisins de tes contacts, dans les grands groupes et pour les gros
+  fichiers. Un ordinateur sans redirection ne peut rien reprendre de
+  tout cela.
+- **Les téléphones dans le Wi-Fi de chez toi** sont derrière le même
+  routeur que ton ordinateur. Sans redirection, ils ne sont pas
+  joignables pour les appels entrants et envoient les paquets qui
+  gardent le chemin ouvert.
+- **Les téléphones en données mobiles :** Là, tu ne peux rien
+  rediriger. En données mobiles, beaucoup de clients partagent en
+  général une seule adresse IPv4 (CGNAT) ; personne ne peut te joindre
+  depuis l'extérieur par là. Si ton abonnement mobile a l'IPv6, Cleona
+  vérifie lui-même si ton téléphone est joignable depuis l'extérieur
+  par là. En données mobiles, Cleona ne propose pas l'assistant du
+  routeur de lui-même.
+
+*Ce que Cleona fait tout seul.* Le commutateur « Redirection de port
+sur le routeur (UPnP/NAT-PMP) » dans les paramètres sous « Réseau »
+est activé dès le départ. Avec lui, Cleona demande une redirection à
+ton routeur à chaque démarrage et à chaque changement de réseau :
+pour l'IPv4 une redirection, pour l'IPv6 une exception dans le
+pare-feu du routeur. Avant, Cleona vérifie via un voisin si ton port
+est déjà ouvert depuis l'extérieur -- alors il ne demande rien au
+routeur. Si le routeur refuse, Cleona ne le redemande qu'au prochain
+démarrage ou changement de réseau.
+
+Si ton appareil n'obtient pas de redirection ainsi et que personne
+d'autre ne t'a encore joint depuis l'extérieur, Cleona ouvre une fois
+après le démarrage la fenêtre « Deviens joignable depuis
+l'extérieur » -- au plus une fois par démarrage, jamais en données
+mobiles, et pas tant que tu as choisi « Me rappeler plus tard »
+(7 jours) ou « Ne plus afficher ». Il te montre le « Port » et
+l'« IP locale » de ton appareil ; sur un ordinateur en plus un code
+QR. Avec « Afficher les instructions », tu choisis ton modèle de
+routeur (par exemple FRITZ!Box, Speedport, TP-Link, Netgear, ASUS,
+Linksys, Deutsche Glasfaser ou « Autre modèle ») et tu touches
+« Continuer ». Tu reçois alors les étapes pour exactement ce
+routeur, les valeurs à saisir et une partie à part, « Avec IPv6
+(p. ex. DS-Lite) ».
+
+Tu peux ouvrir l'assistant toi-même à tout moment via « Configurer
+le routeur » :
+
+- dans les **Statistiques réseau** (l'icône à barres avec le chiffre
+  dans la barre en haut), sous la ligne indiquant si quelqu'un t'a
+  joint depuis l'extérieur, ou
+- dans les **paramètres** sous « Réseau », juste sous le commutateur
+  « Redirection de port sur le routeur ».
+
+Si tu l'ouvres toi-même, un « Me rappeler plus tard » ou un « Ne plus
+afficher » antérieur ne compte plus.
+
+**Sous Windows**, le pare-feu de Windows s'ajoute. Pour cela,
+l'installation demande une fois des droits d'administrateur. S'il
+manque la règle ou qu'une règle bloque Cleona, l'app montre l'avis
+« Le pare-feu Windows bloque les connexions entrantes vers Cleona. »
+avec le bouton « Autoriser dans le pare-feu » ; Windows te demande
+alors une fois ton accord.
+
+*Si le routeur refuse,* tu as deux chemins :
+
+1. **Autoriser le routeur à accorder lui-même des redirections
+   (UPnP).** Beaucoup de routeurs ne le permettent que pour des
+   appareils que tu autorises. Sur une FRITZ!Box : « Internet » ->
+   « Permit Access » -> « Port Sharing », cliquer sur modifier sur
+   ton appareil (s'il n'est pas dans la liste : « Add Device for
+   Port Sharing ») et cocher la case « Allow separate port sharing
+   for this device ». Ensuite, tu touches dans l'assistant
+   « Vérifier maintenant » -- ou tu éteins et rallumes « Redirection
+   de port sur le routeur ». Les deux redemandent aussitôt au
+   routeur.
+2. **Créer une redirection fixe à la main.** Tu entres cela dans le
+   routeur :
+   - **Protocole :** UDP.
+   - **Port :** le chiffre dans les paramètres sous « Réseau » ->
+     « Port » (l'assistant montre le même). Le port externe et le
+     port interne sont identiques. Si tu changes le port plus tard,
+     adapte la redirection.
+   - **Appareil :** ton ordinateur ou ton téléphone. L'assistant
+     montre son IP locale sous « IP locale » ; toutes les adresses,
+     tu les trouves dans les paramètres sous « Info » ->
+     « Adresses IP ».
+   - **Adresse IP fixe :** Donne à l'appareil dans le routeur
+     toujours la même adresse IPv4 (sur une FRITZ!Box : « Home
+     Network » -> « Network », modifier l'appareil, « Always assign
+     this network device the same IPv4 address »). C'est surtout
+     important pour les téléphones -- sinon, la redirection peut
+     pointer après un redémarrage du routeur ou du téléphone vers un
+     autre appareil.
+   - **IPv6 :** Si ta connexion n'a pas sa propre adresse IPv4
+     publique (par exemple DS-Lite), une redirection n'aide pas.
+     Autorise alors dans le pare-feu IPv6 de ton routeur l'UDP
+     entrant sur ce port vers cet appareil. Sur une FRITZ!Box,
+     c'est la même redirection de port avec la case « IPv6 », si
+     c'est proposé. L'adresse IPv6 de ton appareil, l'assistant la
+     montre sous « Adresse IPv6 de cet appareil ».
+   - **Pare-feu propre sur l'ordinateur :** Si un pare-feu propre
+     tourne sur ton ordinateur, autorise-y aussi l'UDP entrant sur
+     ce port.
+
+*Vérifier si cela a marché :*
+
+- Dans l'assistant, tu touches **« Vérifier maintenant »**. Cleona
+  redemande au routeur et attend jusqu'à 30 secondes. Il y est alors
+  écrit « Joignable depuis l'extérieur » ou « Pas encore joignable
+  depuis l'extérieur — vérifie la règle ».
+- Si tu as créé la redirection à la main, ton routeur ne peut souvent
+  pas en informer Cleona. C'est pourquoi « Vérifier maintenant »
+  demande en plus à un voisin si ton port est ouvert depuis
+  l'extérieur. Si après il y est encore écrit « Pas encore joignable
+  depuis l'extérieur — vérifie la règle », la redirection dans le
+  routeur n'est pas encore bonne. Dans la minute qui suit le dernier
+  contrôle, Cleona ne redemande pas au voisin -- attends alors un
+  moment et touche encore une fois.
+- Dans les **Statistiques réseau**, « Adresses externes, entrantes »
+  compte combien d'appareils t'ont joint depuis l'extérieur
+  d'eux-mêmes. En dessous est écrit « Joignable par les autres » dès
+  qu'il y en a au moins un, sinon « Personne ne t’a joint de
+  l’extérieur pour l’instant ». Ce chiffre ne grandit que si
+  quelqu'un t'adresse vraiment la parole -- cela peut prendre un peu
+  de temps après l'installation.
 
 ---
 
@@ -800,25 +973,46 @@ opération est irréversible.
 
 ## 11. Plusieurs appareils
 
-### Une identité, un appareil -- pour l'instant
+### Configurer un autre appareil
 
-Aujourd'hui, une identité tourne sur un appareil. Un second appareil pour
-la même identité arrivera avec une version ultérieure ; dans les paramètres,
-sous « Appareils » -> « Gérer les appareils », « Coupler un autre appareil »
-figure donc encore comme « Pas encore disponible — plusieurs appareils par
-identité arriveront dans une version ultérieure. »
+Installe Cleona sur le nouvel appareil et saisis-y tes 24 mots. C'est
+tout : dès que l'un de tes appareils existants est joignable, il prend
+en charge le nouvel appareil -- tu n'as rien à confirmer là-bas. Sur le
+même WLAN, cela se fait immédiatement, sinon au prochain relevé de ton
+autre appareil. Le nouvel appareil reçoit toutes tes identités, tes
+contacts, tes groupes et tes canaux et de ton autre appareil les 10
+messages les plus récents de chaque discussion ; l'historique plus
+ancien, tu vas le chercher dans la discussion avec « Récupérer
+l'historique complet ».
 
-Quand il arrivera, ce sera ainsi : tous les appareils auront les mêmes
-droits, il n'y aura pas d'appareil principal. Tu configureras un appareil
-supplémentaire avec tes 24 mots, et l'un de tes appareils existants y
-consentira. Cinq appareils au maximum.
+Sur chacun de tes appareils apparaît alors « Le nouvel appareil ‹Nom› a
+rejoint » avec « Exclure ». Si ce n'était pas toi, exclue-le tout de
+suite.
 
-Si tu saisis aujourd'hui tes 24 mots sur un nouvel appareil, tu déménages :
-l'identité est restaurée sur le nouvel appareil, et ton appareil précédent
-la retire ensuite chez lui (voir chapitre 12).
+Tous les appareils ont les mêmes droits, il n'y a pas d'appareil
+principal. Cinq appareils au maximum. Ton appareil précédent continue
+toujours de tourner -- les 24 mots sur un nouvel appareil ne mettent
+jamais fin à un autre.
 
-Sur plusieurs appareils, tu peux aujourd'hui utiliser des identités
-différentes (chapitre 10).
+Si ton autre appareil tourne encore avec une version plus ancienne, le
+nouvel appareil te le dit : mets d'abord l'autre appareil à jour.
+Configure toujours un nouvel appareil avec la version actuelle.
+
+### Exclure un appareil
+
+Sous « Gérer les appareils », tu peux exclure n'importe quel appareil.
+Si tu as deux appareils, un seul suffit -- le nouveau aussi : c'est
+ainsi que tu exclues un téléphone perdu depuis le nouvel appareil, ou
+inversement un nouvel appareil que tu n'as configuré que pour essayer,
+depuis l'ancien. À partir de trois appareils, plusieurs doivent donner
+leur accord. L'appareil exclu retire tes identités de chez lui dès qu'il
+en est informé.
+
+Important : celui qui a tes 24 mots peut lui-même configurer un appareil
+avec eux -- et lit alors avec toi. Tu le vois à « Le nouvel appareil a
+rejoint ». Exclure n'aide contre cela que peu de temps, car les mots
+ouvrent aussi ton prochain Pack de récupération ; seule une nouvelle
+identité aide alors.
 
 ### Rotation des clés
 
@@ -838,10 +1032,16 @@ ne pourras ensuite restaurer qu'avec ce pack.
 Si tu perds ton appareil ou que tu en configures un nouveau :
 
 1. Installe Cleona sur le nouvel appareil.
-2. Choisis « Récupérer » au démarrage.
+2. Choisis «J'ai déjà mes 24 mots» au démarrage.
 3. Saisis tes 24 mots.
 4. Cleona recrée à partir de là toutes tes identités -- avec les mêmes
    clés qu'auparavant. Pour tes contacts, tu es la même personne.
+
+Si l'un de tes appareils existants est encore en vie, le nouveau devient un
+appareil supplémentaire (chapitre 11). Si ton ancien appareil est perdu,
+le nouveau affiche « En attente de ton autre appareil » et propose
+« Exclure les autres appareils ». Avec cela, il reprend ton identité
+depuis le Pack de récupération et exclut les anciens appareils.
 
 ### Ce qui revient -- et ce qui ne revient pas
 
@@ -853,7 +1053,15 @@ besoin pour réatteindre tes contacts, et ce qui a été déposé pour toi
 entre-temps dans le réseau. Aucun contact n'a besoin d'être en ligne pour
 cela.
 
-L'historique de chat existant n'est pas ramené par une restauration.
+Tu récupères ton historique de conversation précédent auprès de tes
+contacts : dès qu'un contact est de nouveau joignable, il t'envoie les 10
+messages les plus récents de chaque conversation partagée, et tes propres
+messages réapparaissent comme étant les tiens. Tu vas chercher l'historique
+plus ancien dans chaque conversation avec « Récupérer l'historique complet
+» -- Cleona t'indique au préalable de combien il s'agit. Ce qu'un contact
+ne possède plus lui-même, il ne peut pas te le rendre. Si l'un de tes
+appareils est encore en vie, tu récupères l'historique de lui plutôt que de tes
+contacts.
 
 Le Pack de récupération vit 7 jours et est renouvelé par ton appareil tant
 qu'il tourne ; dans les paramètres, tu vois jusqu'à quand il est valable.
@@ -862,14 +1070,18 @@ expiré. Les 24 mots restaurent alors ton identité quand même, mais tes
 contacts, tu dois les réinviter ; ce qui a été déposé pour toi entre-temps
 dans le réseau est perdu.
 
-### Restaurer signifie déménager
+### Aucun appareil n'est mis à l'arrêt en silence
 
-Si ton appareil précédent constate plus tard que l'identité a été restaurée
-ailleurs, il la retire chez lui -- avec son historique. Voilà pourquoi :
-celui qui a tes 24 mots peut, de cette façon, prendre ton identité sur ton
-appareil. Jusqu'à ce que tous les contacts soient de retour, l'app te le
-rappelle ; avec « Terminer et renouveler les clés », tu termines toi-même la
-restauration.
+Les 24 mots ne mettent jamais fin à un autre appareil. Un ancien appareil
+ne s'arrête que lorsque tu l'exclus -- depuis l'un de tes appareils ou, si
+plus aucun autre ne tourne, depuis le nouveau (« Exclure les autres
+appareils »). Ton nouvel appareil reçoit alors de nouvelles clés, tes
+contacts en sont informés, et l'ancien appareil retire tes identités de
+chez lui dès qu'il est de nouveau en ligne.
+
+Un contact qui n'a pas été en ligne pendant les 7 jours qui suivent ne
+voit aucune marque de remise sur ses messages de cette période et peut les
+renvoyer.
 
 ### Ce que personne ne peut récupérer
 
@@ -989,7 +1201,9 @@ trois commutateurs réseau :
 - **Redirection de port sur le routeur** (par défaut : activé). Cleona
   demande à ton propre routeur d'ouvrir une porte pour Cleona. Si ça
   fonctionne, ton appareil est mieux joignable pour les autres et aide le
-  réseau. Cleona ne parle alors qu'à ton routeur, pas à Internet.
+  réseau. Cleona ne parle alors qu'à ton routeur, pas à Internet. Si ton
+  routeur refuse, le chapitre 2, dans « Configurer la redirection de
+  port », indique ce que tu peux faire.
 - **Entrées d'adresse publiques** (par défaut : activé). Si ton appareil a
   encore trop peu de voisins, il cherche d'autres points d'entrée dans un
   annuaire public (Nostr), et s'il est lui-même bien joignable, il s'y
@@ -1250,6 +1464,7 @@ tombent en panne ou sont bloqués :
 3. Si tu appuies sur « Installer », l'installation démarre sans nouvelle
    demande. Sur Android, le système affiche en plus sa boîte de dialogue
    d'installation.
+   Sur les téléphones Samsung, le « Blocage automatique » (Auto Blocker) bloque l'installation tant qu'il est activé -- voir « Installer l'application » au chapitre 2.
 
 Les versions plus anciennes ne sont pas proposées -- une mise à jour ne va
 toujours qu'en avant. Si une version est si ancienne qu'elle ne peut plus

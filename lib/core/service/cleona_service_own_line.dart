@@ -1,9 +1,10 @@
 // B-4 (D-37) — the app on the own-device line of the delivery layer.
 //
 // V4.2 §22.5.2: twin sync to one's own devices runs as a `sendToUser` to
-// one's own UserID; it deposits once per other own device under that
-// device's value (§14.7, `mycelium/lib/mailbox_own_line.dart`). A single own
-// device can be named (§22-O-1 = (b), own devices only). Twin-sync
+// one's own UserID; per other own device it goes at once on steps 1 and 3
+// and is deposited under that device's value (§14.7 "Stage", D-168,
+// `mycelium/lib/mailbox_own_line.dart`). A single own
+// device can be named (§22.5.2, own devices only). Twin-sync
 // deliveries carry no acknowledgement; placed is their final observation
 // (§9.2).
 //
@@ -221,6 +222,9 @@ extension CleonaServiceOwnLine on CleonaService {
       if (contact.deviceNodeIds.isNotEmpty)
         'deviceNodeIds': contact.deviceNodeIds.toList(),
       if (k?.pairRandom != null) 'sAB': bytesToHex(k!.pairRandom!),
+      // §14.7 Type 0, §4.3 (D-161): the renewal parts held — an older 4.2
+      // device passes the field over.
+      'renewal': ?_renewalHex(k?.renewal),
       if (k != null && k.dayKey.isNotEmpty)
         'dayKeys': {
           for (final e in k.dayKey.entries) '${e.key}': bytesToHex(e.value)
@@ -231,6 +235,27 @@ extension CleonaServiceOwnLine on CleonaService {
             {'a': bytesToHex(n.address), 'p': n.port}
         ],
     }))));
+  }
+
+  /// A pair's renewal as Type 0/6 carry it — the bytes of its store
+  /// (`pair_renewal.dart`), or `null` without one.
+  String? _renewalHex(PairRenewal? r) {
+    if (r == null || r.isEmpty) return null;
+    final b = BytesBuilder();
+    pairRenewalWrite(b, r);
+    return bytesToHex(b.toBytes());
+  }
+
+  /// The renewal a Type 0/6 entry carried for [id] goes to the mailbox
+  /// (`MailboxPairRenewalRestore.pairRenewalTakeOver`); unreadable: passed over.
+  void _renewalTake(mycelium.Mailbox p, String id, Object? hex) {
+    if (hex is! String) return;
+    try {
+      p.pairRenewalTakeOver(id, pairRenewalRead(Reader(hexToBytes(hex))));
+    } catch (e) {
+      _log.warn('mycelium: renewal of ${id.substring(0, 8)} from the own line '
+          'not taken: $e');
+    }
   }
 
   /// The delivery-layer half of a received CONTACT_ADDED: `s_AB`, day keys
@@ -262,6 +287,7 @@ extension CleonaServiceOwnLine on CleonaService {
             : null,
         displayName: contact.displayName,
       );
+      _renewalTake(p, contact.nodeIdHex, json['renewal']); // §4.3, D-161
       p.node.codeRoute.codesChanged();
       _log.info('mycelium: contact ${contact.nodeIdHex.substring(0, 8)} '
           'taken over from the own line (s_AB, day keys, fixed neighbours)');
@@ -285,6 +311,7 @@ extension CleonaServiceOwnLine on CleonaService {
       if (k == null || s == null) continue;
       pairs[m] = {
         'sAB': bytesToHex(s),
+        'renewal': ?_renewalHex(k.renewal), // §14.7 Type 6, §4.3 (D-161)
         if (k.dayKey.isNotEmpty)
           'dayKeys': {
             for (final e in k.dayKey.entries) '${e.key}': bytesToHex(e.value)
@@ -341,6 +368,9 @@ extension CleonaServiceOwnLine on CleonaService {
       // §14.7 Type 22, §16.2.5: the key state this device holds.
       'sharedKey': ?sk,
       'chatConfig': ?settings,
+      // §16.3 "Every device of the owner holds the channel key" (S444 K6).
+      // An older 4.2 device passes over the field.
+      'directoryKey': ?_moderation.directory.twinKeyOf(channel.channelIdHex),
     }))));
   }
 
@@ -383,6 +413,7 @@ extension CleonaServiceOwnLine on CleonaService {
                 ]
               : null,
         );
+        _renewalTake(p, e.key as String, (e.value as Map)['renewal']);
       }
     } catch (e) {
       _log.warn('mycelium: GROUP_CREATED for ${g.groupIdHex.substring(0, 8)} '

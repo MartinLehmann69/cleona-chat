@@ -1,20 +1,25 @@
-// B-4b (D-39, D-40) — adding a further device over the 24 words, with the
-// enrolment window in the recovery bundle and the approval in the Requests
-// tab (V4.2 §13.0, §13.3.2, §13.3.4, §14.6.1, §14.6.2).
+// Adding a further device over the 24 words without the user's act on the
+// living device (V4.2 §13.0, §14.6.1, §14.6.2, §14.7 Type 9; owner S449
+// E-9/E-10/E-12 "way a": whoever enters the words is at once a further
+// device, without an approval on the old one — no window, no rejection, no
+// `EnrolmentGate`; every device shows the addition with "Lock out").
 //
-// ── THE EXISTING DEVICE ──────────────────────────────────────────────────
+// ── THE LIVING DEVICE ────────────────────────────────────────────────────
 //
-//   * [enrolmentWindowOpen] opens a 24-hour window for every identity this
-//     device hosts and lays each bundle AT ONCE with the window's end
-//     (§13.3.4). While open, the window asks `value_E` at the collection
-//     edges and hears the enrolment call on the LAN (`enrol_window.dart`).
-//   * A request becomes an entry of the Requests tab — name, platform,
-//     DeviceID, time. NOTHING is handed over before the user accepts
-//     (owner decision E-1 = A); there is no automatic approval.
-//   * Accepting hands over the material of §14.6.2 — directly while both are
-//     present, the rest in the post box — adds the device to the set,
-//     announces it to the other own devices (Type 9) and shuts the window.
-//     Rejecting shuts the window and tells the new device so.
+//   * A request reaches it in the own post box — a piece under the own day
+//     value that does not open as post is offered to the app first
+//     ([enrolRequestPieceIn], the mycelium hook `enrolRequestPiece`, K-1 b)
+//     — or at once on the LAN as an enrolment call under `value_E` of today
+//     (`enrol_window.dart`).
+//   * The first living device that gets it hands over WITHOUT asking its
+//     user (§14.6.1 step 2): the material of §14.6.2 — directly while both
+//     are present, the rest in the post box — adds the device to the set and
+//     announces it to the other own devices (Type 9). Automatic too: a
+//     request of the earlier form is refused (D-108), a sixth device of the
+//     user is refused (§14.8) — both said on both devices — and a request is
+//     held while a lock-out waits for its quorum (§14.4, D-109).
+//   * Every own device shows "New device ‹name› (platform) has joined" with
+//     "Lock out" until its user dismisses it ([enrolJoinedSeen]).
 //
 // ── THE FRESH INSTALL ────────────────────────────────────────────────────
 //
@@ -23,33 +28,25 @@
 //     the bundle is read, not deleted, and nothing is laid — an undecided
 //     install never lays a bundle (it would lay an emptier, newer one over
 //     the living device's).
-//   * Bundle with an open window → the request (§14.6.1 step 2), then it
-//     waits under its reply values. Without a window → the question whether
-//     the previous device still exists (§13.0). Recovery begins only with
-//     the user's choice ([enrolmentRecoverNow]) — "no bundle" is never
-//     concluded automatically.
+//   * A bundle of format 7 or later (a 4.2 version that adds devices) → the
+//     request (§14.6.1 step 1), then it waits under its reply values. A
+//     bundle of an earlier format (4.2.8/4.2.9 place format 5) → no request:
+//     the other device must be updated first (phase `noWindow`, which means
+//     "older version" since S449). Recovery or the lock-out from the waiting
+//     device begins only with the user's choice ([enrolmentRecoverNow]).
 //   * The handover arrives → its files and key state are written, the
 //     mailbox is opened anew from them, and it is an ordinary own device.
-//
-// ── THE LOCK (D-123) ────────────────────────────────────────────────────
-//
-// The product path stays behind [EnrolmentGate]: the window cannot be opened,
-// the interface says "not available yet". The owner's decision of 12.11.2026
-// (D-123): it opens only after the co-signing (Types 12/13), the lock-out
-// from all identities and the first reconciliation (Type 20) are built and
-// green, and a full E2E run with two enrolled devices per platform passed
-// (D-96). (Until S422 this comment named the routine KEM rotation across own
-// devices, E7 — built since, no longer the reason.) A test opens it on
-// purpose.
 
 part of 'cleona_service.dart';
 
-/// The lock of the product path to two devices (D-123).
-class EnrolmentGate {
-  /// Opened by a test, or by the environment of a lab daemon
-  /// (`CLEONA_ENROLMENT_OPEN=1`); nothing else sets it.
-  static bool open = Platform.environment['CLEONA_ENROLMENT_OPEN'] == '1';
-}
+/// §14.6.1 "Within 4.2" (S449): the first bundle format whose placing device
+/// adds a further device. 4.2.8 and 4.2.9 place format 5; a new device that
+/// finds only such a bundle places no request.
+const int kBundleFormatAddsDevice = 7;
+
+/// The row prefix of a joined-device notice in [kEnrolmentArea] — followed
+/// by the DeviceID in hex (§14.6.1 step 4).
+const String _kEnrolJoinedPrefix = 'joined:';
 
 /// §13.0 as a pure function: the phase an identity starts in. A fresh
 /// install from the words without contacts searches (D-40); a phase chosen
@@ -65,23 +62,22 @@ EnrolmentPhase enrolmentStartPhase({
   return saved == EnrolmentPhase.none ? EnrolmentPhase.searching : saved;
 }
 
-/// §13.0: what a found bundle means. An open window → add; else ask.
+/// §13.0, §14.6.1 (S449): what a found bundle means for a fresh install.
 ///
-/// After a rejection (§14.6.1 step 3) a window counts only from a bundle
-/// laid AFTER the rejection ([bundleAtMs] > [rejectedAtMs]): closing lays
-/// nothing (§13.3.4), so the bundle of the rejected window still names its
-/// end for up to 24 hours (S398, lab B-4b finding B-2). Both times are on
-/// the existing device's clock (`enrolRejectionBody`); a new window lays its
-/// bundle at once and is therefore always younger.
-EnrolmentPhase enrolmentAfterBundle(int? windowUntilMs, DateTime now,
+///  * format below [kBundleFormatAddsDevice] → [EnrolmentPhase.noWindow]:
+///    the living device runs an earlier 4.2 version and adds no device;
+///  * after a refusal (§14.8: the user has five devices) a request is laid
+///    again only from a bundle laid AFTER the refusal ([bundleAtMs] >
+///    [rejectedAtMs]) — the living device's set changed meanwhile or not;
+///    both times are on the living device's clock (`enrolRejectionBody`).
+///    Until then [EnrolmentPhase.rejected];
+///  * else [EnrolmentPhase.waiting]: the request is laid.
+EnrolmentPhase enrolmentAfterBundle(int formatRead,
     {int? bundleAtMs, int? rejectedAtMs}) {
-  final open =
-      windowUntilMs != null && windowUntilMs > now.millisecondsSinceEpoch;
-  final afterRejection = rejectedAtMs == null ||
+  if (formatRead < kBundleFormatAddsDevice) return EnrolmentPhase.noWindow;
+  final afterRefusal = rejectedAtMs == null ||
       (bundleAtMs != null && bundleAtMs > rejectedAtMs);
-  return open && afterRejection
-      ? EnrolmentPhase.waiting
-      : EnrolmentPhase.noWindow;
+  return afterRefusal ? EnrolmentPhase.waiting : EnrolmentPhase.rejected;
 }
 
 /// The phases in which an identity is held: search only, no own post.
@@ -96,11 +92,18 @@ class EnrolmentRuntime {
   mycelium.EnrolWindow? window;
   mycelium.EnrolWait? wait;
   EnrolmentPhase phase = EnrolmentPhase.none;
-  DateTime? windowUntil;
-  DateTime? windowFrom;
 
-  /// Requests waiting in the Requests tab, by request id (hex).
+  /// The node whose collection edges retry the held requests — once per
+  /// node (an edge cannot be taken back).
+  Object? edgeNode;
+
+  /// Requests HELD while a lock-out waits for its quorum (§14.4, D-109), by
+  /// request id (hex) — handed over at the first collection edge after.
   final Map<String, ({EnrolRequest q, DateTime at})> pending = {};
+
+  /// §14.6.1 step 4: devices that joined this identity's set and whose
+  /// notice the user has not dismissed yet, by DeviceID (hex).
+  final Map<String, ({String name, String platform, DateTime at})> joined = {};
 
   /// New device: the request it laid and the reply key pairs.
   Uint8List? requestId;
@@ -112,10 +115,10 @@ class EnrolmentRuntime {
   Uint8List? found;
   DateTime? foundAt;
 
-  /// New device: when the existing device rejected the last request, in ms
-  /// on the EXISTING device's clock (the time its answer carries, at least
-  /// the laying time of the bundle the request was laid on). Only a bundle
-  /// laid after it carries a window this device asks at (S398, B-2).
+  /// New device: when the living device refused the last request (§14.8:
+  /// five devices), in ms on the LIVING device's clock (the time its answer
+  /// carries, at least the laying time of the bundle the request was laid
+  /// on). Only a bundle laid after it brings a new request (S398, B-2).
   int? rejectedAtMs;
 
   /// Requests answered in this run — a repeat of the same call is dropped.
@@ -125,18 +128,32 @@ class EnrolmentRuntime {
   /// even for an identity without contacts.
   bool settled = false;
 
-  /// §13.6 (D-103): a recovery from a bundle runs until it is completed
-  /// with an Emergency Key Rotation — by the user, or by itself once every
-  /// restored contact is back. [recoveryTotal]: the contacts restored from
-  /// the bundle.
-  bool recoveryOpen = false;
-  int recoveryTotal = 0;
-
   /// When the bundle was taken over, and the former fixed neighbours it
   /// named: named first among the holders of the own deposits for 7 days
-  /// after it (§13.3.4 "At a rotation") — also after the completion.
+  /// after it (§13.3.4 "At a rotation").
   DateTime? recoveryTakenAt;
   List<BundleNeighbour> recoveryFormer = const [];
+
+  /// A head of 4.2.8/4.2.9 says a staged recovery was still running
+  /// (`recoveryOpen`, D-103 F-1): its Emergency Key Rotation is owed (§13.6,
+  /// S449 K-2 a). Kept in the head as `rotationOwed` until the rotation took
+  /// place (the old field itself is never written); [rotationOwedStarted]
+  /// keeps a re-attach in the same run from starting it twice.
+  bool rotationOwed = false;
+  bool rotationOwedStarted = false;
+
+  /// §13.3.2 row "lock-out link" (S449 F-KC3): the number of the chain link
+  /// from which this identity's keys come from a device outside the previous
+  /// set — set by a lock-out from this waiting device (§13.6), taken over
+  /// from a sibling's bundle otherwise; 0 = none. Every bundle laid here
+  /// names it (`buildRecoveryBundle`); a normal rotation leaves it standing.
+  int lockOutLink = 0;
+
+  /// §13.3.2 row "locked-out devices" (S449 E-18/E-19): DeviceID (hex) →
+  /// UTC day of its lock-out (§14.4) — entered at the lock-out here, taken
+  /// over from a bundle of this identity otherwise; named in every bundle
+  /// for 1 year ([kBundleLockedOutDays]).
+  final Map<String, int> lockedOut = {};
 
   /// §13.3.2, §13.3.4: when copies of this identity's bundle were last seen
   /// whose chains fork — shown to the user, nothing taken or deleted.
@@ -152,15 +169,17 @@ class EnrolmentRuntime {
 /// devices that asked to be added (owner 02.10.2026: what does not belong
 /// into a file goes into the store).
 ///
-/// The head ([kEnrolmentHeadKey]) carries the window, the phase and, on a
-/// new device, its request with the reply keys and the bundle it found.
-/// **Each waiting request is a row of its own**, keyed by its request id in
-/// hex, written when it arrives and removed when the user decides or the
-/// window is cancelled.
+/// The head ([kEnrolmentHeadKey]) carries the phase and, on a new device,
+/// its request with the reply keys and the bundle it found. **Each held
+/// request is a row of its own**, keyed by its request id in hex, written
+/// when it is held (§14.4, D-109) and removed when it is handed over. **Each
+/// joined-device notice is a row of its own**, keyed `joined:<DeviceID>`
+/// (§14.6.1 step 4), removed when the user dismisses it or the device is
+/// locked out.
 const String kEnrolmentArea = 'enrolment';
 
-/// The ONE row of [kEnrolmentArea] that is not a waiting request. A request
-/// id in hex has 32 characters, so this key meets none.
+/// The ONE row of [kEnrolmentArea] that is neither a held request nor a
+/// notice. A request id in hex has 32 characters, so this key meets none.
 const String kEnrolmentHeadKey = '_';
 
 /// The name the state had as a file. No writer is left; the name is only
@@ -168,12 +187,16 @@ const String kEnrolmentHeadKey = '_';
 /// build of this line left in the profile.
 const String _kEnrolmentFile = 'enrolment.json';
 
-/// At most this many requests wait at once per identity (§14.8: 5 devices
-/// per user).
+/// At most this many requests are held at once per identity (§14.8: 5
+/// devices per user).
 const int _kEnrolPendingAtMost = 5;
 
 /// Per host: the name of the device last refused at the cap (§14.8).
 final Expando<String> _enrolCapRefusedOf = Expando('enrol-cap');
+
+/// Per host: the name of the device last refused because its request is of
+/// the earlier form (D-108).
+final Expando<String> _enrolOlderRefusedOf = Expando('enrol-older');
 
 /// What an existing device hands over from the storage (§14.6.2): the key
 /// state, contacts with their deletion marks, groups, channels, profile,
@@ -206,8 +229,6 @@ extension CleonaServiceEnrolment on CleonaService {
 
   EnrolmentView get enrolViewBuild {
     final run = identityRunState;
-    final open = _enrol.recoveryOpen;
-    final taken = _enrol.recoveryTakenAt;
     List<({String name, DateTime at})> retired;
     try {
       retired = [
@@ -220,21 +241,13 @@ extension CleonaServiceEnrolment on CleonaService {
     return EnrolmentView(
         identityRunOpen: run.open,
         identityRunFound: run.found,
-        available: EnrolmentGate.open,
+        available: true,
         phase: _enrol.phase,
-        windowUntil: _enrol.window?.until,
         bundleAt: _enrol.foundAt,
-        requests: _enrolRequestsOfHost,
+        held: _enrolHeldOfHost,
+        joined: _enrolJoinedOfHost,
         refusedAtCap: _enrolCapRefused,
-        recoveryOpen: open,
-        recoverySince: open ? taken : null,
-        recoveryBack: open ? _recoveryBack : 0,
-        recoveryTotal: open ? _enrol.recoveryTotal : 0,
-        // §13.6: the reminder at the opening of the app — read when the
-        // interface asks, no clock of its own.
-        recoveryReminder: open &&
-            taken != null &&
-            recoveryBundleClock().difference(taken) >= kRecoveryRemindAfter,
+        refusedOlderForm: _enrolOlderRefused,
         forkSeenAt: _enrol.forkSeenAt,
         retired: retired,
         offlineTooLong: recoveryOfflineTooLong,
@@ -244,7 +257,13 @@ extension CleonaServiceEnrolment on CleonaService {
   // ── At the mailbox ─────────────────────────────────────────────────────
 
   /// Called by `_recoveryBundleAttach` with the fresh [box]. Decides the
-  /// phase (§13.0, D-40) and hangs the window on the node.
+  /// phase (§13.0, D-40), hangs the LAN answer for `value_E` of today on the
+  /// node (`enrol_window.dart`) and retries held requests at the collection
+  /// edges.
+  ///
+  /// S449 K-1 b: a request in the own post box reaches [enrolRequestPieceIn]
+  /// over the mycelium hook `Mailbox.enrolRequestPiece` — asked before the
+  /// piece is fed by its kind byte (`node_post_box.dart` `_fedFor`).
   void _enrolmentAttach(mycelium.Mailbox p, mycelium.BundleBox box,
       Uint8List recoveryKeyI) {
     _enrol.window?.detach();
@@ -256,22 +275,36 @@ extension CleonaServiceEnrolment on CleonaService {
         hasContacts: _contacts.isNotEmpty || _deletedContacts.isNotEmpty,
         saved: _enrol.phase,
         settled: _enrol.settled);
-    final w = mycelium.EnrolWindow(p.node,
+    _enrol.window = mycelium.EnrolWindow(p.node,
         keyFor: (d) => enrolBoxKey(recoveryKeyI, d),
         now: () => recoveryBundleClock(),
         report: _log.info,
         onRequests: _enrolRequestsIn)
       ..attach();
-    final until = _enrol.windowUntil;
-    if (until != null && until.isAfter(recoveryBundleClock())) {
-      w.open(until, from: _enrol.windowFrom);
-    } else {
-      _enrol.windowUntil = null;
+    p.enrolRequestPiece = enrolRequestPieceIn;
+    final node = p.node;
+    if (!identical(_enrol.edgeNode, node)) {
+      _enrol.edgeNode = node;
+      // §14.4 (D-109): a request held while a lock-out waited is handed over
+      // at the first collection edge after it — an edge that runs anyway,
+      // no clock (§5.4).
+      node.addCollectEdge((_, _) {
+        if (!identical(myceliumMailbox?.node, node)) return;
+        _enrolHeldRetry();
+      });
     }
-    _enrol.window = w;
     _enrolmentApply(p, box);
+    // A staged recovery of 4.2.8/4.2.9 still running at the update: its
+    // rotation follows now, once (§13.6, K-2 a) — after the attach, not in
+    // its stack.
+    if (_enrol.rotationOwed &&
+        !_enrol.rotationOwedStarted &&
+        !enrolmentHolds(_enrol.phase)) {
+      _enrol.rotationOwedStarted = true;
+      unawaited(Future(_recoveryOwedRotate));
+    }
     _log.info('Enrolment (§13.0): phase ${_enrol.phase.name}'
-        '${w.isOpen ? ", window open until ${w.until!.toUtc().toIso8601String()}" : ""}');
+        '${_enrol.pending.isEmpty ? "" : ", ${_enrol.pending.length} request(s) held"}');
   }
 
   /// Puts the phase into effect at the node and the bundle box.
@@ -279,84 +312,29 @@ extension CleonaServiceEnrolment on CleonaService {
     final held = enrolmentHolds(_enrol.phase);
     p.node.postHold(p.identity, held);
     box.readOnly = held;
+    // §13.0: "the fresh install searches and waits" — also while it waits
+    // for the handover, so that a lock-out takes the copy that counts
+    // (§13.3.2, S418; `enrolRecover`). Nothing is laid while it seeks.
     box.seeking = _enrol.phase == EnrolmentPhase.searching ||
+        _enrol.phase == EnrolmentPhase.waiting ||
         _enrol.phase == EnrolmentPhase.noWindow ||
         _enrol.phase == EnrolmentPhase.rejected ||
         _enrol.phase == EnrolmentPhase.recovering;
     if (_enrol.phase == EnrolmentPhase.waiting && _enrol.wait == null) {
       _enrolWaitAttach(p);
     }
+    _distressAttach(p); // §13.2.2 point 3: recovering without a bundle
   }
 
   // ── The existing device ────────────────────────────────────────────────
 
-  /// Opens the enrolment window for every identity this device hosts
-  /// (§14.6.1 step 1, D-19). `false` while the lock is shut (E7) or without
-  /// a mailbox. Every bundle is laid at once with the window's end.
-  Future<bool> enrolOpenAll() async {
-    if (!EnrolmentGate.open) {
-      _log.info('Enrolment: window NOT opened — enrolment stays locked until '
-          'a full E2E run with two enrolled devices per platform has passed '
-          '(D-123, D-96)');
-      return false;
-    }
-    final p = myceliumMailbox;
-    if (p == null) return false;
-    var opened = 0;
-    for (final s in servicesOnHost(p.host, this)) {
-      if (s._enrolWindowOpenHere()) opened++;
-    }
-    return opened > 0;
-  }
-
-  bool _enrolWindowOpenHere() {
-    final w = _enrol.window;
-    if (w == null || enrolmentHolds(_enrol.phase)) return false;
-    final now = recoveryBundleClock();
-    final until = now.add(kEnrolWindow);
-    w.open(until, from: now);
-    _enrol.windowUntil = until;
-    _enrol.windowFrom = now;
-    _enrolmentSave();
-    // §13.3.4: opening places the bundle at once, outside the cadence.
-    final box = recoveryBox;
-    if (box != null) unawaited(box.depositSoon());
-    onStateChanged?.call();
-    return true;
-  }
-
-  /// Shuts the window of every hosted identity. Nothing is laid: the end
-  /// time is in the bundle, the next routine renewal omits the field.
-  Future<bool> enrolCancelAll() async {
-    final p = myceliumMailbox;
-    if (p == null) return false;
-    for (final s in servicesOnHost(p.host, this)) {
-      s._enrolWindowShut(dropRequests: true);
-    }
-    return true;
-  }
-
-  void _enrolWindowShut({bool dropRequests = false}) {
-    _enrol.window?.close();
-    _enrol.windowUntil = null;
-    _enrol.windowFrom = null;
-    if (dropRequests) {
-      final dropped = _enrol.pending.keys.toList();
-      _enrol.pending.clear();
-      for (final id in dropped) {
-        _enrolPendingSave(id);
-      }
-    }
-    _enrolmentSave();
-    onStateChanged?.call();
-  }
-
-  /// What the window brought: requests are opened and become entries of
-  /// the Requests tab — nothing else happens without the user.
-  void _enrolRequestsIn(List<Uint8List> sealed, CardAddress? from) {
+  /// Requests from the LAN call (`enrol_window.dart`, [from] the caller) or
+  /// handed in by a test: each is opened under this identity's words and
+  /// taken ([_enrolRequestTake]). Completes when every one is decided.
+  Future<void> _enrolRequestsIn(List<Uint8List> sealed, CardAddress? from) async {
     final rk = _enrolRecoveryKey();
     if (rk == null) return;
-    var fresh = 0;
+    _enrolHeldRetry();
     for (final s in sealed) {
       final q = openEnrolRequest(rk, s);
       if (q == null) {
@@ -364,48 +342,146 @@ extension CleonaServiceEnrolment on CleonaService {
             'request of these words — dropped');
         continue;
       }
-      final id = q.requestIdHex;
-      if (q.deviceIdHex == _localDeviceId ||
-          _enrol.pending.containsKey(id) ||
-          _enrol.answered.contains(id) ||
-          _enrol.pending.length >= _kEnrolPendingAtMost) {
-        continue;
-      }
-      _enrol.pending[id] = (q: q, at: DateTime.now());
-      _enrolPendingSave(id);
-      fresh++;
-      if (!q.namesSigningKeys) {
-        // D-108 (§14.6.1): the earlier form (4.2.3–4.2.6) names no device
-        // signing keys — such a device could not countersign (§14.5), does
-        // not know Type 16 and would be cut off at the first key change. It
-        // is refused; the Requests tab says to update it and pair again.
-        _log.event('Enrolment: request of "${q.deviceName}" is of the earlier '
-            'form (no device signing keys) — it cannot be accepted (D-108); '
-            'the Requests tab asks to update that device first');
-        continue;
-      }
-      if (_enrolApproved.contains(q.deviceIdHex)) {
-        // The user approved this device already — one approval for every
-        // identity, kept until it is locked out (§14.6.1 step 3, D-99).
-        _log.event('Enrolment: request of "${q.deviceName}" — the device '
-            'was approved before, accepted with that approval');
-        unawaited(enrolDecide(id, true));
-        continue;
-      }
-      _log.event('Enrolment: request of "${q.deviceName}" (${q.platform}, '
-          'device ${q.deviceIdHex.substring(0, 8)}) waits in the Requests tab'
-          '${from == null ? "" : " (LAN call)"}');
+      await _enrolRequestTake(q, lan: from != null);
     }
-    // Each fresh request wrote its own row above; the head did not change.
-    if (fresh > 0) onStateChanged?.call();
   }
 
-  /// The waiting requests of every identity of this host, one entry per new
-  /// device (§14.6.1 step 3, D-99): the requests of one device for several
-  /// identities carry the same DeviceID (§4.1, D-104) — each with the device
-  /// keys the device holds for that identity (§4.4.2, D-106) — and are one
-  /// entry.
-  List<EnrolmentRequestView> get _enrolRequestsOfHost {
+  /// S449 K-1 b — the app side of the mycelium hook `enrolRequestPiece`: a
+  /// piece under this identity's own day value that did not open as post is
+  /// offered here before it is parked. `true` when it is an enrolment request
+  /// of these words (it is then consumed and taken); `false` otherwise, and
+  /// mycelium goes on with it as before. A device that waits for its own
+  /// handover takes no request.
+  bool enrolRequestPieceIn(Uint8List piece) {
+    final rk = _enrolRecoveryKey();
+    if (rk == null) return false;
+    final q = openEnrolRequest(rk, piece);
+    if (q == null) return false;
+    _enrolHeldRetry();
+    unawaited(_enrolRequestTake(q, lan: false));
+    return true;
+  }
+
+  /// One opened request (§14.6.1 step 2): dropped when it is this device's
+  /// own, already taken in this run, or this device itself waits for a
+  /// handover; else decided at once ([_enrolAdmit]).
+  Future<void> _enrolRequestTake(EnrolRequest q, {required bool lan}) async {
+    if (enrolmentHolds(_enrol.phase)) return;
+    final id = q.requestIdHex;
+    if (q.deviceIdHex == _localDeviceId || _enrol.pending.containsKey(id)) {
+      return;
+    }
+    if (!_enrol.answered.add(id)) return;
+    _log.info('Enrolment: request of "${q.deviceName}" (${q.platform}, '
+        'device ${q.deviceIdHex.substring(0, 8)}) received'
+        '${lan ? " (LAN call)" : " (post box)"}');
+    await _enrolAdmit(q);
+  }
+
+  /// The decision WITHOUT the user (§14.6.1 step 2, S449 E-10/E-12 way a):
+  ///
+  ///  * the device is already in this identity's set → nothing again;
+  ///  * a request of the earlier form → refused (D-108): the device could
+  ///    not countersign (§14.5), does not know Type 16 and would be cut off
+  ///    at the first key change; both devices say so;
+  ///  * a lock-out waits for its quorum → HELD (§14.4, D-109): the set does
+  ///    not grow meanwhile; handed over at the first collection edge after;
+  ///  * a device that would make the user's devices more than
+  ///    [kDeviceCapPerUser] → refused (§14.8); both devices say so;
+  ///  * else → handed over ([_enrolHandOver]).
+  ///
+  /// Requests of one device for several identities are one addition: once
+  /// one identity added it, the device counts already (D-99, D-106).
+  Future<void> _enrolAdmit(EnrolRequest q) async {
+    final device = q.deviceIdHex;
+    if (_devices.containsKey(device)) {
+      _log.info('Enrolment: "${q.deviceName}" is in the set already — '
+          'nothing handed over again');
+      return;
+    }
+    // S449 K-C2 (§13.3.4, §14.6.1, D-107 note "rotating the keys from
+    // outside the set is a lock-out"): a request can still lie after the
+    // device that placed it locked this one out from the waiting device —
+    // taken, it would make that device a sibling and this one would never
+    // see itself locked out. So the reading question of the renewal comes
+    // first; locked out, nothing is admitted (the identity is deleted by the
+    // check, `_recoveryLockedOut`). Bundle copies do not carry the time of
+    // their rotation, so a sibling cannot be judged afterwards by when it
+    // joined (report S449-BAU-PC §8.7).
+    final box = recoveryBox;
+    if (box != null && await box.lockedOutBeforeAdmission()) {
+      _log.event('Enrolment: "${q.deviceName}" NOT admitted — a bundle '
+          'continues the keys of this device: it was locked out (§13.3.4)');
+      return;
+    }
+    if (_devices.containsKey(device)) return;
+    if (!q.namesSigningKeys) {
+      _enrolOlderRefused = q.deviceName;
+      _log.event('Enrolment: "${q.deviceName}" REFUSED — request of the '
+          'earlier form (no device signing keys), the device must be updated '
+          'first (D-108)');
+      await _enrolRefuse(q);
+      return;
+    }
+    if (coSignLockOutPendingOnHost) {
+      final id = q.requestIdHex;
+      if (_enrol.pending.length < _kEnrolPendingAtMost) {
+        _enrol.pending[id] = (q: q, at: DateTime.now());
+        _enrolPendingSave(id);
+      }
+      _log.event('Enrolment: "${q.deviceName}" HELD — a lock-out waits for '
+          'its quorum and the device set does not grow meanwhile (§14.4, '
+          'D-109); handed over at the first collection edge after it');
+      onStateChanged?.call();
+      return;
+    }
+    final known = _enrolApproved.contains(device) ||
+        _enrolHostServices.any((s) => s._devices.containsKey(device));
+    final count = _enrolUserDeviceCount;
+    if (!known && count >= kDeviceCapPerUser) {
+      _enrolCapRefused = q.deviceName;
+      _log.event('Enrolment: "${q.deviceName}" REFUSED — the user has $count '
+          'device(s), at most $kDeviceCapPerUser (§14.8)');
+      await _enrolRefuse(q);
+      return;
+    }
+    _enrolCapRefused = null;
+    // The device counts for every identity of this host from here on — also
+    // for a request of it that arrives later, until it is locked out (D-99).
+    if (!_enrolApproved.contains(device)) _enrolApprovedSet(device, true);
+    await _enrolHandOver(q);
+  }
+
+  /// Tells the new device that it was refused; the answer carries the time
+  /// on this device's clock — the clock of the bundles (S398, B-2).
+  Future<void> _enrolRefuse(EnrolRequest q) async {
+    final placed = await _enrolAnswer(q, EnrolAnswerType.rejected,
+        enrolRejectionBody(recoveryBundleClock().millisecondsSinceEpoch));
+    _log.info('Enrolment: refusal to "${q.deviceName}" — $placed');
+    onStateChanged?.call();
+  }
+
+  /// §14.4 (D-109): the held requests once no lock-out waits any more — at a
+  /// collection edge or when a further request arrives.
+  void _enrolHeldRetry() {
+    if (_enrol.pending.isEmpty || coSignLockOutPendingOnHost) return;
+    final held = [for (final e in _enrol.pending.values) e.q];
+    _enrol.pending.clear();
+    for (final q in held) {
+      _enrolPendingSave(q.requestIdHex);
+    }
+    _log.info('Enrolment: no lock-out waits any more — ${held.length} held '
+        'request(s) decided now');
+    for (final q in held) {
+      unawaited(_enrolAdmit(q));
+    }
+    onStateChanged?.call();
+  }
+
+  /// The held requests of every identity of this host, one entry per new
+  /// device: the requests of one device for several identities carry the
+  /// same DeviceID (§4.1, D-104) and are one addition.
+  List<EnrolmentRequestView> get _enrolHeldOfHost {
     final seen = <String>{};
     final out = <EnrolmentRequestView>[];
     for (final s in _enrolHostServices) {
@@ -417,11 +493,78 @@ extension CleonaServiceEnrolment on CleonaService {
           platform: e.value.q.platform,
           deviceIdHex: e.value.q.deviceIdHex,
           receivedAt: e.value.at,
-          olderVersion: !e.value.q.namesSigningKeys,
         ));
       }
     }
     return out;
+  }
+
+  /// §14.6.1 step 4: the joined-device notices of every identity of this
+  /// host, one per device, oldest first — only for a device still in the
+  /// set of that identity (a device locked out meanwhile shows none).
+  List<EnrolmentJoinedView> get _enrolJoinedOfHost {
+    final seen = <String>{};
+    final out = <EnrolmentJoinedView>[];
+    for (final s in _enrolHostServices) {
+      for (final e in s._enrol.joined.entries) {
+        if (!s._devices.containsKey(e.key) || !seen.add(e.key)) continue;
+        out.add(EnrolmentJoinedView(
+          deviceIdHex: e.key,
+          deviceName: e.value.name,
+          platform: e.value.platform,
+          joinedAt: e.value.at,
+        ));
+      }
+    }
+    out.sort((a, b) => a.joinedAt.compareTo(b.joinedAt));
+    return out;
+  }
+
+  /// §14.6.1 step 4, §14.7 Type 9: device [deviceIdHex] joined this
+  /// identity's set — by this device's handover or by a Type 9 of another
+  /// own device. The notice stays until the user dismisses it.
+  void _enrolJoinedNote(String deviceIdHex, String name, String platform) {
+    if (deviceIdHex == _localDeviceId ||
+        _enrol.joined.containsKey(deviceIdHex)) {
+      return;
+    }
+    final at = DateTime.now();
+    _enrol.joined[deviceIdHex] = (name: name, platform: platform, at: at);
+    try {
+      store.putEntry(kEnrolmentArea, '$_kEnrolJoinedPrefix$deviceIdHex', {
+        'name': name,
+        'platform': platform,
+        'at': at.millisecondsSinceEpoch,
+      });
+    } catch (e) {
+      _log.warn('Enrolment: joined-device notice not written ($e)');
+    }
+    _log.event('Enrolment: new device "$name" ($platform, device '
+        '${deviceIdHex.substring(0, 8)}) has joined — shown with "Lock out"');
+    onStateChanged?.call();
+  }
+
+  void _enrolJoinedDrop(String deviceIdHex) {
+    if (_enrol.joined.remove(deviceIdHex) == null) return;
+    try {
+      store.removeEntry(kEnrolmentArea, '$_kEnrolJoinedPrefix$deviceIdHex');
+    } catch (e) {
+      _log.warn('Enrolment: joined-device notice not removed ($e)');
+    }
+  }
+
+  /// The user dismissed the notice of device [deviceIdHex] — on this device,
+  /// for every identity at once (§14.6.1 step 4). `false` when none showed.
+  bool enrolJoinedSeen(String deviceIdHex) {
+    var any = false;
+    for (final s in _enrolHostServices) {
+      if (s._enrol.joined.containsKey(deviceIdHex)) {
+        s._enrolJoinedDrop(deviceIdHex);
+        any = true;
+      }
+    }
+    if (any) onStateChanged?.call();
+    return any;
   }
 
   List<CleonaService> get _enrolHostServices {
@@ -449,68 +592,17 @@ extension CleonaServiceEnrolment on CleonaService {
     return groups.length;
   }
 
-  /// Test-only: sealed requests as the window brings them
-  /// ([_enrolRequestsIn]) — opened under this identity's words, entered.
+  /// Test-only: sealed requests as the LAN call brings them
+  /// ([_enrolRequestsIn]) — opened under this identity's words and decided;
+  /// completes when every one is decided (the handover placed).
   @visibleForTesting
-  void enrolRequestsInForTesting(List<Uint8List> sealed) =>
+  Future<void> enrolRequestsInForTesting(List<Uint8List> sealed) =>
       _enrolRequestsIn(sealed, null);
 
-  /// The user's decision in the Requests tab (§14.6.1 step 3, E-1 = A): one
-  /// decision for every request of that new device, in every identity of
-  /// this host (D-99). A device that would make the user's devices more than
-  /// [kDeviceCapPerUser] is refused, and the interface says so (§14.8).
-  /// `false` for an unknown request.
-  Future<bool> enrolDecide(String requestIdHex, bool accept) async {
-    EnrolRequest? q;
-    for (final s in _enrolHostServices) {
-      q ??= s._enrol.pending[requestIdHex]?.q;
-    }
-    if (q == null) return false;
-    // D-106 (K-2): the device by its DeviceID — its keys differ per identity.
-    final device = q.deviceIdHex;
-    final mine = [
-      for (final s in _enrolHostServices)
-        for (final e in s._enrol.pending.entries)
-          if (e.value.q.deviceIdHex == device) (s: s, id: e.key)
-    ];
-    var refuse = !accept;
-    final held = _enrolUserDeviceCount;
-    final approvedBefore = _enrolApproved.contains(device);
-    if (accept && !q.namesSigningKeys) {
-      // D-108: a request of the earlier form is never accepted.
-      refuse = true;
-      _log.event('Enrolment: "${q.deviceName}" REFUSED — request of the '
-          'earlier form, the device must be updated first (D-108)');
-    } else if (accept && coSignLockOutPendingOnHost) {
-      // §14.4 (D-109, S422): while a lock-out waits for its quorum the set
-      // does not grow. The request stays in the tab for a later decision.
-      _log.event('Enrolment: "${q.deviceName}" NOT accepted now — a lock-out '
-          'waits for its quorum and the device set does not grow meanwhile '
-          '(§14.4, D-109); the request stays');
-      return false;
-    } else if (accept && !approvedBefore && held >= kDeviceCapPerUser) {
-      refuse = true;
-      _enrolCapRefused = q.deviceName;
-      _log.event('Enrolment: "${q.deviceName}" REFUSED — the user has $held '
-          'device(s), at most $kDeviceCapPerUser (§14.8)');
-    } else {
-      _enrolCapRefused = null;
-    }
-    // One approval counts for every identity of that device — also for a
-    // request of it that arrives later, after a restart too, until it is
-    // locked out (§14.6.1 step 3, D-99).
-    if (!refuse && !approvedBefore) _enrolApprovedSet(device, true);
-    var done = false;
-    for (final m in mine) {
-      if (await m.s._enrolDecideHere(m.id, !refuse)) done = true;
-    }
-    onStateChanged?.call();
-    return done;
-  }
-
-  /// The devices the user approved (their DeviceIDs, the device database —
+  /// The devices this host added (their DeviceIDs, the device database —
   /// D-106: no longer a device key, which differs per identity); empty when
-  /// it is not readable.
+  /// it is not readable. A device in it counts already for the cap of §14.8
+  /// when it asks for a further identity (D-99).
   Set<String> get _enrolApproved {
     try {
       return _identityMgr.enrolApproved();
@@ -528,34 +620,26 @@ extension CleonaServiceEnrolment on CleonaService {
     }
   }
 
-  /// A device left the set by a lock-out: its approval ends (D-99).
+  /// A device left the set by a lock-out: it no longer counts (D-99), and
+  /// its joined-device notice goes.
   void enrolApprovalEnd(DeviceRecord? removed) {
-    if (removed != null) _enrolApprovedSet(removed.deviceId, false);
+    if (removed == null) return;
+    _enrolApprovedSet(removed.deviceId, false);
+    _enrolJoinedDrop(removed.deviceId);
   }
 
   /// The device refused at the cap (§14.8), its name, for the interface —
-  /// until the next decision.
+  /// until the next addition.
   String? get _enrolCapRefused => _enrolCapRefusedOf[_enrolHostKey];
   set _enrolCapRefused(String? v) => _enrolCapRefusedOf[_enrolHostKey] = v;
+
+  /// The device refused for a request of the earlier form (D-108).
+  String? get _enrolOlderRefused => _enrolOlderRefusedOf[_enrolHostKey];
+  set _enrolOlderRefused(String? v) => _enrolOlderRefusedOf[_enrolHostKey] = v;
   Object get _enrolHostKey => myceliumMailbox?.host ?? this;
 
-  /// The decision for ONE request of this identity.
-  Future<bool> _enrolDecideHere(String requestIdHex, bool accept) async {
-    final e = _enrol.pending.remove(requestIdHex);
-    if (e == null) return false;
-    _enrolPendingSave(requestIdHex);
-    _enrol.answered.add(requestIdHex);
-    final q = e.q;
-    if (!accept) {
-      // The rejection carries its time on this device's clock — the clock
-      // of the bundles (S398, B-2).
-      await _enrolAnswer(q, EnrolAnswerType.rejected,
-          enrolRejectionBody(recoveryBundleClock().millisecondsSinceEpoch));
-      _enrolWindowShut();
-      _log.event('Enrolment: request of "${q.deviceName}" REJECTED — the '
-          'window is shut, the new device is told');
-      return true;
-    }
+  /// §14.6.1 steps 3–5 for ONE request of this identity, without the user.
+  Future<void> _enrolHandOver(EnrolRequest q) async {
     // The new device joins the set BEFORE the handover is built: the
     // device list it receives already names it.
     final now = DateTime.now();
@@ -592,21 +676,23 @@ extension CleonaServiceEnrolment on CleonaService {
     _saveDevices();
     final addedId = _ownLineDeviceId(q.deviceIdHex);
     if (addedId != null) _ownWhereHand(addedId, _devices[q.deviceIdHex]!);
+    await _enrolPrekeyNoticeFirst(); // §14.3 "Capability", before the handover
     final body = enrolBodyOf(_enrolHandoverBuild());
     final placed = await _enrolAnswer(q, EnrolAnswerType.handover, body);
     _enrolAnnounce(q);
     _notifyDevicesChanged();
-    // §14.6.1 step 5, §14.5 path 2: the grown set to the contacts. The
+    // §14.6.1 step 4, §14.5 path 2: the grown set to the contacts. The
     // announcement proves only a set whose device signing keys this node
     // holds; it names itself in the log when it stays silent.
     _announceDeviceSetToContacts(occasion: 'Device enrolled');
-    // §14.6.1 step 6, §14.6.3 (S422): the initial reconciliation follows the
+    // §14.6.1 step 5, §14.6.3 (S422): the initial reconciliation follows the
     // handover — header now, the newest messages on the new device's fetch.
     reconcileBegin(q.deviceIdHex);
-    _enrolWindowShut();
-    _log.event('Enrolment: "${q.deviceName}" ACCEPTED — ${body.length} B '
-        'handed over ($placed), Type 9 to the other own devices');
-    return true;
+    _log.event('Enrolment: "${q.deviceName}" ADDED without the user\'s act '
+        '(§14.6.1 step 2) — ${body.length} B handed over ($placed), Type 9 to '
+        'the other own devices');
+    // §14.6.1 step 4: this device shows the addition too.
+    _enrolJoinedNote(q.deviceIdHex, q.deviceName, q.platform);
   }
 
   /// §14.6.2 — what the seed does not give. The histories stay (§14.6.3:
@@ -629,12 +715,48 @@ extension CleonaServiceEnrolment on CleonaService {
     // retention, which stay per device. A v4.2.3 device reads only `v`,
     // `areas` and `memory` and passes over it
     // (`398a6e40:lib/core/service/cleona_service_enrolment.dart:620-645`).
+    // §14.6.2, §14.3 "At enrolment" (U-0 P9a, U-37): the own one-time
+    // prekeys still kept, with the round — a key of its own as well; 4.2.8
+    // and 4.2.9 pass over it (`ea993eeb2`, same function).
+    final prekeys = myceliumMailbox?.prekeys.prekeyHandoverOut();
     return {
       'v': 1,
       'areas': areas,
       'memory': memory,
       'shared': _sharedSnapshot(),
+      'prekeys': ?prekeys,
     };
+  }
+
+  /// §14.3 "Capability" (D-155, U-0 P9a): the identity shows bit 32 only
+  /// while every own device has sent a Type 15, and the device about to be
+  /// handed over has sent none — it may be of an earlier 4.2 version, which
+  /// never does. Its record is in the set already, so the bit is off; BEFORE
+  /// the handover leaves, every peer that holds a batch of this identity
+  /// gets the notice without it and discards what it holds
+  /// (`_capabilityNoticeFirst`, once per peer and value — nothing goes where
+  /// the notice without the bit went before). Peers holding no batch get it
+  /// before their next delivery, as always (§16.2.5).
+  Future<void> _enrolPrekeyNoticeFirst() async {
+    final p = myceliumMailbox;
+    if (p == null) return;
+    _skPrekeysOwn(p); // no batch is issued from here on that the bit backs
+    if (_skOwnCaps & kCapPrekeys != 0) return;
+    final now = DateTime.now();
+    final holders = [
+      for (final pair in p.prekeys.store.pairs())
+        if (p.prekeys.recordOf(pair, now)?.own.isNotEmpty ?? false) pair
+    ];
+    if (holders.isEmpty) return;
+    // The handover (a twin-sync to the new own device) is the delivery the
+    // notice goes before.
+    await Future.wait([
+      for (final h in holders)
+        _capabilityNoticeFirst(
+            hexToBytes(h), proto.MessageType.MT_TWIN_SYNC, null)
+    ]);
+    _log.info('§14.3: ${holders.length} peer(s) holding a batch of this '
+        'identity told before the handover — bits $_skOwnCaps');
   }
 
   /// Sends the answer to the new device: directly to its addresses while
@@ -673,80 +795,136 @@ extension CleonaServiceEnrolment on CleonaService {
   /// Type 9 (§14.7): the new device to every OTHER own device — the new one
   /// learns the set from the handover.
   void _enrolAnnounce(EnrolRequest q) {
-    final record = proto.DeviceRecord()
-      ..deviceId = q.deviceId
-      ..deviceName = q.deviceName
-      ..platform = CleonaService._platformToProto(q.platform)
-      ..firstSeen = Int64(DateTime.now().millisecondsSinceEpoch)
-      ..lastSeen = Int64(DateTime.now().millisecondsSinceEpoch);
     final added = _devices[q.deviceIdHex];
-    if (added != null) CleonaService._deviceKeysToProto(added, record);
+    if (added == null) return;
     for (final other in _devices.values) {
       if (other.isThisDevice || other.deviceId == q.deviceIdHex) continue;
-      final to = hexToBytes(other.deviceId);
-      if (to.length != 16) continue; // a DeviceID (§14.1)
-      _sendTwinSync(proto.TwinSyncType.DEVICE_ANNOUNCE,
-          Uint8List.fromList(record.writeToBuffer()),
-          targetDeviceId: to);
+      _enrolAnnounceTo(added, other.deviceId);
     }
   }
 
+  /// Type 9 (§14.7) of the set's device [r] to own device [toHex] alone.
+  /// `false` when [toHex] is no DeviceID (§14.1).
+  bool _enrolAnnounceTo(DeviceRecord r, String toHex) {
+    final to = _ownLineDeviceId(toHex);
+    final id = _ownLineDeviceId(r.deviceId);
+    if (to == null || id == null) return false;
+    final now = Int64(DateTime.now().millisecondsSinceEpoch);
+    final record = proto.DeviceRecord()
+      ..deviceId = id
+      ..deviceName = r.deviceName
+      ..platform = CleonaService._platformToProto(r.platform)
+      ..firstSeen = now
+      ..lastSeen = now;
+    CleonaService._deviceKeysToProto(r, record);
+    _sendTwinSync(proto.TwinSyncType.DEVICE_ANNOUNCE,
+        Uint8List.fromList(record.writeToBuffer()),
+        targetDeviceId: to);
+    return true;
+  }
+
+  /// §14.9.3, §14.7 Type 9 (S449 N-18): own device [fromHex] returned after
+  /// more than 7 days and named its set ([theirSet], DeviceIDs in hex) in its
+  /// Type 15 "back" (§14.3 "Return"). Every device this set holds and its set
+  /// lacks gets its Type 9 to [fromHex] — an addition made while it was off
+  /// reaches it. Nothing is sent when the sets agree. Returns how many.
+  int _enrolAnswerSetLack(List<String> theirSet, String fromHex) {
+    final theirs = {for (final d in theirSet) d.toLowerCase()};
+    final from = fromHex.toLowerCase();
+    var sent = 0;
+    for (final r in _devices.values) {
+      final id = r.deviceId.toLowerCase();
+      if (r.isThisDevice || id == from || theirs.contains(id)) continue;
+      if (_enrolAnnounceTo(r, fromHex)) sent++;
+    }
+    if (sent > 0) {
+      _log.info('Enrolment (§14.9.3): device ${fromHex.substring(0, 8)} came '
+          'back without $sent device(s) of this set — their Type 9 sent to it');
+    }
+    return sent;
+  }
+
+  /// Test-only: the answer to a Type 15 "back" whose set is [theirSet]
+  /// ([_enrolAnswerSetLack]); how many Type 9 went to [fromHex].
+  @visibleForTesting
+  int enrolSetLackForTesting(List<String> theirSet, String fromHex) =>
+      _enrolAnswerSetLack(theirSet, fromHex);
+
   // ── The fresh install ──────────────────────────────────────────────────
 
-  /// A bundle was found while this install searches (§13.0): with an open
-  /// window it asks to be added; without, the user is asked. Nothing from
-  /// the bundle is taken into use — only the window's end and the fixed
-  /// neighbours to lay the request at. The holders answer one after the
-  /// other: a copy replaces the one already found only when it counts more
-  /// (§13.3.2: further along the chain, among the same keys newer); copies
-  /// whose chains fork are shown and neither replaces the other.
-  void _enrolBundleFound(RecoveryBundleContent best, Uint8List sealed) {
-    final p = myceliumMailbox;
-    if (p == null) return;
+  /// §13.3.2: the holders answer one after the other — [best] replaces the
+  /// copy found so far only when it counts more (further along the rotation
+  /// chain, among the same keys newer); copies whose chains fork are shown
+  /// and none is kept. `true`: kept.
+  bool _enrolFoundKeep(RecoveryBundleContent best, Uint8List sealed) {
     final before = _enrol.found;
     final held = before == null ? null : openRecoveryBundle(before);
     if (held != null) {
       switch (keyPathOrder(bundleKeyPath(held), bundleKeyPath(best))) {
         case KeyPathOrder.fork:
           _recoveryForkSeen('the copy found before and a new one');
-          return;
+          return false;
         case KeyPathOrder.behind:
-          return;
+          return false;
         case KeyPathOrder.same:
         case KeyPathOrder.unknown:
-          if (best.depositedAtMs < held.depositedAtMs) return;
+          if (best.depositedAtMs < held.depositedAtMs) return false;
         case KeyPathOrder.ahead:
           break;
       }
     }
     _enrol.found = sealed;
     _enrol.foundAt = DateTime.fromMillisecondsSinceEpoch(best.depositedAtMs);
-    final now = recoveryBundleClock();
-    final next = enrolmentAfterBundle(best.enrolmentOpenUntilMs, now,
+    return true;
+  }
+
+  /// §13.0 (S449, run `/var/tmp/s449-pcpd2`
+  /// smoke_recovery_public_channel_owner 2.2): the waiting device "searches
+  /// and waits" — a copy found while it waits that counts more than the one
+  /// held is kept for a lock-out (§13.3.2: the copy furthest along the
+  /// chain, among the same keys the newest). Its request stays as laid: it
+  /// asks the living device, whatever copy is held.
+  void _enrolWaitingCopy(RecoveryBundleContent best, Uint8List sealed) {
+    if (!_enrolFoundKeep(best, sealed)) return;
+    _enrolmentSave();
+    _log.info('Enrolment (§13.3.2): while waiting a copy of '
+        '${_enrol.foundAt!.toUtc().toIso8601String()} found — kept for a '
+        'lock-out, the request stays as laid');
+    onStateChanged?.call();
+  }
+
+  /// A bundle was found while this install searches (§13.0, §14.6.1): of
+  /// format 7 or later it asks to be added ([enrolmentAfterBundle]); of an
+  /// earlier format it places nothing — the other device must be updated
+  /// first. Nothing from the bundle is taken into use — only its format, its
+  /// laying time and the fixed neighbours to lay the request at. Which copy
+  /// counts: [_enrolFoundKeep].
+  void _enrolBundleFound(RecoveryBundleContent best, Uint8List sealed) {
+    final p = myceliumMailbox;
+    if (p == null) return;
+    if (!_enrolFoundKeep(best, sealed)) return;
+    final next = enrolmentAfterBundle(best.formatRead,
         bundleAtMs: best.depositedAtMs, rejectedAtMs: _enrol.rejectedAtMs);
-    // The bundle names a running window, but it was laid before the
-    // rejection: that window ended with it (S398, B-2).
-    final endedByRejection = next != EnrolmentPhase.waiting &&
-        enrolmentAfterBundle(best.enrolmentOpenUntilMs, now) ==
-            EnrolmentPhase.waiting;
     if (next == EnrolmentPhase.waiting) {
       _enrolRequestLay(p, best);
-    } else if (_enrol.phase != EnrolmentPhase.rejected) {
-      _enrol.phase = EnrolmentPhase.noWindow;
+    } else {
+      _enrol.phase = next;
     }
     final box = recoveryBox;
     if (box != null) _enrolmentApply(p, box);
     _enrolmentSave();
     final String what;
     if (next == EnrolmentPhase.waiting) {
-      what = 'window open: request laid, waiting for the approval';
-    } else if (endedByRejection) {
-      what = 'its window ended with the rejection of '
+      what = 'format ${best.formatRead}: request laid, waiting for the '
+          'handover of the first living device';
+    } else if (next == EnrolmentPhase.rejected) {
+      what = 'laid before the refusal of '
           '${DateTime.fromMillisecondsSinceEpoch(_enrol.rejectedAtMs!).toUtc().toIso8601String()} '
-          '(existing device\'s clock) — no new request';
+          '(living device\'s clock) — no new request';
     } else {
-      what = 'no window: the user is asked whether the previous device '
-          'still exists';
+      what = 'format ${best.formatRead} of an earlier 4.2 version: no '
+          'request — the other device must be updated first, or the user '
+          'locks it out (§14.6.1 "Within 4.2")';
     }
     _log.event('Enrolment (§13.0): bundle of '
         '${_enrol.foundAt!.toUtc().toIso8601String()} found — $what');
@@ -793,13 +971,25 @@ extension CleonaServiceEnrolment on CleonaService {
       atMs: now.millisecondsSinceEpoch,
     );
     final sealed = sealEnrolRequest(rk, q);
-    final value = dayValue(enrolBoxKey(rk, utcDay(now)).pk);
+    final valueE = dayValue(enrolBoxKey(rk, utcDay(now)).pk);
     _enrol.phase = EnrolmentPhase.waiting;
     _enrolWaitAttach(p);
+    unawaited(_enrolRequestPlace(_enrol.wait!, sealed, valueE, best));
+  }
+
+  /// S449 K-1 b, §14.6.1 step 1: places the sealed request [sealed] in the
+  /// identity's own post box under today's day value of the keys [best]
+  /// carries (its day seed = the first 32 B of the bundle's Ed25519 secret
+  /// key, as `PostBox.daySeed`), named first at the fixed neighbours the
+  /// bundle names — where a living device collects anyway, no question of
+  /// its own — and calls it on the LAN under [valueE].
+  Future<int> _enrolRequestPlace(mycelium.EnrolWait wait, Uint8List sealed,
+      Uint8List valueE, RecoveryBundleContent best) {
     final named = [
       for (final n in best.ownNeighbours) CardAddress(n.ip, n.port)
     ];
-    unawaited(_enrol.wait!.request(sealed, value, named: named));
+    final daySeed = Uint8List.fromList(best.ed25519SecretKey.sublist(0, 32));
+    return wait.request(sealed, valueE, daySeed: daySeed, named: named);
   }
 
   void _enrolWaitAttach(mycelium.Mailbox p) {
@@ -844,15 +1034,18 @@ extension CleonaServiceEnrolment on CleonaService {
     _log.info('Enrolment: answer ${a.have} of ${a.count ?? "?"} piece(s)');
   }
 
+  /// The living device refused the request (§14.8: the user has five
+  /// devices; a 4.2.10 request is never of the earlier form, D-108). The
+  /// interface says so; a request is laid again from a bundle laid after it.
   void _enrolRejected(Uint8List body) {
     _enrol.wait?.detach();
     _enrol.wait = null;
     _enrol.phase = EnrolmentPhase.rejected;
     _enrol.assembly = null;
-    // S398, B-2: from now on only a bundle laid after the rejection carries
-    // a window. Both candidates are on the existing device's clock: the time
-    // the answer carries, and — as the floor — when the bundle this request
-    // was laid on was laid (a rejection is never older than that).
+    // S398, B-2: from now on only a bundle laid after the refusal brings a
+    // new request. Both candidates are on the living device's clock: the
+    // time the answer carries, and — as the floor — when the bundle this
+    // request was laid on was laid (a refusal is never older than that).
     var at = enrolRejectionAt(body);
     final laidOn = _enrol.foundAt?.millisecondsSinceEpoch;
     if (laidOn != null && (at == null || laidOn > at)) at = laidOn;
@@ -862,8 +1055,9 @@ extension CleonaServiceEnrolment on CleonaService {
     final box = recoveryBox;
     if (p != null && box != null) _enrolmentApply(p, box);
     _enrolmentSave();
-    _log.event('Enrolment: the existing device REJECTED the request — '
-        'searching on for a new window');
+    _log.event('Enrolment: the living device REFUSED the request (at most '
+        '$kDeviceCapPerUser devices, §14.8) — a new request from a bundle laid '
+        'after it');
     onStateChanged?.call();
   }
 
@@ -884,8 +1078,8 @@ extension CleonaServiceEnrolment on CleonaService {
             e.key as String: (e.value as Map).cast<String, dynamic>()
         };
     final keys = area(IdentityContext.areaKeys)[IdentityContext.keyKeys];
-    // S422 (§14.4): a device locked out before and enrolled again by the
-    // user's explicit approval is no longer the locked-out device — its note
+    // S422 (§14.4): a device locked out before and added again (the words
+    // entered anew, S449) is no longer the locked-out device — its note
     // goes, so later deletions note their indices as usual again.
     try {
       _identityMgr.lockedOutSelfClear();
@@ -923,6 +1117,10 @@ extension CleonaServiceEnrolment on CleonaService {
       }
       store.replaceArea(n, rows);
     }
+    // §14.6.2, §14.3 "At enrolment" (U-0 P9a, U-37): the own one-time
+    // prekeys with the round, into this identity's store — before the
+    // mailbox opens anew from it. A handover of 4.2.8/4.2.9 carries none.
+    p.prekeys.prekeyHandoverIn(j['prekeys']);
     identity.keysTakeOver(keys, area(IdentityContext.areaRotationChain));
     // 3. read back what the service keeps in memory.
     _contacts.clear();
@@ -994,11 +1192,19 @@ extension CleonaServiceEnrolment on CleonaService {
     }
   }
 
-  /// The user chose recovery explicitly (§13.0, D-40): the one way into the
-  /// recovery case. A bundle already found is taken over at once;
-  /// otherwise the search goes on, now collecting the own post.
+  /// "Lock out my other devices" on the waiting device (§14.6.1 "Locking out
+  /// from the waiting device", §13.0): the user's explicit choice, the one
+  /// way a previous device ends from here. Nothing ends one before it.
   ///
-  /// Without a bundle (§13.2.2, D-103) the choice performs an Emergency Key
+  /// With a bundle found (§13.6, S449 K-2 a) the bundle is taken over
+  /// (§13.2.1) and the Emergency Key Rotation of §4.5.4 follows at once
+  /// ([RecoveryEndOps._recoveryLockOutRotate]): a previous device that finds
+  /// the bundle of the new keys deletes its identities (§13.3.4). An identity
+  /// that may not rotate here (no founding key from the seed, §4.5.4) is not
+  /// taken over at all (`false`) — a takeover without the lock-out would
+  /// collect the post of a device that still lives.
+  ///
+  /// Without a bundle (§13.2.2) the choice performs an Emergency Key
   /// Rotation first, with N = 1 and without the previous day values: a
   /// previous device that never rotated holds the same keys and day values,
   /// and its post stays where it lies. If the rotation does not take place,
@@ -1009,6 +1215,14 @@ extension CleonaServiceEnrolment on CleonaService {
     final p = myceliumMailbox;
     final box = recoveryBox;
     if (p == null || box == null) return false;
+    if (_enrol.found != null &&
+        identity.foundingEd25519SecretKeyDerived == null) {
+      _log.error('Enrolment: lock-out from the waiting device REFUSED — the '
+          'founding secret key of this identity cannot be derived from the '
+          'seed here, so the rotation of §13.6 cannot follow the takeover '
+          '(§4.5.4); nothing is taken over');
+      return false;
+    }
     if (_enrol.found == null) {
       if (!await emergencyKeyRotation(askPreviousDayValues: false)) {
         _log.warn('Enrolment: recovery WITHOUT a bundle refused — the '
@@ -1036,8 +1250,9 @@ extension CleonaServiceEnrolment on CleonaService {
     _enrol.phase = EnrolmentPhase.recovering;
     _enrolmentApply(p, box);
     _enrolmentSave();
-    _log.event('Enrolment: the user chose RECOVERY (§13.0) — own post is '
-        'collected from now on');
+    _log.event('Enrolment: the user chose to LOCK OUT the other devices '
+        '(§14.6.1) — ${_enrol.found != null ? "the bundle is taken over and the keys rotate at once (§13.6)" : "recovery without a bundle (§13.2.2)"}; '
+        'own post is collected from now on');
     final found = _enrol.found;
     if (found != null) {
       _recoveryBundleFound([found]);
@@ -1085,7 +1300,18 @@ extension CleonaServiceEnrolment on CleonaService {
     final j = rows.remove(kEnrolmentHeadKey);
     final rk = _enrolRecoveryKey();
     _enrol.pending.clear();
+    _enrol.joined.clear();
     for (final e in rows.entries) {
+      if (e.key.startsWith(_kEnrolJoinedPrefix)) {
+        final at = e.value['at'];
+        if (at is! int) continue;
+        _enrol.joined[e.key.substring(_kEnrolJoinedPrefix.length)] = (
+          name: e.value['name'] as String? ?? '',
+          platform: e.value['platform'] as String? ?? '',
+          at: DateTime.fromMillisecondsSinceEpoch(at),
+        );
+        continue;
+      }
       try {
         final q = rk == null
             ? null
@@ -1104,10 +1330,16 @@ extension CleonaServiceEnrolment on CleonaService {
     _enrol.settled = j['settled'] as bool? ?? false;
     _enrol.phase = EnrolmentPhase.values.firstWhere(
         (x) => x.name == j['phase'], orElse: () => EnrolmentPhase.none);
-    final u = j['windowUntil'] as int?;
-    _enrol.windowUntil = u == null ? null : DateTime.fromMillisecondsSinceEpoch(u);
-    final f = j['windowFrom'] as int?;
-    _enrol.windowFrom = f == null ? null : DateTime.fromMillisecondsSinceEpoch(f);
+    // CLAUDE.md "Linien" (4.2.8/4.2.9 stay readable): `recoveryOpen` of a
+    // head written by those versions — a staged recovery still running
+    // (D-103 F-1). This build no longer has the stage: its rotation is owed
+    // and follows at the first attach (§13.6, K-2 a). The old field is read
+    // only; until the rotation took place the head carries this build's own
+    // `rotationOwed`, so that a save or a restart in between loses nothing.
+    _enrol.rotationOwed =
+        j['recoveryOpen'] == true || j['rotationOwed'] == true;
+    // `windowUntil`/`windowFrom` of a head written before S449 are no longer
+    // read: there is no window (S449 E-10/E-12).
     final rid = j['requestId'] as String?;
     _enrol.requestId = rid == null ? null : base64Decode(rid);
     _enrol.reply = [
@@ -1122,8 +1354,6 @@ extension CleonaServiceEnrolment on CleonaService {
     final at = j['foundAt'] as int?;
     _enrol.foundAt = at == null ? null : DateTime.fromMillisecondsSinceEpoch(at);
     _enrol.rejectedAtMs = j['rejectedAtMs'] as int?;
-    _enrol.recoveryOpen = j['recoveryOpen'] as bool? ?? false;
-    _enrol.recoveryTotal = j['recoveryTotal'] as int? ?? 0;
     final taken = j['recoveryTakenAt'] as int?;
     _enrol.recoveryTakenAt =
         taken == null ? null : DateTime.fromMillisecondsSinceEpoch(taken);
@@ -1135,39 +1365,54 @@ extension CleonaServiceEnrolment on CleonaService {
     final fork = j['forkSeenAt'] as int?;
     _enrol.forkSeenAt =
         fork == null ? null : DateTime.fromMillisecondsSinceEpoch(fork);
+    _enrol.lockOutLink = j['lockOutLink'] as int? ?? 0;
+    _enrol.lockedOut.clear();
+    final locked = j['lockedOut'];
+    if (locked is Map) {
+      for (final e in locked.entries) {
+        if (e.key is String && e.value is int) {
+          _enrol.lockedOut[e.key as String] = e.value as int;
+        }
+      }
+    }
   }
 
-  /// Writes the head: window, phase, and on a new device its request with
-  /// the reply keys and the bundle it found. The waiting requests are NOT
-  /// in it — each has its own row ([_enrolPendingSave]).
+  /// Writes the head: the phase, and on a new device its request with the
+  /// reply keys and the bundle it found. The held requests and the joined
+  /// notices are NOT in it — each has its own row ([_enrolPendingSave],
+  /// [_enrolJoinedNote]).
   void _enrolmentSave() {
     try {
       store.putEntry(kEnrolmentArea, kEnrolmentHeadKey, {
         'phase': _enrol.phase.name,
         'settled': _enrol.settled,
-        'windowUntil': _enrol.windowUntil?.millisecondsSinceEpoch,
-        'windowFrom': _enrol.windowFrom?.millisecondsSinceEpoch,
         if (_enrol.requestId != null) 'requestId': base64Encode(_enrol.requestId!),
         'reply': [for (final r in _enrol.reply) base64Encode(r.sk)],
         if (_enrol.found != null) 'found': base64Encode(_enrol.found!),
         'foundAt': _enrol.foundAt?.millisecondsSinceEpoch,
         'rejectedAtMs': _enrol.rejectedAtMs,
-        // §13.6, §13.3.4 (D-103): the running recovery and the takeover.
-        'recoveryOpen': _enrol.recoveryOpen,
-        'recoveryTotal': _enrol.recoveryTotal,
+        // §13.3.4 "At a rotation": the takeover and the former fixed
+        // neighbours the bundle named.
+        // §13.6, K-2 a: the rotation of a staged recovery of 4.2.8/4.2.9
+        // is still owed — kept until it took place.
+        if (_enrol.rotationOwed) 'rotationOwed': true,
         'recoveryTakenAt': _enrol.recoveryTakenAt?.millisecondsSinceEpoch,
         'recoveryFormer': [
           for (final n in _enrol.recoveryFormer) [base64Encode(n.ip), n.port]
         ],
         'forkSeenAt': _enrol.forkSeenAt?.millisecondsSinceEpoch,
+        // §13.3.2 "lock-out link" (S449 F-KC3).
+        if (_enrol.lockOutLink > 0) 'lockOutLink': _enrol.lockOutLink,
+        // §13.3.2 "locked-out devices" (S449 E-18/E-19).
+        if (_enrol.lockedOut.isNotEmpty) 'lockedOut': _enrol.lockedOut,
       });
     } catch (e) {
       _log.warn('Enrolment: state not written ($e)');
     }
   }
 
-  /// Writes EXACTLY ONE waiting request — or removes its row if it no
-  /// longer waits. Nothing here writes the whole set from memory, so a
+  /// Writes EXACTLY ONE held request — or removes its row if it is no
+  /// longer held. Nothing here writes the whole set from memory, so a
   /// failed load can never empty the area.
   void _enrolPendingSave(String requestIdHex) {
     try {

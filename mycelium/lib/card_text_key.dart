@@ -24,6 +24,20 @@
 /// full stop or a damaged suffix leaves the card without a key, never
 /// without the card. QR and NFC carry the packed card in binary; a 4.2.3
 /// reader rejects any byte more there, so they carry no key.
+///
+/// F10 (§9.2, §15.6; S440 E-3 1a): a second full stop and the letter `s`
+/// behind the 46 characters say the issuer reads list stamps
+/// ([Card.readsStamps]). 4.2.8 and 4.2.9 match the key with the same pattern
+/// as below (`card_text_key.dart:40` in `bfedf270a` and `ea993eeb2`): after
+/// the 46 characters it only demands no further base64url character — the
+/// `.` is none — and nothing reads the rest of the line. This reader takes
+/// `.s` only behind a suffix whose checksum fits; the checksum cannot cover
+/// it, or 4.2.9 would refuse the key.
+///
+/// U-0 P7 (§4.6 "Within 4.2", §15.6): a further `.p` behind `.s` says the
+/// issuer reads one-time prekeys — only on the line of an identity that shows
+/// that capability ([cardShowingPrekeys]); the same reasoning as for `.s`
+/// lets 4.2.8 and 4.2.9 take the key from a line ending in `.s.p`.
 library;
 
 import 'dart:convert';
@@ -39,19 +53,53 @@ const int _suffixChars = 46;
 
 final _suffix = RegExp(r'^\.([A-Za-z0-9_-]{46})(?![A-Za-z0-9_-])');
 
-/// [line] with the suffix: the card neighbour's record key, or 32 zero bytes.
-String withNeighbourKey(String line, Card k, int Function(Uint8List) crc) {
+/// Behind the key suffix: the issuer reads list stamps (F10).
+const String kReadsStampsMark = '.s';
+final _stampsMark = RegExp(r'^\.s(?![A-Za-z0-9_-])');
+
+/// Behind [kReadsStampsMark]: the issuer reads one-time prekeys (U-0 P7).
+const String kReadsPrekeysMark = '.p';
+final _prekeysMark = RegExp(r'^\.s\.p(?![A-Za-z0-9_-])');
+final Expando<bool> _readsPrekeys = Expando('line shows .p');
+
+/// Whether the line [k] came from (or goes into) shows `.p`.
+bool cardReadsPrekeys(Card k) => _readsPrekeys[k] ?? false;
+
+/// [k], its line showing `.p` exactly when [shows] (§15.6); the card's bytes
+/// stay the same — QR and NFC carry no mark.
+Card cardShowingPrekeys(Card k, bool shows) {
+  _readsPrekeys[k] = shows ? true : null;
+  return k;
+}
+
+/// [line] with the suffix: the card neighbour's record key, or 32 zero bytes,
+/// then [kReadsStampsMark] — this build reads list stamps — and
+/// [kReadsPrekeysMark] where [cardReadsPrekeys].
+///
+/// [read] (S452 N-3): [k] is a card this device READ and hands on to its own
+/// join. `.s` then stands only where the issuer showed it ([Card.readsStamps];
+/// §8.1 "the second suffix of its invitation line", §9.2, §15.6, D-141):
+/// writing the own `.s` there made a 4.2.8/4.2.9 card (no `.s`), and a QR or
+/// NFC card (no marks), a stamp reader, and that release dropped every list
+/// stamped for it. The key suffix stays as 4.2.8 and 4.2.9 hand it on: every
+/// release of the range reads keyed lists, and without it a QR or NFC contact
+/// between two current devices never gets the tagged envelope (§4.4.3).
+String withNeighbourKey(String line, Card k, int Function(Uint8List) crc,
+    {bool read = false}) {
   final key = k.neighbourAddress?.recordKey ?? Uint8List(kRecordKeyLength);
   final c = crc(Uint8List.fromList([...k.pack(), ...key]));
   final body = base64Url
       .encode([...key, c & 0xFF, (c >> 8) & 0xFF]).replaceAll('=', '');
   assert(body.length == _suffixChars);
-  return '$line.$body';
+  if (read && !k.readsStamps) return '$line.$body';
+  final p = cardReadsPrekeys(k) ? kReadsPrekeysMark : '';
+  return '$line.$body$kReadsStampsMark$p';
 }
 
 /// [card] flagged [Card.readsKeys] and with the record key that stands right
 /// after [end] in [purged], when the suffix is there and its checksum fits
-/// this card; otherwise [card] unchanged.
+/// this card — and flagged [Card.readsStamps] when `.s` follows the suffix;
+/// otherwise [card] unchanged.
 Card neighbourKeyRead(
     String purged, int end, Card card, int Function(Uint8List) crc) {
   final n = card.neighbourAddress;
@@ -68,12 +116,18 @@ Card neighbourKeyRead(
   final got = raw[kRecordKeyLength] | (raw[kRecordKeyLength + 1] << 8);
   if (crc(Uint8List.fromList([...card.pack(), ...key])) != got) return card;
   final none = key.every((b) => b == 0);
-  return cardWithNeighbour(
-      card, none || n == null ? n : n.withRecordKey(key), readsKeys: true);
+  final rest = purged.substring(end + m.end);
+  return cardShowingPrekeys(
+      cardWithNeighbour(card, none || n == null ? n : n.withRecordKey(key),
+          readsKeys: true, readsStamps: _stampsMark.hasMatch(rest)),
+      _prekeysMark.hasMatch(rest));
 }
 
-/// [c] naming [neighbour] instead of its own — the same invitation.
-Card cardWithNeighbour(Card c, CardAddress? neighbour, {bool? readsKeys}) => Card(
+/// [c] naming [neighbour] instead of its own — the same invitation, and the
+/// same `.p` ([cardReadsPrekeys]).
+Card cardWithNeighbour(Card c, CardAddress? neighbour,
+        {bool? readsKeys, bool? readsStamps}) =>
+    cardShowingPrekeys(Card(
       channel: c.channel,
       letterKeyX25519: c.letterKeyX25519,
       fingerprint: c.fingerprint,
@@ -85,4 +139,5 @@ Card cardWithNeighbour(Card c, CardAddress? neighbour, {bool? readsKeys}) => Car
       code: c.code,
       expiryUnixSeconds: c.expiryUnixSeconds,
       readsKeys: readsKeys ?? c.readsKeys,
-    );
+      readsStamps: readsStamps ?? c.readsStamps,
+    ), cardReadsPrekeys(c));

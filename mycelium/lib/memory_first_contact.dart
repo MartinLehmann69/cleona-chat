@@ -40,7 +40,14 @@
 /// S407, only when some join has one (may be missing — a 4.2.3 file):
 /// card keys: count (u16) | per entry: join index (u16) | bits (1) — 0x01 the
 ///                       card neighbour's record key follows (32 B), 0x02 the
-///                       issuer reads keyed lists (`card_text_key.dart`)
+///                       issuer reads keyed lists (`card_text_key.dart`),
+///                       0x04 it reads list stamps (F10)
+/// S447, only when some doubling is open (then the card-key section stands,
+/// with count 0 if no join has card keys):
+/// crossings: count (u16) | per entry: key length (1) + identifier (hex)
+///                       | own s_AB 32 B | bits (1) — 0x01 the answer's s_AB
+///                       follows (32 B), 0x02 the other side's mark (16 B),
+///                       0x04 the other side has completed its request
 /// ```
 ///
 /// Version 2 (S398, proposal A): the address carries the identifier and its
@@ -58,6 +65,25 @@
 /// one-shot (`memory_last_seen_clear.dart`) a second time (owner 09.10.2026:
 /// 4.2.x stays compatible).
 ///
+/// STILL version 3 (S447, D-154): the doublings of §15.5 ("Simultaneous
+/// mutual requests") go in a second trailing section for the same reason; a
+/// 4.2.8/4.2.9 file has none and reads as no doubling.
+///
+/// STILL version 3 (S448 P3, D-160): the distress records of §13.4.3 go in a
+/// third trailing section (then the two before it stand, with count 0 where
+/// empty); a file without it reads as no distress record:
+/// ```
+/// distress: count (u16) | per record: code 16 B | issue minute (u32)
+///                       | 7 × (box pk 32 | box sk 64)
+///                       | holders: count (1) + per holder an address
+///                       | salt 16 B | waiting requests: pieces (1) + per
+///                         piece the `memory_request.dart` layout (≤ 20)
+/// ```
+/// A distress record's waiting requests (up to 700) stand only here, never
+/// in the memory a 4.2.8/4.2.9 reader decodes (≤ 20 per invitation there).
+/// The record itself stays an invitation of the open kind in the memory
+/// (`memory_invitation.dart`), so no reader meets an unknown kind byte.
+///
 /// Encrypted and written atomically like the memory ([FileEncryption]).
 library;
 
@@ -71,11 +97,16 @@ import 'package:cleona/core/crypto/sodium_ffi.dart'
     show cryptoSignSecretKeyBytes;
 import 'package:mycelium/envelope.dart' show Address, KemParts;
 import 'package:mycelium/card.dart';
+import 'package:mycelium/invitation.dart' as inv show kGracePeriodSeconds;
+import 'package:mycelium/invitation_box_values.dart'
+    show DistressRecord, distressSectionRead, distressSectionWrite;
 import 'package:mycelium/memory_contact.dart'
     show addressChainRead, addressChainWrite;
 import 'package:mycelium/memory_invitation.dart' show MemoryError, Reader;
 import 'package:mycelium/card_text_key.dart' show cardWithNeighbour;
-import 'package:mycelium/pair.dart' show kCodeLength, kDayKeyDays;
+import 'package:mycelium/pair.dart'
+    show kCodeLength, kDayKeyDays, kPairRandomLength;
+import 'package:mycelium/first_contact_pair.dart' show kCrossingMarkLength;
 
 /// The file name — [FileEncryption] appends `.enc`.
 const String kFileFirstContact = 'first-contact';
@@ -103,6 +134,19 @@ typedef RememberedJoin = ({
   Uint8List? request,
 });
 
+/// A doubling of §15.5 ("Simultaneous mutual requests") with one party: the
+/// `s_AB` this side gave it while its own request to it was open ([own]),
+/// the `s_AB` of the answer to that request ([answer], `null` until it came),
+/// the doubling mark of the other side's receipt ([mark]) and whether the
+/// other side has shown that its own request is complete ([otherDone]).
+class Crossing {
+  Uint8List own;
+  Uint8List? answer;
+  Uint8List? mark;
+  bool otherDone;
+  Crossing(this.own, {this.answer, this.mark, this.otherDone = false});
+}
+
 class FirstContactStore {
   final FileEncryption _enc;
   final String _path;
@@ -113,6 +157,14 @@ class FirstContactStore {
 
   /// Key: invitation code (hex) — the invitation's own secrets.
   final Map<String, InvitationSecrets> invitationKeys = {};
+
+  /// Key: the other party's identifier (hex) — its open doubling (§15.5).
+  final Map<String, Crossing> crossings = {};
+
+  /// Key: invitation code (hex) — the distress record of that invitation
+  /// (§13.4.3, `invitation_box_values.dart`). Written while its call lives
+  /// plus the grace period of §15.3, then it leaves the file.
+  final Map<String, ({Uint8List code, DistressRecord record})> distress = {};
 
   FirstContactStore._(this._enc, this._path);
 
@@ -196,7 +248,13 @@ class FirstContactStore {
         ..add(e.value.box.pk)
         ..add(e.value.box.sk);
     }
-    _cardKeysWrite(b, joins);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    distress.removeWhere((_, d) =>
+        now > d.record.expiryUnixSeconds + inv.kGracePeriodSeconds);
+    _cardKeysWrite(b, joins,
+        always: crossings.isNotEmpty || distress.isNotEmpty);
+    _crossingsWrite(b, crossings, always: distress.isNotEmpty);
+    distressSectionWrite(b, distress); // `invitation_box_values.dart`
     return b.toBytes();
   }
 
@@ -245,6 +303,8 @@ class FirstContactStore {
         );
       }
       if (!l.atEnd) _cardKeysRead(l, joins);
+      if (!l.atEnd) _crossingsRead(l, crossings);
+      if (!l.atEnd) distressSectionRead(l, distress, requests);
       l.done();
     } on MemoryError {
       rethrow;
@@ -256,20 +316,21 @@ class FirstContactStore {
 
 /// The S407 trailing section (file header): per join whose card carries a
 /// neighbour record key or the "reads keys" mark.
-void _cardKeysWrite(BytesBuilder b, List<RememberedJoin> joins) {
+void _cardKeysWrite(BytesBuilder b, List<RememberedJoin> joins,
+    {bool always = false}) {
   final at = [
     for (var i = 0; i < joins.length; i++)
       if (joins[i].card.readsKeys ||
           joins[i].card.neighbourAddress?.recordKey != null)
         i,
   ];
-  if (at.isEmpty) return;
+  if (at.isEmpty && !always) return;
   b.add(_u16(at.length));
   for (final i in at) {
     final c = joins[i].card, nk = c.neighbourAddress?.recordKey;
     b
       ..add(_u16(i))
-      ..addByte((nk == null ? 0 : 1) | (c.readsKeys ? 2 : 0));
+      ..addByte((nk == null ? 0 : 1) | (c.readsKeys ? 2 : 0) | (c.readsStamps ? 4 : 0));
     if (nk != null) b.add(nk);
   }
 }
@@ -277,20 +338,49 @@ void _cardKeysWrite(BytesBuilder b, List<RememberedJoin> joins) {
 void _cardKeysRead(Reader l, List<RememberedJoin> joins) {
   for (var n = l.u16(); n > 0; n--) {
     final i = l.u16(), bits = l.byte();
-    if (i >= joins.length || bits > 3) {
+    if (i >= joins.length || bits > 7) {
       throw MemoryError('card keys: join $i, bits $bits');
     }
     final nk = bits & 1 != 0 ? l.bytes(32) : null;
     final j = joins[i];
     joins[i] = (
       card: cardWithNeighbour(j.card, j.card.neighbourAddress?.withRecordKey(nk),
-          readsKeys: bits & 2 != 0),
+          readsKeys: bits & 2 != 0, readsStamps: bits & 4 != 0),
       counterpart: j.counterpart,
       answerCode: j.answerCode,
       window: j.window,
       pkInv: j.pkInv,
       request: j.request,
     );
+  }
+}
+
+/// The S447 trailing section (file header): the open doublings (§15.5).
+void _crossingsWrite(BytesBuilder b, Map<String, Crossing> crossings,
+    {bool always = false}) {
+  if (crossings.isEmpty && !always) return;
+  b.add(_u16(crossings.length));
+  for (final e in crossings.entries) {
+    final k = utf8.encode(e.key), c = e.value, a = c.answer, m = c.mark;
+    b
+      ..addByte(k.length)
+      ..add(k)
+      ..add(c.own)
+      ..addByte((a == null ? 0 : 1) | (m == null ? 0 : 2) | (c.otherDone ? 4 : 0));
+    if (a != null) b.add(a);
+    if (m != null) b.add(m);
+  }
+}
+
+void _crossingsRead(Reader l, Map<String, Crossing> crossings) {
+  for (var n = l.u16(); n > 0; n--) {
+    final key = utf8.decode(l.bytes(l.byte()));
+    final own = l.bytes(kPairRandomLength), bits = l.byte();
+    if (bits > 7) throw MemoryError('crossing $key: bits $bits');
+    crossings[key] = Crossing(own,
+        answer: bits & 1 != 0 ? l.bytes(kPairRandomLength) : null,
+        mark: bits & 2 != 0 ? l.bytes(kCrossingMarkLength) : null,
+        otherDone: bits & 4 != 0);
   }
 }
 

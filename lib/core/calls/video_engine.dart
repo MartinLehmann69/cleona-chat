@@ -40,6 +40,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 import 'package:cleona/core/calls/bandwidth_estimator.dart';
@@ -287,8 +288,29 @@ class VideoEngine {
     _startReadLoop();
     _startRateControlLoop();
 
+    final pipeline = _pipeline!;
     _log.info('Video engine started (H.264, ceiling=$ceiling, '
-        'negotiated=${_pipeline!.negotiated})');
+        'negotiated=${pipeline.negotiated})');
+
+    // The remote picture (S442 V-3): on Apple the app registers the Flutter
+    // texture now; [onStarted] then reports its id. A session without a
+    // texture shows no remote picture — said once per session, on every
+    // platform, instead of silently (owner S442 E-13, V-3 a).
+    var textureNote = await pipeline.attachPlatformTexture();
+    if (!_running || !identical(_pipeline, pipeline)) return true;
+    int? textureId;
+    try {
+      textureId = pipeline.textureId;
+    } on VideoPipelineException catch (e) {
+      textureNote = '$e';
+    }
+    if (textureId == null) {
+      _log.warn('video_texture none after start — the remote picture cannot '
+          'be shown (${Platform.operatingSystem}, '
+          'library=${pipeline.libraryPath}, '
+          'registrar=${VideoPipeline.textureRegistrar != null}'
+          '${textureNote == null ? '' : ', $textureNote'})');
+    }
     return true;
   }
 

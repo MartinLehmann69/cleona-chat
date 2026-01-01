@@ -1,23 +1,32 @@
 import 'dart:typed_data';
 
 import 'package:mycelium/mailbox.dart';
+import 'package:mycelium/mailbox_own_signal.dart'
+    show MailboxOwnSignal, ownNodeOf, ownWhereOf;
+import 'package:mycelium/node_first_contact_box.dart' show NodeFirstContactBox;
 import 'package:mycelium/node_post_box.dart';
 import 'package:mycelium/own_line.dart';
 import 'package:mycelium/pair.dart' show utcDay;
 import 'package:mycelium/post_box_deposit.dart' show Neighbour;
 
-/// The own-device line of the mailbox (V4.2 §14.7, §22.5.2, D-37): what the
-/// application sends to its own UserID goes out here — one post-box deposit
-/// per other own device under that device's value (`own_line.dart`).
+/// The own-device line of the mailbox (V4.2 §14.7, §22.5.2, D-168): what the
+/// application sends to its own UserID goes out here — per other own device
+/// at once on steps 1 and 3 (`ownSteps`, under `ring(A→B, d)`) and as one
+/// post-box deposit under that device's value (`own_line.dart`), the same
+/// packet on every way.
 ///
 /// No history, no re-dispatch, no receipt: a twin-sync delivery is placed or
-/// not (§9.2), and its duplicate detection is the application's `sync_id`.
-/// Stage 4 only — step 2 carries no message (D-4), and a mirror appears at
-/// the other device's next collection edge (§8.2).
+/// not (§9.2), and its duplicate detection is the receiver's received memory
+/// and the application's `sync_id`. Step 2 carries no message (D-4); a
+/// delivery steps 1 and 3 do not carry appears at the other device's next
+/// collection edge (§8.2).
 ///
-/// Holders: the own holders ranked as for every deposit (§8.2, OP-19). The
-/// sender does not know another own device's fixed neighbours; §8.2's first
-/// tier is empty here, and the own neighbours are the tier that remains.
+/// Holders (§8.2 "chosen so that the recipient will ask them"): first the
+/// fixed neighbours the other device named in its own-line deposits (§14.7,
+/// `ownWhereOf`), then the own holders ranked (OP-19), none on the node of
+/// one of its segment addresses (OP-19 part B, as `depositFor` does for a
+/// contact). Before that device's first deposit nothing is named, and the
+/// own ranking alone remains (S456 00Z09-2).
 extension MailboxOwnLine on Mailbox {
   /// Tells the delivery layer this device ([thisDevice]) and the other own
   /// devices ([others]) — at start and at every change of the device set.
@@ -40,9 +49,10 @@ extension MailboxOwnLine on Mailbox {
         '${line.active ? '' : ' — inactive'}');
   }
 
-  /// Deposits [content] once per own device of [toDevices] (default: every
-  /// other own device, §14.7) under its value of today. Returns how many
-  /// deposits were placed (§8.2: two acknowledgements). `0` without an active
+  /// Sends [content] to each own device of [toDevices] (default: every other
+  /// own device, §14.7) on steps 1 and 3 and deposits it under its value of
+  /// today. Returns how many deposits were placed (§8.2: two
+  /// acknowledgements) — steps 1 and 3 report nothing back. `0` without an active
   /// line. [withWhom] names the holders instead of the own ranking — for a
   /// probe that must not depend on the network of the test machine.
   Future<int> ownSend(Uint8List content,
@@ -63,10 +73,26 @@ extension MailboxOwnLine on Mailbox {
       }
       // Sealed per device: one envelope under several values would tell a
       // holder that those values belong together.
-      final (done, _) = await node.deposit(
-          ownLinePacket(identity.postBox, content),
-          deviceValue(identity.postBox, device, day),
-          withWhom: withWhom);
+      final packet = ownLinePacket(identity.postBox, content);
+      // §14.7 "Stage" (D-168): at once on steps 1 and 3, and the SAME packet
+      // into the post box below — one delivery identifier, so the receiver
+      // takes the second copy for what it is (its received memory, then the
+      // application's `sync_id`).
+      final stepped = ownSteps(line, device, packet);
+      if (!stepped) {
+        report?.call('own line: no segment address and no fixed neighbour '
+            'known for ${_short(device)} — the post box alone carries it');
+      }
+      final value = deviceValue(identity.postBox, device, day);
+      final where = ownWhereOf(identity)[_hex(device)];
+      // §14.7, D-169: never at the device's own node, under whatever address
+      // it answered here — its node identifier of the current run.
+      final itsNode = ownNodeOf(identity)[_hex(device)];
+      final (done, _) = withWhom != null
+          ? await node.deposit(packet, value, withWhom: withWhom)
+          : await node.depositNamed(packet, value, where?.neighbours ?? const [],
+              at: where?.segment ?? const [],
+              notNamed: [if (itsNode != null) itsNode]);
       if (done) placed++;
     }
     report?.call('own line: $placed of ${to.length} deposit(s) placed');
@@ -87,5 +113,7 @@ bool _same(Uint8List a, Uint8List b) {
   return true;
 }
 
-String _short(Uint8List b) =>
-    b.take(4).map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+String _hex(Uint8List b) =>
+    b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+
+String _short(Uint8List b) => _hex(b).substring(0, 8);

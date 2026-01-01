@@ -32,7 +32,9 @@
     (the same rule scripts/build-whisper-wrapper.sh follows: "the wrapper is
     compiled against whisper.h, and field offsets differ between releases").
 
-    Idempotent: a complete package is left untouched unless -Force is given.
+    Idempotent: a complete package is left untouched unless -Force is given
+    or it was built with other cmake switches than $UpstreamCMakeFlags
+    (build-flags stamp, S453 NT-2).
     The wrapper is rebuilt on its own when native/whisper_wrapper.c changed
     (SHA-256 stamp in the package), because its source lives in this
     repository and not in the pinned archive.
@@ -130,6 +132,29 @@ $BinDir       = Join-Path $PkgDir 'bin'
 $WrapSrcDir   = Join-Path $BaseDir 'wrapper-src'
 $WrapBuildDir = Join-Path $BaseDir 'wrapper-build'
 $WrapStamp    = Join-Path $PkgDir 'whisper_wrapper.c.sha256'
+$FlagsStamp   = Join-Path $PkgDir 'whisper_build_flags.sha256'
+$CMakeCache   = Join-Path $BuildDir 'CMakeCache.txt'
+
+# The cmake switches of the whisper.cpp build; why each one is set is
+# explained at the configure step below. Between the two marker lines stand
+# ONLY the switches, one per line. Their SHA-256 is the package's build-flags
+# stamp ($FlagsStamp), and windows/runner/CMakeLists.txt computes the same
+# hash from the same lines of this file (S453 NT-2): a changed switch makes
+# an existing package stale on every build machine, so it is rebuilt by the
+# normal build -- nobody has to remember -Force. Keep the markers as they are
+# and keep this block the first place in the file that spells them.
+$UpstreamCMakeFlags = @(
+    # whisper-build-flags-begin
+    '-DCMAKE_BUILD_TYPE=Release'
+    '-DBUILD_SHARED_LIBS=ON'
+    '-DWHISPER_BUILD_TESTS=OFF'
+    '-DWHISPER_BUILD_EXAMPLES=OFF'
+    '-DGGML_NATIVE=OFF'
+    '-DGGML_AVX2=OFF'
+    '-DGGML_BMI2=OFF'
+    '-DGGML_OPENMP=OFF'
+    # whisper-build-flags-end
+)
 $WrapperC     = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\native\whisper_wrapper.c'))
 
 # The names whisper_ffi.dart opens on Windows (_libNamesForPlatform).
@@ -214,10 +239,56 @@ function Place-Dll([string]$name, [string]$fromTree) {
     Write-Step "placed $dst (from $($hit.FullName))"
 }
 
+# SHA-256 of the switch lines between the markers of $UpstreamCMakeFlags:
+# each line trimmed, empty lines dropped, joined with "\n", UTF-8.
+# windows/runner/CMakeLists.txt computes exactly this from this file; the two
+# must stay in step. The markers are assembled here so that this function is
+# not the first place in the file that spells them.
+function Get-BuildFlagsSha {
+    $begin = '# whisper-build-flags-' + 'begin'
+    $end   = '# whisper-build-flags-' + 'end'
+    $kept  = New-Object System.Collections.Generic.List[string]
+    $state = 0   # 0 before the block, 1 inside, 2 after
+    foreach ($line in (Get-Content -LiteralPath $PSCommandPath)) {
+        $t = $line.Trim()
+        if ($state -eq 0 -and $t -eq $begin) { $state = 1; continue }
+        if ($state -eq 1 -and $t -eq $end)   { $state = 2; break }
+        if ($state -eq 1 -and $t -ne '')     { $kept.Add($t) }
+    }
+    if ($state -ne 2 -or $kept.Count -eq 0) {
+        throw ("The build-flags markers of `$UpstreamCMakeFlags are missing or " +
+               "empty in $PSCommandPath -- the stamp cannot be computed.")
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($kept -join "`n"))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+# Fail closed on an instruction-set baseline above SSE4.2 + AVX (S453 NT-2):
+# reads the CMakeCache.txt of the build that produced the package. Missing
+# cache = cannot prove the baseline = refused.
+function Assert-CpuBaseline {
+    if (-not (Test-Path $CMakeCache)) {
+        throw ("No $CMakeCache -- the instruction-set baseline of the whisper " +
+               "package cannot be checked. Rebuild with -Force.")
+    }
+    $bad = Select-String -LiteralPath $CMakeCache -Pattern '^GGML_(AVX2|BMI2):BOOL=(ON|TRUE|YES|1)\s*$'
+    if ($bad) {
+        throw ("whisper package built with an AVX2/BMI2 baseline ($($bad.Line -join ', ')) " +
+               "-- ggml-cpu.dll would crash on a CPU without AVX2 (0xC000001D). " +
+               "Refused; see GGML_AVX2/GGML_BMI2 at the configure step.")
+    }
+}
+
 if (-not (Test-Path $WrapperC)) {
     throw "native\whisper_wrapper.c not found at $WrapperC -- run this script from the repository's windows\ directory."
 }
 $wrapperSha = Get-Sha256 $WrapperC
+$flagsSha   = Get-BuildFlagsSha
 
 $upstreamThere = $true
 foreach ($d in $UpstreamDlls) {
@@ -225,9 +296,18 @@ foreach ($d in $UpstreamDlls) {
 }
 # whisper.h of exactly this tree: the wrapper is compiled against it.
 if (-not (Test-Path (Join-Path $SrcDir 'include\whisper.h'))) { $upstreamThere = $false }
+# Built with exactly these switches (S453 NT-2). A package from before the
+# stamp existed has none and is rebuilt once.
+$flagsOk = (Test-Path $FlagsStamp) -and
+           ((Get-Content $FlagsStamp -Raw).Trim() -eq $flagsSha)
+if ($upstreamThere -and -not $flagsOk) {
+    Write-Step "build switches changed or unstamped ($FlagsStamp) -- rebuilding whisper.cpp"
+    $upstreamThere = $false
+}
 
 # --- 1. whisper.cpp itself -------------------------------------------------
 if ($upstreamThere -and -not $Force) {
+    Assert-CpuBaseline
     Write-Step "already provisioned: $BinDir"
 } else {
     $cmake = Find-CMake
@@ -290,25 +370,45 @@ if ($upstreamThere -and -not $Force) {
     #                                 other CPUs than the build VM's. With it
     #                                 OFF, ggml/CMakeLists.txt switches
     #                                 SSE4.2/AVX/AVX2/BMI2 on as the baseline
-    #                                 (INS_ENB, ggml/CMakeLists.txt:138-154).
+    #                                 (INS_ENB, ggml/CMakeLists.txt:138-155).
+    #   GGML_AVX2=OFF, GGML_BMI2=OFF  (S453 NT-2) that baseline is too high:
+    #                                 a CPU without AVX2 (e.g. Xeon E5-2665,
+    #                                 Sandy Bridge -- the lab's Windows VM)
+    #                                 died on the first whisper model load
+    #                                 with 0xC000001D (illegal instruction)
+    #                                 in ggml-cpu.dll, and the daemon with it.
+    #                                 With AVX2 OFF the MSVC branch of
+    #                                 ggml/src/ggml-cpu/CMakeLists.txt
+    #                                 (:295-303) builds /arch:AVX with
+    #                                 GGML_AVX; FMA and F16C are not options
+    #                                 under MSVC (ggml/CMakeLists.txt:160-163,
+    #                                 "implied with AVX2"), so they go with
+    #                                 it. BMI2 is a separate define (:308-311)
+    #                                 and must be switched off by itself.
+    #                                 What remains is SSE4.2 + AVX, the set of
+    #                                 ggml's own "sandybridge" CPU variant
+    #                                 (ggml/src/CMakeLists.txt:362).
+    #                                 Price: whisper runs slower on CPUs that
+    #                                 do have AVX2/FMA (not measured).
+    #                                 Assert-CpuBaseline refuses a package
+    #                                 whose CMakeCache.txt says otherwise, and
+    #                                 the build-flags stamp rebuilds a package
+    #                                 made with other switches.
     #   GGML_OPENMP=OFF               as on Android. With MSVC, OpenMP would
     #                                 make ggml-cpu.dll import vcomp140.dll,
     #                                 which the bundle does not carry; ggml
     #                                 then uses its own thread pool.
+    #   The switches themselves stand in $UpstreamCMakeFlags (top of the
+    #   file), between the build-flags markers.
     Write-Step "configuring ($Generator / $Platform)"
-    Invoke-Native $cmake @(
+    Invoke-Native $cmake (@(
         '-S', (ToCMakePath $SrcDir),
         '-B', (ToCMakePath $BuildDir),
         '-G', $Generator,
         '-A', $Platform,
-        "-DCMAKE_INSTALL_PREFIX=$(ToCMakePath $PkgDir)",
-        '-DCMAKE_BUILD_TYPE=Release',
-        '-DBUILD_SHARED_LIBS=ON',
-        '-DWHISPER_BUILD_TESTS=OFF',
-        '-DWHISPER_BUILD_EXAMPLES=OFF',
-        '-DGGML_NATIVE=OFF',
-        '-DGGML_OPENMP=OFF'
-    ) 'cmake configure'
+        "-DCMAKE_INSTALL_PREFIX=$(ToCMakePath $PkgDir)"
+    ) + $UpstreamCMakeFlags) 'cmake configure'
+    Assert-CpuBaseline
 
     Write-Step "building (--parallel $Parallel)"
     Invoke-Native $cmake @('--build', (ToCMakePath $BuildDir), '--config', 'Release',
@@ -320,6 +420,11 @@ if ($upstreamThere -and -not $Force) {
     foreach ($d in $UpstreamDlls) { Place-Dll $d $BuildDir }
     # A fresh whisper build needs a fresh wrapper: drop the stamp.
     if (Test-Path $WrapStamp) { Remove-Item $WrapStamp -Force }
+    # Last step of a complete build: these switches made this package. $PkgDir
+    # was removed above, so a build that failed before here leaves no stamp
+    # and the next run builds again.
+    Set-Content -Path $FlagsStamp -Value $flagsSha -Encoding ASCII -NoNewline
+    Write-Step "build-flags stamp $flagsSha"
 }
 
 # --- 2. whisper_wrapper.dll ------------------------------------------------

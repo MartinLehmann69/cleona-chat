@@ -1,5 +1,4 @@
 /// Bob's side of first contact: he has invited and is waiting.
-///
 /// A separate file (line budget): over there [Join] — who APPROACHES; here
 /// [Invitation] — who WAITS; shared only the wire format, no state.
 /// `first_contact.dart` re-exports this file, this one [ContactRequest].
@@ -36,9 +35,8 @@ class Invitation {
   /// decide immediately (probes).
   final bool? Function(Address who, CardAddress origin) ask;
 
-  /// The same question with the asker's introduction (name, greeting); if it is
-  /// set, IT is asked. A separate callback instead of a third
-  /// argument to [ask], whose callers stand outside this file.
+  /// The same question with the asker's introduction (name, greeting); if set, IT
+  /// is asked — not a third argument to [ask], whose callers stand outside.
   final bool? Function(Address who, CardAddress origin, Introduction? self)?
       askWithIntroduction;
 
@@ -122,12 +120,10 @@ class Invitation {
   bool get accepts => _entry
       .acceptanceWindowOpenAt(DateTime.now().millisecondsSinceEpoch ~/ 1000);
 
-  /// What the last request that came through said about its sender.
-  /// Null as long as none was there or it sent nothing along.
+  /// What the last request that came through said about its sender (`null`: none).
   Introduction? get requestIntroduction => _requestIntroduction;
 
-  /// How often unsealing was attempted for a request — a junk request NEVER
-  /// gets that far (`berichte/P13-nachweis-verdrahtet.md`).
+  /// Unsealing attempts for requests — junk NEVER gets that far (`berichte/P13-*`).
   int get unsealAttempts => _unsealAttempts;
 
   Invitation({
@@ -171,17 +167,20 @@ class Invitation {
             null;
   }
 
-  /// Who receipts with [packet] — someone accepted by THIS invitation — or
-  /// `null`. Whether the receipt (4) goes to THIS invitation at all is
-  /// the same question: sealed to [me] and signed by someone whom it
-  /// has accepted. Unseals as a probe for that; changes nothing.
-  Address? receiptFrom(Uint8List packet) {
-    if (_accepted.isEmpty || packet.isEmpty) return null;
+  /// Who receipts with [packet] — someone accepted by THIS invitation, or one
+  /// whose receipt a doubling awaits (§15.5, also after a restart) — or
+  /// `null`. Sealed to [me] and signed by such a sender; unseals as a probe
+  /// for that and changes nothing. [receiptRead] adds the payload.
+  Address? receiptFrom(Uint8List packet) => receiptRead(packet)?.who;
+  ({Address who, Uint8List content})? receiptRead(Uint8List packet) {
+    final waits = pairHook[me]?.crossingWaits;
+    if ((_accepted.isEmpty && waits == null) || packet.isEmpty) return null;
     if (packet[0] != PacketKind.receipt.code) return null;
     try {
-      final (_, sender) = Envelope.unseal(
+      final (content, sender) = Envelope.unseal(
           envelope: Uint8List.sublistView(packet, 1), recipient: me);
-      return _accepted.any((a) => a.sameIdentity(sender)) ? sender : null;
+      return _accepted.any((a) => a.sameIdentity(sender)) || (waits?.call(sender) ?? false)
+          ? (who: sender, content: content) : null;
     } on Object {
       return null;
     }
@@ -198,10 +197,11 @@ class Invitation {
       case PacketKind.request:
         _requestCame(packet, from, collected);
       case PacketKind.receipt:
-        _done = true;
-        // Proposal M: the edge "new contact" on this side.
-        final who = receiptFrom(packet);
-        if (who != null) pairHook[me]?.onContactStands(who);
+        _done = true; // proposal M: the edge "new contact"; §15.5 its mark
+        final r = receiptRead(packet), h = pairHook[me];
+        if (r != null) h?.crossingReceipt?.call(r.who, r.content);
+        if (r != null) h?.onContactStands(r.who);
+        if (r != null) receiptHeard[me]?.call(r.who); // §13.5.1 after a distress call
         report?.call('receipt arrived — contact established on both sides');
       default:
         throw FirstContactError('unexpected kind ${packet[0]}');
@@ -239,7 +239,7 @@ class Invitation {
     final (content, sender) = (kem == null
             ? null
             : _tryUnseal(sealed, invitationPostBox(me, kem))) ??
-        Envelope.unseal(envelope: sealed, recipient: me);
+        firstContactUnseal(sealed, me); // signed or not: U-0 P7 (`first_contact_prekey.dart`)
     _direct.opened(h.randomValue, sender);
 
     // Expiry PLUS grace period, revocation, consumption (`inv.Invitation.check`).
@@ -269,7 +269,7 @@ class Invitation {
     // Proposal M: before it answer code and neighbour of the requester.
     final RequestExtra z;
     try {
-      z = requestExtraRead(content, code.length, dayOfWindow(h.window));
+      z = firstContactRequestRead(me, sender, content, code.length, dayOfWindow(h.window));
     } on IntroductionError catch (e) {
       report?.call('rejected: ${e.reason}');
       return;
@@ -280,6 +280,7 @@ class Invitation {
     // check. If [recontact] asks along, ITS answer applies (§15.9).
     final a = ContactRequest.buffered(this, sender, from, self, DateTime.now(),
         z.neighbour, z.answerCode, z.dayKeys, collected);
+    if (_entry.distress) givenNote(_entry, sender, z.pairSecret, z.parts); // §13.4.3, D-161
     final already = _accepted.any((x) => x.sameIdentity(sender));
     if (recontact?.call(sender, from) ?? already) {
       report?.call('Re-contact — answer again, unconsumed (ES-11)');
@@ -312,6 +313,7 @@ class Invitation {
     if (accept && !recontact && _entry.check(code) != null) {
       return false;
     }
+    if (accept && _entry.distress && givenSecrets[_entry]?[givenKey(a.who)] == null) return false; // §13.4.3
     _entry.requests.drop(a);
     _decided(a, accept, count: !recontact);
     return true;
@@ -319,7 +321,7 @@ class Invitation {
 
   (Uint8List, Address)? _tryUnseal(Uint8List sealed, PostBox box) {
     try {
-      return Envelope.unseal(envelope: sealed, recipient: box);
+      return firstContactUnseal(sealed, box);
     } on EnvelopeBroken {
       return null;
     }
@@ -353,8 +355,8 @@ class Invitation {
     final h = pairHook[me];
     final Uint8List answer;
     if (!yes) {
-      answer = withKind(PacketKind.answer,
-          Envelope.seal(plaintext: Uint8List.fromList([0]), recipient: sender, sender: me));
+      answer = withKind(PacketKind.answer, Envelope.seal(plaintext: Uint8List.fromList([0]), // S449 RC-3
+          recipient: sender, sender: me, form: envelopeFormStage3(me, sender))); // requester may lack its stock
       report?.call('declined by the user');
       if (from != null) {
         send(answer, from);
@@ -367,22 +369,21 @@ class Invitation {
             [if (a.neighbour != null) a.neighbour!]);
       }
     } else {
-      // On acceptance also the own introduction (NOT on a rejection: whoever
-      // declines gives nothing away); s_AB — on recontact the remembered one
-      // (proposal M); the own day keys from the request's day on and the own
-      // fixed neighbours (proposal E, §9.2).
-      final s = h?.knownRandom(sender) ?? newPairRandom();
+      // On acceptance also the own introduction (NOT on a rejection); s_AB —
+      // on recontact the remembered one with the renewal parts (proposal M,
+      // D-161; none to a differing key bundle, §15.5); the own day keys from
+      // the request's day on and the own fixed neighbours (proposal E, §9.2).
+      final s = givenSecrets[_entry]?[givenKey(sender)] ?? h?.knownRandom(sender) ?? newPairRandom(); // §13.4.3
       h?.onPair(sender, s, a.neighbour, a.dayKeys);
-      // A request without day keys (none known: from memory before
-      // proposal E) gets them from today on.
+      // A request without day keys (from before proposal E): from today on.
       final fromDay = a.dayKeys.keys.fold<int?>(
               null, (m, d) => m == null || d < m ? d : m) ??
           utcDay(DateTime.now());
       answer = withKind(
           PacketKind.answer,
-          Envelope.seal(
+          firstContactAnswerSeal( // U-0 P7: against the request's batch, with one (§15.5.1)
               plaintext: acceptanceContentBuild(s, dayKeysBuild(me, fromDay),
-                  h?.namedNeighbours?.call() ?? const [], introduction),
+                  h?.namedNeighbours?.call() ?? const [], introduction, h?.heldParts?.call(sender)),
               recipient: sender,
               sender: me));
       report?.call('accepted — answer sent');

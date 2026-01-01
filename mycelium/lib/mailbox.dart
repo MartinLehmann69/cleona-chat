@@ -48,6 +48,9 @@ import 'package:mycelium/mailbox_first_contact.dart';
 import 'package:mycelium/mailbox_book.dart';
 import 'package:mycelium/mailbox_history.dart';
 import 'package:mycelium/mailbox_start.dart';
+import 'package:mycelium/prekey_capability.dart' show MailboxPrekeys;
+import 'package:mycelium/prekey_pool.dart' show PrekeyPool;
+import 'package:mycelium/prekey_store.dart' show prekeyStoreFor;
 import 'package:mycelium/envelope.dart';
 import 'package:mycelium/history.dart';
 import 'package:mycelium/host.dart';
@@ -92,6 +95,9 @@ class Mailbox {
 
   /// The histories, in the store the caller gave (`mailbox_history.dart`).
   final MailboxHistories histories;
+  /// The one-time prekeys (§4.6): own stock and the batches held of peers
+  /// ([PrekeyPool.held]), in the store the caller gave (`prekey_store.dart`).
+  final PrekeyPool prekeys;
   /// The running shipments, by the identifier of the shipment — public for
   /// `mailbox_in_transit.dart` and `mailbox_outbound.dart`, which ends those
   /// of a forgotten entry.
@@ -107,6 +113,7 @@ class Mailbox {
   /// Only the [Host] creates mailboxes ([Host.start], [Host.register]).
   Mailbox(this.host, this.identity, this._memory, MailboxDetails a)
       : histories = MailboxHistories.forRegistration(a, host.report),
+        prekeys = PrekeyPool(prekeyStoreFor(a, host.report), report: host.report),
         report = host.report,
         _onContactRequest = a.onContactRequest,
         onMessage = a.onMessage,
@@ -120,6 +127,8 @@ class Mailbox {
     parkedAttach(this, a.directory, a.key); // cells awaiting a generation (D-40)
     firstContactOpen(a);
     historiesSettle(a); // old files taken over, ended peers' records gone
+    prekeys.sweep(); // §4.6 item 3: expired keys go when the stock is read
+    prekeysWire(); // §4.6: the pool behind the envelope and the message path (`prekey_capability.dart`)
     // Here, not at the app's attach: the host's start edge runs before that.
     if (a.ephemeralOld case final old?) ephemeralForget(old);
     for (final g in _memory.rememberedInvitations) {
@@ -155,6 +164,7 @@ class Mailbox {
 
   /// All remembered contacts of THIS identity.
   List<Contact> get contacts => _memory.contacts;
+  Set<String> get keyChangesSignedBy => _memory.keyChangesSigned; // D-161, `mailbox_inbound.dart`
 
   /// §15.9: [a] is no longer a contact — deleted or blocked; a later request is again a
   /// question, its history leaves with it (`mailbox_history.dart`). Its delivery
@@ -162,8 +172,15 @@ class Mailbox {
   void contactForget(Address a) {
     _memory.contactForget(a);
     _memory.save();
-    histories.drop(identifierFrom(a));
+    peerEnd(identifierFrom(a));
     host.contactSeatsEdge(); // S405 V1: "stops being a contact" frees its seat now
+  }
+
+  /// A contact or group pair [id] has ended: its history and its one-time
+  /// prekeys leave the store (§15.9, §4.3 group pair, §4.6).
+  void peerEnd(String id) {
+    histories.drop(id);
+    prekeys.drop(id);
   }
 
   /// Routine KEM rotation of THIS identity (V4.2 §4.5.4). The keys
@@ -299,6 +316,8 @@ class Mailbox {
       DateTime? dayKeySent,
       String? displayName,
       bool? readsKeys,
+      bool? readsStamps,
+      int? neighboursStamp,
       DateTime? lastSuccess,
       bool save = true}) {
     final identifier = identifierFrom(a);
@@ -323,6 +342,9 @@ class Mailbox {
       dayKeySent: dayKeySent ?? soFar?.dayKeySent,
       chainAcked: soFar?.chainAcked ?? false, // set only by `contactPut`
       readsKeys: readsKeys ?? soFar?.readsKeys ?? false,
+      readsStamps: readsStamps ?? soFar?.readsStamps ?? false, // F10
+      neighboursStamp: neighboursStamp ?? soFar?.neighboursStamp ?? 0, // §9.2
+      renewal: soFar?.renewal, keyStateAcked: soFar?.keyStateAcked ?? -1, // D-161
     ));
     // [save] false: held in memory, written with the next save (D-66).
     if (save) _memory.save();

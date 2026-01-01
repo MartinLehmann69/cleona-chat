@@ -229,6 +229,19 @@ class CLogger {
   /// [profileDir] is (re)created — identity numbers are reused.
   static void reviveProfile(String profileDir) => _retired.remove(profileDir);
 
+  /// S430-NT00W12-2 measurement: files this process holds open for an
+  /// append right now (between open and close in [_lockedAppend] and
+  /// [_lockedAppendSync]). Output only — read by a failed identity
+  /// deletion to say whether the own logger held a file under it.
+  static final Set<String> _appendingNow = {};
+
+  /// The files under [dir] this process is appending to right now, relative
+  /// to [dir]; empty when none.
+  static List<String> appendingUnder(String dir) => [
+        for (final p in _appendingNow)
+          if (p.startsWith(dir)) p.substring(dir.length)
+      ];
+
   CLogger(this.module, {this.profileDir}) {
     if (profileDir != null &&
         !_retired.contains(profileDir) &&
@@ -601,39 +614,49 @@ class CLogger {
   /// every 2 s per process (see [_ensureFlushTimer]).
   static Future<void> _lockedAppend(File file, String content) async {
     final bytes = utf8.encode(content);
-    final raf = await file.open(mode: FileMode.writeOnlyAppend);
+    _appendingNow.add(file.path);
     try {
-      // `blockingExclusive` waits instead of failing. Under the lock
-      // the end position is determined ANEW — it is the value that
-      // another process may have just changed.
-      await raf.lock(FileLock.blockingExclusive);
+      final raf = await file.open(mode: FileMode.writeOnlyAppend);
       try {
-        await raf.setPosition(await raf.length());
-        await raf.writeFrom(bytes);
-        await raf.flush();
+        // `blockingExclusive` waits instead of failing. Under the lock
+        // the end position is determined ANEW — it is the value that
+        // another process may have just changed.
+        await raf.lock(FileLock.blockingExclusive);
+        try {
+          await raf.setPosition(await raf.length());
+          await raf.writeFrom(bytes);
+          await raf.flush();
+        } finally {
+          await raf.unlock();
+        }
       } finally {
-        await raf.unlock();
+        await raf.close();
       }
     } finally {
-      await raf.close();
+      _appendingNow.remove(file.path);
     }
   }
 
   /// [_lockedAppend] with synchronous I/O — same lock, same re-read end.
   static void _lockedAppendSync(File file, String content) {
     final bytes = utf8.encode(content);
-    final raf = file.openSync(mode: FileMode.writeOnlyAppend);
+    _appendingNow.add(file.path);
     try {
-      raf.lockSync(FileLock.blockingExclusive);
+      final raf = file.openSync(mode: FileMode.writeOnlyAppend);
       try {
-        raf.setPositionSync(raf.lengthSync());
-        raf.writeFromSync(bytes);
-        raf.flushSync();
+        raf.lockSync(FileLock.blockingExclusive);
+        try {
+          raf.setPositionSync(raf.lengthSync());
+          raf.writeFromSync(bytes);
+          raf.flushSync();
+        } finally {
+          raf.unlockSync();
+        }
       } finally {
-        raf.unlockSync();
+        raf.closeSync();
       }
     } finally {
-      raf.closeSync();
+      _appendingNow.remove(file.path);
     }
   }
 

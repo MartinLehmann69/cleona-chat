@@ -145,12 +145,20 @@ class CoverStream {
   void Function(Uint8List content, InternetAddress from, int fromPort)?
       onKeepAlive;
 
+  /// Whole moderation objects (§5.5 `0x06`, `cover_moderation.dart`): given
+  /// the other content and whether the link is [reduced], the payload.
+  Uint8List? Function(Uint8List? Function() other, bool reduced)? wholeContent;
+
+  /// A received whole moderation object (§16.5 "Feed-in" (1)).
+  void Function(Uint8List object, InternetAddress from, int fromPort)? onWhole;
+
   /// Counters for probes and the network statistics (§5.6, §25) — read only.
   int sent = 0;
   int sentFill = 0;
   int sentPiece = 0;
   int sentEntries = 0;
   int sentIdentifiers = 0;
+  int sentWhole = 0;
 
   /// Drawn points in time that were dropped for lack of content ([emptyReduce]).
   int skipped = 0;
@@ -240,6 +248,8 @@ class CoverStream {
     if (o != null) onKeepAlive?.call(o, from, fromPort);
     final ids = t.identifiers;
     if (ids != null && ids.isNotEmpty) onIdentifiers?.call(ids, from, fromPort);
+    final w = t.whole;
+    if (w != null) onWhole?.call(w, from, fromPort);
   }
 
   void _newPlan() {
@@ -282,7 +292,8 @@ class CoverStream {
       payload = coverPayloadBuild(kContentEntries, _random, entries: list);
       entriesIncluded = true;
     } else {
-      payload = _objectContent();
+      final w = wholeContent;
+      payload = w == null ? _objectContent() : w(_objectContent, reduced);
     }
     if (payload == null) {
       if (reduced) {

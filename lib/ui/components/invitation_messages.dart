@@ -82,9 +82,10 @@ String invitationExpiryText(AppLocale l, int expiryUnixSeconds) {
   });
 }
 
-/// §15.3: „expires in X days — an answer may no longer be possible".
-String invitationExpiryWarning(AppLocale l, int daysLeft) =>
-    l.tr('card_warn_expires_soon', {'n': '$daysLeft'});
+/// §15.3 (D-165): „expires in X hours — an answer may no longer be
+/// possible" — shown only when less than one day of validity remains.
+String invitationExpiryWarning(AppLocale l, int hoursLeft) =>
+    l.tr('card_warn_expires_soon', {'n': '$hoursLeft'});
 
 /// The first 8 bytes of the identifier, in groups of four — for comparing
 /// over a second channel, not for typing.

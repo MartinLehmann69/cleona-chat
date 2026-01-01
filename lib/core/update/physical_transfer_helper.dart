@@ -5,11 +5,11 @@ import 'dart:typed_data';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/util/ip_address_class.dart';
-import 'package:cleona/core/util/hex.dart' show bytesToHex, hexToBytes;
+import 'package:cleona/core/util/hex.dart' show bytesToHex;
 import 'package:cleona/core/util/endpoint_address.dart';
 import 'package:cleona/core/update/update_binary_store.dart';
 import 'package:cleona/core/update/installed_binary.dart';
-import 'package:cleona/core/update/update_manifest.dart' show UpdateChecker;
+import 'package:cleona/core/update/update_manifest.dart' show BinarySignature;
 
 /// Helper for physical binary transfer (§19.6.7).
 ///
@@ -65,7 +65,8 @@ class PhysicalTransferHelper {
   // caller.
 
   /// Import a binary from a file path (received via physical transfer).
-  /// Verifies SHA-256 hash and Ed25519 maintainer signature before storing.
+  /// Verifies SHA-256 hash and the maintainer signature (Ed25519, and
+  /// ML-DSA-65 where [maintainerSignaturePq] is given) before storing.
   /// Returns true if verification passed and the binary was stored.
   Future<bool> importAndVerifyBinary({
     required String filePath,
@@ -73,6 +74,7 @@ class PhysicalTransferHelper {
     required String version,
     required String expectedHash,
     required Uint8List maintainerSignature,
+    Uint8List? maintainerSignaturePq,
   }) async {
     try {
       final file = File(filePath);
@@ -86,6 +88,7 @@ class PhysicalTransferHelper {
         version: version,
         expectedHash: expectedHash,
         maintainerSignature: maintainerSignature,
+        maintainerSignaturePq: maintainerSignaturePq,
       );
     } catch (e) {
       _log.error('importAndVerifyBinary $filePath failed: $e');
@@ -95,8 +98,10 @@ class PhysicalTransferHelper {
 
   /// The same check for bytes that already lie in memory — the
   /// fetch path of the delivery layer (S388, `_startInNetworkUpdate` source 0).
-  /// SHA-256 against [expectedHash] AND Ed25519 signature of the maintainer
-  /// over this hash; only then `complete.bin`. `false` = nothing stored.
+  /// SHA-256 against [expectedHash] AND the maintainer's signature over this
+  /// hash — Ed25519 always, ML-DSA-65 in addition where
+  /// [maintainerSignaturePq] is given ([BinarySignature.verify]); only then
+  /// `complete.bin`. `false` = nothing stored.
   ///
   /// The hash runs in an isolate as in `BinaryUpdateManager.verify`:
   /// a binary of 100-190 MB would otherwise block the UI (Android
@@ -107,6 +112,7 @@ class PhysicalTransferHelper {
     required String version,
     required String expectedHash,
     required Uint8List maintainerSignature,
+    Uint8List? maintainerSignaturePq,
   }) async {
     try {
       final hash = await Isolate.run(() => SodiumFFI().sha256(data));
@@ -116,8 +122,9 @@ class PhysicalTransferHelper {
             '(expected $expectedHash, got $actualHash)');
         return false;
       }
-      final maintainerPubKey = hexToBytes(UpdateChecker.maintainerPublicKeyHex);
-      final sigOk = SodiumFFI().verifyEd25519(hash, maintainerSignature, maintainerPubKey);
+      final sigOk =
+          BinarySignature(maintainerSignature, mlDsa: maintainerSignaturePq)
+              .verify(hash);
       if (!sigOk) {
         _log.warn('importAndVerifyBinary: maintainer signature verification FAILED '
             'for $platform/$version');

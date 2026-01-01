@@ -12,6 +12,17 @@
 /// | 0x96 stock answer | kind, channel 1, 0 "same" / 1 list, blocks of the §5.5 codec | 3 B / 3 + list |
 /// | 0x97 fingerprint ask | kind, channel 1, random 8, fingerprint | 10 + fingerprint |
 /// | 0x98 fingerprint answer | kind, channel 1, random 8, head or nothing | 10 B / 10 + head |
+/// | 0x99 deposit attested | kind, channel 1, attestation 132/164 | 134 / 166 B |
+/// | 0x9A open-part fetch | kind, identifier 20 | 21 B |
+/// | 0x9B open part | kind, identifier 20, open part 1..[kOpenPartAtMost] | 22..85 B |
+///
+/// `0x9A`/`0x9B` serve the recovery channel (`DurableOpenPart` in
+/// `durable_stock.dart`): a phone fetches the open part of every call.
+///
+/// In the moderation channel the object of a `0x90` and the object a
+/// holder hands out for a `0x92` are an attestation envelope
+/// (`durable_attestation.dart`): the signed object behind the attestations
+/// it carries, at most [kAttestationEnvelopeAtMost] B more.
 ///
 /// The "fountain state" of `0x92` (§11.5) is the number of blocks the
 /// fetching node already took in; the holder sizes its answer from it and
@@ -24,6 +35,7 @@ library;
 import 'dart:typed_data';
 
 import 'package:cleona/core/fountain/fountain_block.dart';
+import 'package:mycelium/durable_attestation.dart';
 import 'package:mycelium/durable_id.dart';
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/post_box_proof_of_work.dart' show kProofOfWorkLength;
@@ -63,10 +75,16 @@ Uint8List depositPacket(int channel, Uint8List proof, Uint8List object) {
   return _join([kinds.kDurableDeposit, channel, proof, object]);
 }
 
+/// The largest object part a packet of [channel] carries: in the
+/// moderation channel the object with its attestation envelope.
+int durableCarriedAtMost(int channel) =>
+    kDurableObjectAtMost +
+    (durableCarriesAttestations(channel) ? kAttestationEnvelopeAtMost : 0);
+
 ({int channel, Uint8List proof, Uint8List object})? depositRead(Uint8List p) {
   const head = 2 + kProofOfWorkLength;
   if (p.length <= head || p[0] != kinds.kDurableDeposit) return null;
-  if (p.length - head > kDurableObjectAtMost) return null;
+  if (p.length - head > durableCarriedAtMost(p[1])) return null;
   return (
     channel: p[1],
     proof: Uint8List.fromList(p.sublist(2, head)),
@@ -79,8 +97,8 @@ Uint8List depositPacket(int channel, Uint8List proof, Uint8List object) {
 /// answers `0x94`") — or `null` for any other packet.
 DurableId? depositOversizeRead(Uint8List p) {
   const head = 2 + kProofOfWorkLength;
-  if (p.isEmpty || p[0] != kinds.kDurableDeposit) return null;
-  if (p.length - head <= kDurableObjectAtMost) return null;
+  if (p.length < 2 || p[0] != kinds.kDurableDeposit) return null;
+  if (p.length - head <= durableCarriedAtMost(p[1])) return null;
   return DurableId.of(p[1], Uint8List.sublistView(p, head));
 }
 
@@ -93,6 +111,18 @@ Uint8List depositedPacket(int channel, Uint8List hash) =>
     return null;
   }
   return (channel: p[1], hash: Uint8List.fromList(p.sublist(2)));
+}
+
+/// `0x99` — the holder's [attestation] in place of `0x91` (§16.0).
+Uint8List attestedPacket(int channel, DurableAttestation attestation) =>
+    _join([kinds.kDurableAttested, channel, attestation.bytes]);
+
+/// Exactly one attestation behind kind and channel; the signature is NOT
+/// checked here.
+({int channel, DurableAttestation attestation})? attestedRead(Uint8List p) {
+  if (p.length < 3 || p[0] != kinds.kDurableAttested) return null;
+  final a = DurableAttestation.parse(Uint8List.sublistView(p, 2));
+  return a == null ? null : (channel: p[1], attestation: a);
 }
 
 Uint8List fetchPacket(DurableId id, {int? received}) {
@@ -132,6 +162,33 @@ DurableId? notHeldRead(Uint8List p) =>
     p.length == 1 + kIdentifierBytes && p[0] == kinds.kDurableNotHeld
         ? DurableId.read(p, 1)
         : null;
+
+/// The largest open part `0x9B` carries (a distress call's is 37 B).
+const int kOpenPartAtMost = 64;
+
+/// `0x9A` — the open part of [id] only.
+Uint8List openFetchPacket(DurableId id) =>
+    _join([kinds.kDurableOpenFetch, id.toBytes()]);
+
+DurableId? openFetchRead(Uint8List p) =>
+    p.length == 1 + kIdentifierBytes && p[0] == kinds.kDurableOpenFetch
+        ? DurableId.read(p, 1)
+        : null;
+
+/// `0x9B` — the open part of [id].
+Uint8List openPartPacket(DurableId id, Uint8List open) {
+  if (open.isEmpty || open.length > kOpenPartAtMost) {
+    throw ArgumentError('open part of ${open.length} B');
+  }
+  return _join([kinds.kDurableOpenPart, id.toBytes(), open]);
+}
+
+({DurableId id, Uint8List open})? openPartRead(Uint8List p) {
+  const head = 1 + kIdentifierBytes;
+  if (p.length <= head || p.length > head + kOpenPartAtMost) return null;
+  if (p[0] != kinds.kDurableOpenPart) return null;
+  return (id: DurableId.read(p, 1), open: Uint8List.fromList(p.sublist(head)));
+}
 
 Uint8List stockAskPacket(int channel, int sinceHours, Uint8List root) {
   if (root.length != kStateRootBytes) {

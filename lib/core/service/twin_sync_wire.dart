@@ -35,7 +35,8 @@ const int kTwinSyncTypeFieldNumber = 4;
 /// the delivery layer's wire form (`ownWhereWire`) — §14.7 "Every own-line
 /// deposit carries, sealed, the depositing device's fixed neighbours and its
 /// segment addresses" (D-46). Every sender on the own line passes them; an
-/// empty list is not written.
+/// empty list is not written. Its `node` is the node identifier of the
+/// current run (D-169, field 9), written when it has 16 bytes.
 Uint8List buildTwinSyncEnvelope({
   required Uint8List syncId,
   required Uint8List deviceId,
@@ -43,7 +44,7 @@ Uint8List buildTwinSyncEnvelope({
   required proto.TwinSyncType syncType,
   required Uint8List payload,
   Uint8List? deliveryId,
-  ({Uint8List neighbours, Uint8List segment})? where,
+  ({Uint8List neighbours, Uint8List segment, Uint8List node})? where,
 }) {
   final envelope = proto.TwinSyncEnvelope()
     ..syncId = syncId
@@ -57,6 +58,8 @@ Uint8List buildTwinSyncEnvelope({
   if (where != null) {
     if (_listed(where.neighbours)) envelope.neighbours = where.neighbours;
     if (_listed(where.segment)) envelope.segmentAddresses = where.segment;
+    // §14.7 (D-169): the node identifier of the current run (16 B).
+    if (where.node.length == 16) envelope.node = where.node;
   }
   return Uint8List.fromList(envelope.writeToBuffer());
 }

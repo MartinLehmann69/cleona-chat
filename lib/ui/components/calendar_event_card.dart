@@ -6,6 +6,7 @@ import 'package:cleona/core/service/service_types.dart';
 import 'package:cleona/core/calendar/recurrence_engine.dart';
 import 'package:cleona/core/calls/group_call_manager.dart';
 import 'package:cleona/ui/theme/theme_access.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// Density control for [CalendarEventCard].
 ///
@@ -354,7 +355,7 @@ class CalendarEventCard extends StatelessWidget {
       locale.tr('calendar_card_date', {
         'weekday': locale.get('weekday_short_${dt.weekday}'),
         'day': '${dt.day}',
-        'month': locale.get('month_${dt.month}'),
+        'month': df.monthInDate(locale, dt.month),
         'm': '${dt.month}',
         'year': '${dt.year}',
       });

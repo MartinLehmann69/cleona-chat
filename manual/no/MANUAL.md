@@ -108,6 +108,20 @@ Cleona.
    kilder (Android spør deg automatisk).
 3. Trykk på «Installer» og vent til installasjonen er fullført.
 
+**Samsung-telefoner: «Automatisk blokkering» (Auto Blocker).** Hvis Samsung-en
+din melder at en ukjent app ble blokkert, selv om du tillot installasjonen,
+er Automatisk blokkering slått på. Den blokkerer alle apper som ikke kommer
+fra Play Store eller Galaxy Store -- oppdateringer av Cleona også. Slik
+gjør du det:
+1. Åpne Innstillinger, deretter «Sikkerhet og personvern (Security and
+   privacy)», deretter «Automatisk blokkering (Auto Blocker)» (på noen
+   versjoner under «Flere sikkerhetsinnstillinger (More security
+   settings)»).
+2. Slå av Automatisk blokkering.
+3. Installer Cleona eller oppdateringen.
+4. Etterpå kan du slå Automatisk blokkering på igjen. For hver senere
+   oppdatering må du slå den av kort igjen.
+
 **iOS:**
 1. Åpne invitasjonslenken for TestFlight på iPhone-en din.
 2. Trykk på «Installer». TestFlight er Apples offisielle måte å distribuere
@@ -176,6 +190,145 @@ bekrefter du dette med skjermlåsen din.
 
 For å chatte med noen må du først legge vedkommende til som kontakt. Det
 finnes flere veier å gjøre det på -- alle sammen forklares i neste avsnitt.
+
+**Sett opp portvideresending**
+
+Etter den første starten er det verdt å se på ruteren din. På en
+datamaskin og på en telefon i Wi-Fi hjemme hos deg, bør du ikke hoppe
+over dette steget.
+
+*Hvorfor?* Meldingene dine kommer frem også uten portvideresending:
+Cleona bygger hver tilkobling fra enheten din, og meldinger til deg går
+over de faste naboene dine. Uten videresending kan likevel ingen nå deg
+direkte utenfra. Det har konsekvenser:
+
+- **Innkommende anrop** når bare en enhet som er tilgjengelig
+  utenfra.
+- **Kontaktene dine mister en betroet nabo.** Som faste naboer velger
+  Cleona helst enheter fra kontaktene dine -- men bare slike som er
+  tilgjengelige utenfra (se kapittel 14). Er din ikke det, går
+  meldingene til kontaktene dine over andre enheter i nettverket.
+- **Store grupper:** I grupper med mer enn 16 medlemmer lagrer
+  datamaskinene til eieren, administratorene og medlemmene meldingene
+  for alle -- men bare datamaskiner som er tilgjengelige utenfra.
+- **Store filer:** Deler av andres store filer lagrer bare en enhet
+  som er tilgjengelig utenfra (se «Hurtigbuffer for andres medier» i
+  kapittel 13).
+- **Batteri og datamengde:** Uten videresending må enheten din holde
+  veien til naboene sine åpen med små pakker -- i begynnelsen hvert
+  30. sekund (IPv4) og hvert 60. sekund (IPv6), helt til Cleona har
+  målt hvor lenge ruteren din holder veien åpen av seg selv. Er
+  porten din åpen utenfra, forsvinner disse pakkene.
+
+*Hvem rammes særlig:*
+
+- **Datamaskiner** gjelder i Cleona som enheter som går
+  uavbrutt. Nettverket støtter seg mest på dem: som naboer til
+  kontaktene dine, i store grupper og ved store filer. En datamaskin
+  uten videresending kan ikke overta noe av det.
+- **Telefoner i Wi-Fi hjemme hos deg** sitter bak den samme ruteren
+  som datamaskinen din. Uten videresending kan de ikke nås for
+  innkommende anrop og sender pakkene som holder veien åpen.
+- **Telefoner på mobildata:** Her kan du ikke videresende noe. På
+  mobildata deler mange kunder som regel én IPv4-adresse (CGNAT);
+  over den kan ingen nå deg utenfra. Har mobilabonnementet ditt
+  IPv6, sjekker Cleona selv om telefonen din er tilgjengelig utenfra
+  over det. På mobildata tilbyr Cleona ikke ruterassistenten av seg
+  selv.
+
+*Hva Cleona gjør selv.* Bryteren «Portmapping på ruteren
+(UPnP/NAT-PMP)» i innstillingene under «Nettverk» er slått på fra
+starten. Med den ber Cleona ruteren din om en videresending ved hver
+start og ved hvert nettbytte: for IPv4 en videresending, for IPv6 et
+unntak i ruterens brannmur. Først sjekker Cleona over en nabo om
+porten din allerede er åpen utenfra -- da spør den ikke ruteren i
+det hele tatt. Avslår ruteren, spør Cleona ikke igjen før neste start
+eller nettbytte.
+
+Får enheten din ikke noen videresending på denne måten, og ingen
+andre har heller nådd deg utenfra, åpner Cleona etter starten én gang
+vinduet «Bli tilgjengelig fra utsiden» -- høyst én gang per start,
+aldri på mobildata, og ikke så lenge du har valgt «Minn meg senere»
+(7 dager) eller «Ikke vis igjen». Det viser deg «Port» og «Lokal IP»
+på enheten din, på datamaskinen i tillegg en QR-kode. Med «Vis
+instruksjoner» velger du ruteren din som modell (for eksempel
+FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche
+Glasfaser eller «Annen modell») og trykker på «Fortsett». Så får du
+trinnene for nettopp den ruteren, verdiene å fylle inn og et eget
+avsnitt, «Med IPv6 (f.eks. DS-Lite)».
+
+Assistenten åpner du selv når som helst via «Sett opp ruter»:
+
+- i **Nettverksstatistikken** (søyle-ikonet med tallet øverst på
+  linjen), under linjen om hvorvidt noen har nådd deg utenfra, eller
+- i **innstillingene** under «Nettverk», rett under bryteren
+  «Portmapping på ruteren».
+
+Åpner du den selv, gjelder ikke et tidligere «Minn meg senere» eller
+«Ikke vis igjen» lenger.
+
+**Under Windows** kommer Windows-brannmuren i tillegg. Oppsettet
+spør derfor én gang om administratorrettigheter. Mangler regelen,
+eller sperrer en regel Cleona, viser appen merknaden
+«Windows-brannmuren blokkerer innkommende tilkoblinger til Cleona.»
+med knappen «Tillat i brannmuren»; Windows spør deretter én gang om
+ditt samtykke.
+
+*Avslår ruteren,* har du to veier:
+
+1. **La ruteren selv dele ut videresendinger (UPnP).** Mange rutere
+   tillater det bare for enheter du videresender. På en FRITZ!Box:
+   «Internet» -> «Permit Access» -> «Port Sharing», klikke på Rediger
+   ved enheten din (står den ikke på listen: «Add Device for Port
+   Sharing») og sette avkrysningen ved «Allow separate port sharing
+   for this device». Deretter trykker du i assistenten på «Sjekk nå»
+   -- eller slår «Portmapping på ruteren» av og på igjen. Begge
+   delene spør ruteren på ny med én gang.
+2. **Opprette en fast videresending for hånd.** Dette skriver du inn i
+   ruteren:
+   - **Protokoll:** UDP.
+   - **Port:** tallet i innstillingene under «Nettverk» -> «Port»
+     (assistenten viser det samme). Ytre og indre port er like.
+     Endrer du porten senere, tilpasser du videresendingen.
+   - **Enhet:** datamaskinen eller telefonen din. Assistenten viser
+     dens lokale IP under «Lokal IP»; alle adressene finner du i
+     innstillingene under «Info» -> «IP-adresser».
+   - **Fast IP-adresse:** Gi enheten i ruteren alltid den samme
+     IPv4-adressen (på en FRITZ!Box: «Home Network» -> «Network»,
+     redigere enheten, «Always assign this network device the same
+     IPv4 address»). Det er særlig viktig for telefoner -- ellers
+     peker videresendingen muligens på en annen enhet etter en
+     omstart av ruteren eller telefonen.
+   - **IPv6:** Har tilkoblingen din ingen egen offentlig
+     IPv4-adresse (for eksempel DS-Lite), hjelper ingen
+     videresending. Tillat da innkommende UDP på denne porten til
+     denne enheten i IPv6-brannmuren til ruteren din. På en FRITZ!Box
+     er det den samme portvideresendingen med avkrysningen ved
+     «IPv6», hvis det tilbys. IPv6-adressen til enheten din viser
+     assistenten under «IPv6-adresse for denne enheten».
+   - **Egen brannmur på datamaskinen:** Kjører det en egen brannmur
+     på datamaskinen din, tillat også der innkommende UDP på denne
+     porten.
+
+*Sjekke om det lyktes:*
+
+- I assistenten trykker du på **«Sjekk nå»**. Cleona spør ruteren på
+  ny og venter i opptil 30 sekunder. Da står det «Tilgjengelig fra
+  utsiden» eller «Enda ikke tilgjengelig fra utsiden — sjekk
+  regelen».
+- Har du opprettet videresendingen for hånd, kan ruteren din ofte
+  ikke gi Cleona opplysning om den. Derfor spør «Sjekk nå» i tillegg
+  en nabo om porten din er åpen utenfra. Står det etterpå fortsatt
+  «Enda ikke tilgjengelig fra utsiden — sjekk regelen», stemmer
+  videresendingen i ruteren fortsatt ikke. Innen ett minutt etter
+  siste sjekk spør Cleona ikke naboen på ny -- vent da litt og trykk
+  igjen.
+- I **Nettverksstatistikken** teller «Adresser utenfra, inngående»
+  hvor mange enheter som har nådd deg utenfra på egen hånd. Derunder
+  står «Kan nås av andre» så snart det er minst én, ellers «Hittil
+  har ingen nådd deg utenfra». Dette tallet vokser bare når noen
+  faktisk henvender seg til deg -- etter oppsettet kan det ta litt
+  tid.
 
 ---
 
@@ -741,22 +894,40 @@ reversibel.
 
 ## 11. Flere enheter
 
-### Én identitet, én enhet -- inntil videre
+### Sette opp en annen enhet
 
-En identitet kjører i dag på én enhet. En annen enhet for samme identitet
-kommer i en senere versjon; i innstillingene under «Enheter» -> «Administrer
-enheter» står «Koble til en annen enhet» derfor ennå som «Ikke tilgjengelig
-ennå».
+Installer Cleona på den nye enheten og skriv inn dine 24 ord der. Det er
+alt: Så snart én av enhetene dine hittil er tilgjengelig, tas den nye inn
+-- der trenger du ikke å bekrefte noe. I samme Wi-Fi-nett skjer det med
+en gang, ellers ved neste henting hos den andre enheten din. Den nye
+enheten får alle identitetene, kontaktene, gruppene og kanalene dine og
+fra den andre enheten din de 10 nyeste meldingene i hver chat; den eldre
+historikken henter du i chatten med «Hent hele historikken».
 
-Når det kommer, gjelder: Alle enheter er likestilte, det finnes ingen
-hovedenhet. En annen enhet setter du opp med dine 24 ord, og én av enhetene
-dine hittil samtykker. Høyst 5 enheter.
+På hver av enhetene dine kommer det da opp «Ny enhet ‹Navn› er med» med
+«Lås ut». Var det ikke deg, lås den umiddelbart ut.
 
-Skriver du i dag inn dine 24 ord på en ny enhet, flytter du: Identiteten
-gjenopprettes på den nye enheten, og den forrige enheten din fjerner den
-etterpå hos seg (se kapittel 12).
+Alle enheter er likestilte, det finnes ingen hovedenhet. Høyst 5 enheter.
+Den forrige enheten din fortsetter alltid å kjøre -- de 24 ordene på en
+ny enhet avslutter ingen annen.
 
-På flere enheter kan du i dag bruke ulike identiteter (kapittel 10).
+Kjører den andre enheten din fortsatt med en eldre versjon, forteller den
+nye enheten deg det: Oppdater den andre enheten først. Sett alltid opp en
+ny enhet med den nyeste versjonen.
+
+### Låse ut en enhet
+
+Under «Administrer enheter» kan du låse ut hvilken som helst enhet. Har du
+to enheter, holder én til det -- også den nye: Slik låser du ut en mistet
+telefon fra den nye, eller omvendt en ny enhet som du bare har satt opp
+for å prøve den, fra den gamle. Fra tre enheter må flere samtykke. Den
+utelåste enheten fjerner identitetene dine hos seg så snart den får vite
+det.
+
+Viktig: Den som har dine 24 ord, kan selv sette opp en enhet med dem -- og
+leser da med. Du ser det på «Ny enhet er med». Utlukking hjelper
+imidlertid bare kort, for ordene åpner også din neste gjenopprettingspakke;
+da hjelper bare en ny identitet.
 
 ### Roter nøkler
 
@@ -775,10 +946,15 @@ rett etterpå; gjenopprette kan du da bare sammen med denne pakken.
 Når du mister enheten din eller setter opp en ny:
 
 1. Installer Cleona på den nye enheten.
-2. Velg «Gjenopprett» ved oppstart.
+2. Velg «Jeg har allerede 24 ord» ved oppstart.
 3. Skriv inn dine 24 ord.
 4. Cleona gjenoppretter alle identitetene dine fra dem -- med de samme
    nøklene som før. For kontaktene dine er du det samme mennesket.
+
+Lever én av enhetene dine hittil, blir den nye enda en enhet (kapittel 11).
+Er den gamle enheten din tapt, viser den nye «Venter på den andre enheten
+din» og tilbyr «Lås ut andre enheter». Dermed overtar den identiteten din
+fra gjenopprettingspakken og låser de gamle enhetene ut.
 
 ### Hva som kommer tilbake -- og hva som ikke gjør det
 
@@ -789,7 +965,14 @@ nettverket. Kun dine 24 ord kan finne og åpne den. I den står det den nye
 enheten din trenger for å nå kontaktene dine igjen, og det som i mellomtiden
 lå for deg i nettverket. Da behøver ingen kontakt å være på nett.
 
-En gjenoppretting bringer ikke den tidligere chathistorikken tilbake.
+Den tidligere chathistorikken din får du tilbake fra kontaktene dine: Så
+snart en kontakt er tilgjengelig igjen, sender den deg de 10 nyeste
+meldingene i hver felles samtale, og dine egne meldinger vises igjen som
+dine. Den eldre historikken henter du i hver enkelt chat med «Hent hele
+historikken» — Cleona viser deg på forhånd hvor mye det er. Det en kontakt
+ikke lenger selv har, kan den ikke gi tilbake til deg. Lever fortsatt én
+av enhetene dine, får du historikken fra den i stedet for fra kontaktene
+dine.
 
 Gjenopprettingspakken lever i 7 dager og fornyes av enheten din så lenge den
 kjører; i innstillingene ser du til når den gjelder. Har ingen av enhetene
@@ -797,13 +980,17 @@ dine kjørt på mer enn 7 dager, er den utløpt. Da gjenoppretter de 24 ordene
 identiteten din likevel, men kontaktene dine må du invitere på nytt; det som
 i mellomtiden lå for deg i nettverket, er tapt.
 
-### Å gjenopprette betyr å flytte
+### Ingen enhet slås stille av
 
-Finner den forrige enheten din senere ut at identiteten er gjenoprettet et
-annet sted, fjerner den den hos seg -- med historikken dens. Derfor: Den som
-har dine 24 ord, kan på denne måten hente identiteten din fra enheten din.
-Til alle kontaktene er tilbake, påminner appen deg; med «Fullfør og forny
-nøklene» avslutter du gjenopprettingen selv.
+De 24 ordene avslutter aldri en annen enhet. En gammel enhet slutter først
+når du låser den ut -- fra én av enhetene dine eller, hvis ingen andre
+lenger kjører, fra den nye («Lås ut andre enheter»). Da får den nye enheten
+din nye nøkler, kontaktene dine får det å vite, og den gamle enheten
+fjerner identitetene dine hos seg så snart den er på nett igjen.
+
+En kontakt som ikke var på nett i løpet av de 7 dagene etterpå, ser ikke
+noe levert-merke ved meldingene sine fra den tiden og kan sende dem på
+nytt.
 
 ### Hva ingen kan gjenopprette
 
@@ -911,7 +1098,8 @@ nettbrytere:
 - **Portvideresending på ruteren** (standard: på). Cleona ber din egen ruter
   om å åpne en dør for Cleona. Lykkes det, er enheten din bedre tilgjengelig
   for andre og hjelper nettverket. Cleona snakker da kun med ruteren din, ikke
-  med internettet.
+  med internettet. Avslår ruteren din, står det i kapittel 2 under «Sett opp
+  portvideresending», hva du kan gjøre.
 - **Offentlige adresseoppføringer** (standard: på). Har enheten din ennå for
   få naboer, slår den opp flere inngangspunkter i en offentlig katalog (Nostr),
   og er den selv godt tilgjengelig, registrerer den seg der. Oppføringen
@@ -1147,6 +1335,7 @@ oppdateringer også når enkelte distribusjonskanaler svikter eller blokkeres:
 3. Trykker du på «Installer», starter installasjonen uten ytterligere
    forespørsel. På Android viser i tillegg systemet sin
    installasjonsdialog.
+   På Samsung-telefoner blokkerer «Automatisk blokkering (Auto Blocker)» installasjonen så lenge den er på -- se «Installer appen» i kapittel 2.
 
 Eldre versjoner tilbys ikke -- en oppdatering går alltid kun fremover. Er en
 versjon så gammel at den ikke lenger kan samarbeide med nettverket, markerer

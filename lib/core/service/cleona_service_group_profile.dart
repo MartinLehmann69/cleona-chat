@@ -97,6 +97,9 @@ extension CleonaServiceGroupProfile on CleonaService {
     final payload = _groupProfileBytes(id, change);
     final members = g?.members.keys ?? c!.members.keys;
     final owed = g?.profileOwed ?? c!.profileOwed;
+    // §16.2.2 (D-152): the change carries the epoch and hash this device
+    // holds, so that a member that does not see its role yet waits for it.
+    final roster = _roleRoster(id);
     var sent = 0;
     for (final hex in members.toList()) {
       if (hex == identity.userIdHex) continue;
@@ -110,6 +113,8 @@ extension CleonaServiceGroupProfile on CleonaService {
         messageType: proto.MessageType.MT_CHAT_CONFIG_UPDATE,
         payload: payload,
         groupId: hexToBytes(id),
+        groupMembershipEpoch: roster.epoch,
+        groupMembershipHash: roster.hash,
       ));
     }
     owed.removeWhere((h) => !members.contains(h));
@@ -212,11 +217,14 @@ extension CleonaServiceGroupProfile on CleonaService {
       } else {
         full.pictureRemoved = true;
       }
+      final roster = _roleRoster(id); // §16.2.2 (D-152)
       _detachedSend('MT_CHAT_CONFIG_UPDATE', sendToUser(
         recipientUserId: hexToBytes(fromHex),
         messageType: proto.MessageType.MT_CHAT_CONFIG_UPDATE,
         payload: _groupProfileBytes(id, full),
         groupId: hexToBytes(id),
+        groupMembershipEpoch: roster.epoch,
+        groupMembershipHash: roster.hash,
       ));
       _log.info('group profile ${id.substring(0, 8)} told to '
           '${fromHex.substring(0, 8)}, which showed the capability now');

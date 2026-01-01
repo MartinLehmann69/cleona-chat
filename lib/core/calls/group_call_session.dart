@@ -159,6 +159,11 @@ class GroupCallSession {
   /// and a SECOND ciphertext would be a second secret.
   final Map<String, Uint8List> ownKemCtFor = {};
 
+  /// Which of the participant's ML-KEM keys [ownKemCtFor] was sealed to
+  /// (`callKemKeyId`, S442 V-1) — goes out next to the ciphertext so the
+  /// participant decapsulates with that key, current or previous (§4.5.4).
+  final Map<String, Uint8List> ownKemKeyIdFor = {};
+
   /// The ML-KEM secret that the PARTICIPANT generated — decapsulated by us from
   /// their ciphertext, with our static secret key.
   final Map<String, Uint8List> peerKemSecretFor = {};
@@ -264,6 +269,12 @@ class GroupCallSession {
   /// `cleona_voice_mock` under a lab tone; empty while no mixer runs.
   String audioBackend = '';
 
+  /// This device has no usable voice session in this call (the group mixer
+  /// did not start, or the microphone permission was refused): it neither
+  /// captures nor plays. As [CallSession.captureUnavailable] of the 1:1
+  /// call, the surface says so (S451 LG-3).
+  bool captureUnavailable = false;
+
   /// Audio frame counter.
   int totalFramesSent = 0;
   int totalFramesReceived = 0;
@@ -306,6 +317,18 @@ class GroupCallSession {
   /// back when someone leaves, so the picture does not flicker on and off
   /// around the threshold.
   bool videoSwitchedOff = false;
+
+  /// Whether this process can send its own video (a video engine factory
+  /// exists, §17.5). Set by `CallService` when the call starts.
+  bool ownVideoAvailable = false;
+
+  /// Whether this device sends its own video right now (owner S442 E-22,
+  /// G-2 a: off until the user taps).
+  bool ownVideoSending = false;
+
+  /// One error line per call when a video frame cannot be split
+  /// (`GroupCallManager.sendGroupVideoFrame`).
+  bool videoSplitFailureLogged = false;
 
   /// Switches video off when more than [maxVideo] participants have
   /// joined. Returns `true` exactly once: in the call where it happens now.
@@ -366,7 +389,10 @@ class GroupCallSession {
         videoFramesSent: videoFramesSent,
         videoFramesReceived: videoFramesReceived,
         videoSwitchedOff: videoSwitchedOff,
+        ownVideoAvailable: ownVideoAvailable && !videoSwitchedOff,
+        ownVideoSending: ownVideoSending && !videoSwitchedOff,
         audioBackend: audioBackend,
+        captureUnavailable: captureUnavailable,
         crystal: _crystalInfo(),
       );
 

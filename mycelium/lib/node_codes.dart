@@ -68,6 +68,7 @@ class CodeRoute {
 
   /// All inbound codes of all mailboxes on the UTC day.
   List<Uint8List> Function(int day) inboundCodes = (_) => const [];
+  Iterable<Uint8List> Function() replyCodes = () => const []; // one-time reply codes of own requests (§15.1, node_bundle_plea_signed.dart)
 
   /// Pair secret and current fixed neighbours of a contact, asked for the
   /// SENDING identity [from]. Both arguments are required: `K_AB` depends on
@@ -101,7 +102,7 @@ class CodeRoute {
   late final Registrants registrants = Registrants((n) => Registrant( // D-70
       isFormerTarget(n) ? waitingCodesAt : _ownAt, device: _k.devicesCode));
 
-  late final OwnCodes _own = OwnCodes(() => inboundCodes, () => now);
+  late final OwnCodes _own = OwnCodes(() => _ownAt, () => now);
   final Map<String, List<({Shipment s, Address to, Address from})>> _open = {};
   final Map<String, DateTime> searched = {}; // own 0x23 per contact (D-76 reads)
   final List<Timer> _clocks = [];
@@ -110,9 +111,7 @@ class CodeRoute {
   late final StepThreeRetry retry = StepThreeRetry(_out, _k.report);
 
   /// Counters for probes and the network statistics — read only.
-  int stepThreeSent = 0;
-  int withoutCode = 0;
-  int searchSent = 0;
+  int stepThreeSent = 0, withoutCode = 0, searchSent = 0;
 
   CodeRoute(this._k) : table = CodeTable(report: _k.report) {
     forwarder = Forwarder(
@@ -167,7 +166,7 @@ class CodeRoute {
 
   // ── Own codes ───────────────────────────────────────────────────────
 
-  Iterable<Uint8List> _ownAt(int day) => inboundCodes(day);
+  List<Uint8List> _ownAt(int day) => [...inboundCodes(day), ...replyCodes()];
 
   /// Does [code] belong to a mailbox of this device (`code_own.dart`)?
   bool isOwnCode(Uint8List code) => _own.contains(code);
@@ -204,14 +203,14 @@ class CodeRoute {
     final taken = table.register(a.device, from, fromPort, a.day, a.codes);
     codeMoveAsk(_k, a.device, from, fromPort); // §11.8.9: moves only on an answer
     final by = CardAddress(Uint8List.fromList(from.rawAddress), fromPort);
-    if (a.readsKey) _k.readsKeysAt(by); // S407: a contact's device shows it
+    _k.registrationShown(by, a); // S407 keys, F10 stamps: a contact's device shows them
     final e = a.readsEvidence ? _k.reachabilityEvidenced : null; // D-113: only to whom reads it
-    _out(registeredPacket(a.day, a.piece, a.readsKey ? _k.publisherKey : null, e), by);
-    _k.report('0x24 registration from $at: piece ${a.piece + 1}/${a.pieces} day '
-        '${a.day}, $taken/${a.codes.length} accepted, first '
-        '${a.codes.isEmpty ? "-" : shortFrom(hexFrom(a.codes.first))}, table '
+    final kp = e == true && a.readsStamps && _k.keeperCapable; // R-1 a: not to 4.2.8/4.2.9
+    _out(registeredPacket(a.day, a.piece, a.readsKey ? _k.publisherKey : null, e, kp), by);
+    _k.report('0x24 registration from $at: piece ${a.piece + 1}/${a.pieces} day ${a.day}, '
+        '$taken/${a.codes.length} accepted, first ${a.codes.isEmpty ? "-" : shortFrom(hexFrom(a.codes.first))}, table '
         '${table.countCodes} code(s) / ${table.countDevices} device(s) — 0x25 back'
-        '${e == null ? "" : ", evidence ${e ? 1 : 0}"}');
+        '${e == null ? "" : ", evidence ${e ? (kp ? 3 : 1) : 0}"}');
     return true;
   }
 
@@ -253,8 +252,8 @@ class CodeRoute {
 
   /// Sends [packet] under [code] to the recipient's fixed neighbours [next] — named itself and holding
   /// the code, first to its device (D-110), then ONE `0x22` via the own fixed neighbour, without one directly (§8.1,
-  /// the choice of the first hop: `code_send.dart`; never [recipientAt], S408).
-  void underCodeSendTo(Uint8List code, List<CardAddress> next, Uint8List packet, {List<CardAddress> recipientAt = const [], bool urgent = false}) {
+  /// the choice of the first hop: `code_send.dart`; never [recipientAt], S408). [resortToo]: also to the last resort at once (§8.1, signed bundle request).
+  void underCodeSendTo(Uint8List code, List<CardAddress> next, Uint8List packet, {List<CardAddress> recipientAt = const [], bool urgent = false, bool resortToo = false}) {
     final inside = Forwarder.build(code: code, content: packet);
     next = heldHereFirst(table.who(code), next, code: shortFrom(hexFrom(code)), report: _k.report,
         direct: (a) => _out(inside, a), self: (a) => ownTarget(_k, a)); // §7.3 public address too
@@ -281,7 +280,8 @@ class CodeRoute {
     } else {
       retry.sent(hop, inside, plan.next, plan.later, plan.resort, shortFrom(hexFrom(code)), open: plan.open);
       retry.watch(_out(Forwarder.buildDetour(plan.next, inside), hop), hop); // §11.3, fix B
-      if (resortAtOnce(urgent, hop, plan.resort, (c) => _k.stands(InternetAddress.fromRawAddress(c.address), c.port))) { _out(inside, plan.resort!); _k.report(resortAtOnceLine(plan.resort!, hop)); } // D-127
+      final also = resortNowLine(urgent, resortToo, hop, plan.resort, (c) => _k.stands(InternetAddress.fromRawAddress(c.address), c.port));
+      if (also != null) { _out(inside, plan.resort!); _k.report(also); } // D-127; §8.1 signed bundle request
     }
     // AFTER sending (S392 B-3): THE funnel of every `0x20`/`0x22`; the code prefix joins two logs (proposal M).
     _k.report('Step 3: ${plan.why} to ${plan.next.join(", ")}'

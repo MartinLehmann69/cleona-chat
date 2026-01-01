@@ -21,6 +21,7 @@ import 'package:cleona/ui/theme/skins.dart';
 import 'package:cleona/ui/components/app_bar_scaffold.dart';
 import 'package:cleona/ui/components/save_text_file.dart';
 import 'package:cleona/ui/components/leaves_protection_notice.dart';
+import 'package:cleona/ui/date_format.dart' as df;
 
 /// Calendar Sync settings screen (§23.8).
 ///
@@ -701,15 +702,8 @@ class _CalendarSyncScreenState extends State<CalendarSyncScreen> {
 
   String _formatLastSync(int ms, AppLocale locale) {
     if (ms <= 0) return locale.get('calendar_sync_never');
-    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
-    final now = DateTime.now();
-    final diff = now.difference(dt);
-    if (diff.inMinutes < 1) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes} min ago';
-    if (diff.inHours < 24) return '${diff.inHours} h ago';
-    return '${dt.day}.${dt.month}.${dt.year} '
-        '${dt.hour.toString().padLeft(2, '0')}:'
-        '${dt.minute.toString().padLeft(2, '0')}';
+    return df.formatRelativePast(
+        DateTime.fromMillisecondsSinceEpoch(ms), locale);
   }
 
   Future<void> _syncNow() async {
@@ -1954,8 +1948,8 @@ class _ConflictsDialogState extends State<_ConflictsDialog> {
       subtitle: Text('$src · ${winner == "local" ? locale.get(
             "calendar_sync_winner_local",
           ) : locale.get("calendar_sync_winner_external")} · '
-          '${when.day}.${when.month}. ${when.hour.toString().padLeft(2, '0')}:'
-          '${when.minute.toString().padLeft(2, '0')}'),
+          '${df.formatDayMonthNumeric(when, locale)} '
+          '${df.formatHourMinute(when)}'),
       trailing: restored
           ? const Icon(Icons.check, color: Colors.green)
           : TextButton(
@@ -2107,9 +2101,8 @@ class _PendingConflictDialog extends StatelessWidget {
           Text('${ev['title']}'),
           if ((ev['location'] as String?)?.isNotEmpty == true)
             Text('${ev['location']}'),
-          Text('${s.day}.${s.month}.${s.year} '
-              '${s.hour.toString().padLeft(2, '0')}:${s.minute.toString().padLeft(2, '0')}'
-              ' – ${e.hour.toString().padLeft(2, '0')}:${e.minute.toString().padLeft(2, '0')}'),
+          Text('${df.formatDateNumeric(s, AppLocale.of(context))} '
+              '${df.formatHourMinute(s)} – ${df.formatHourMinute(e)}'),
           if ((ev['description'] as String?)?.isNotEmpty == true)
             Text('${ev['description']}',
                 maxLines: 3, overflow: TextOverflow.ellipsis),

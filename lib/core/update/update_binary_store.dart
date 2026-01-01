@@ -305,6 +305,13 @@ class UpdateBinaryStore {
           versions.add(entry.path.split(Platform.pathSeparator).last);
         }
       }
+    } on PathNotFoundException catch (e) {
+      // Gone between exists() and list() — as in [garbageCollect]: a
+      // directory that is not there stores no version.
+      if (await Directory('$_storageDir/$platform').exists()) {
+        _log.error('storedVersions $platform failed: $e');
+      }
+      versions.clear();
     } catch (e) {
       _log.error('storedVersions $platform failed: $e');
     }
@@ -355,6 +362,14 @@ class UpdateBinaryStore {
               '$current — released');
           deleted++;
         }
+      }
+    } on PathNotFoundException catch (e) {
+      // The store went between exists() and list() — the profile is being
+      // deleted (S449-RCA-TWIN-IDENTITY-DELETED G-1). A directory that is not
+      // there holds nothing to release, exactly as `!exists` above. While it
+      // is still there the failure is a real one and stays an error.
+      if (await Directory(_storageDir).exists()) {
+        _log.error('garbageCollect failed: $e');
       }
     } catch (e) {
       _log.error('garbageCollect failed: $e');

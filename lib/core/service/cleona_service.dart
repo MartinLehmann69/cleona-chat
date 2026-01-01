@@ -2,8 +2,7 @@ import 'package:cleona/core/service/twin_sync_wire.dart';
 import 'package:cleona/core/service/typing_tracker.dart';
 import 'package:cleona/core/service/delivery_routing.dart';
 import 'package:cleona/core/service/local_outbox.dart';
-import 'package:cleona/core/sync/cover_stream.dart'
-    show CoverSaver;
+import 'package:cleona/core/service/cover_saver.dart' show CoverSaver;
 import 'package:cleona/core/util/local_addresses.dart'
     show dialableFrom;
 import 'dart:async';
@@ -41,6 +40,10 @@ import 'package:cleona/core/identity/identity_manager.dart';
 import 'package:cleona/core/identity/kem_generation.dart';
 import 'package:cleona/core/service/cold_start_rotation_gate.dart';
 import 'package:cleona/core/identity/rotation_co_auth.dart';
+import 'package:cleona/core/moderation/directory_entry.dart'
+    show DirectoryEntry, DirectoryReadingMaterial;
+import 'package:cleona/core/moderation/moderation_object.dart'
+    show ModerationKind, ModerationObject;
 import 'package:cleona/core/moderation/moderation_config.dart';
 import 'package:cleona/core/contact/contact_seed.dart'
     show ContactSeedBuilder, ContactSeedDataSource, EntrySeedCandidate;
@@ -64,10 +67,13 @@ import 'package:cleona/core/service/service_context.dart';
 import 'package:cleona/core/service/channel_moderation_service.dart';
 import 'package:cleona/core/service/service_interface.dart';
 import 'package:cleona/core/stats/network_stats.dart';
+import 'package:cleona/core/stats/router_report.dart';
 import 'package:cleona/core/calls/call_integration.dart';
 import 'package:cleona/core/calls/call_manager.dart';
 import 'package:cleona/core/calls/missed_call.dart';
 import 'package:cleona/core/calls/group_call_manager.dart';
+import 'package:cleona/core/calls/group_call_session.dart'
+    show GroupCallSession;
 import 'package:cleona/core/calls/voice_session.dart' show VoiceEventRecord;
 import 'package:cleona/core/platform/app_paths.dart';
 import 'package:cleona/core/platform/device_name.dart';
@@ -106,6 +112,8 @@ import 'package:cleona/core/calendar/calendar_manager.dart';
 import 'package:cleona/core/calendar/sync/calendar_sync_service.dart';
 import 'package:cleona/core/polls/poll_manager.dart';
 import 'package:cleona/core/service/calendar_protocol_service.dart';
+import 'package:cleona/core/service/calendar_copy_service.dart';
+import 'package:cleona/core/calendar/calendar_copy.dart' show PeerFreeBusy;
 import 'package:cleona/core/service/harvest_event.dart';
 import 'package:cleona/core/service/poll_service.dart';
 import 'package:cleona/core/service/poll_finality.dart';
@@ -116,6 +124,7 @@ import 'package:cleona/core/services/key_change_policy.dart';
 import 'package:cleona/core/channels/system_channels.dart';
 import 'package:cleona/core/channels/system_channel_api.dart';
 import 'package:cleona/core/channels/report_pseudonym.dart';
+import 'package:cleona/core/service/moderation_registration_info.dart';
 import 'package:cleona/core/channels/system_channel_hub.dart';
 import 'package:cleona/core/channels/system_channel_service.dart';
 import 'package:cleona/core/channels/system_object.dart' show SystemObjectAuthor;
@@ -127,6 +136,9 @@ import 'package:cleona/generated/proto/transport.pb.dart' as proto;
 import 'package:cleona/core/config/network_channel.dart'
     show activeNetworkChannel, NetworkChannel;
 import 'package:cleona/core/contact/invitation_card_reader.dart';
+import 'package:cleona/core/service/cleona_service_nat_offer.dart';
+import 'package:cleona/core/util/uplink_state.dart' show NetworkKind;
+import 'package:mycelium/host_media.dart' show bulkFamilyOpen, reachableEvidenced;
 import 'package:cleona/core/service/mycelium_seam.dart' as seam
     show
         bulkCacheBytesForPlatform,
@@ -143,6 +155,7 @@ import 'package:cleona/core/service/mycelium_seam.dart'
         hostInstance,
         mailboxDetailsFor,
         networkChangeEdge,
+        serviceDeregister,
         servicesOnHost,
         addressFrom,
         addressHeardTo,
@@ -153,7 +166,7 @@ import 'package:cleona/core/service/mycelium_seam.dart'
 import 'package:mycelium/invitation.dart' as mycelium
     show Kind, kLabelAtMostBytes, kAtMostStanding;
 import 'package:mycelium/first_contact.dart' as mycelium
-    show ContactRequest, Introduction, IntroductionError;
+    show ContactRequest, Introduction, IntroductionError, Join;
 import 'package:mycelium/memory.dart' as mycelium show Contact;
 import 'package:mycelium/neighbour_found_by.dart' show NeighbourFoundBy;
 import 'package:mycelium/card.dart' as mycelium show Card;
@@ -165,18 +178,30 @@ import 'package:mycelium/card_text.dart' as mycelium
 import 'package:mycelium/node_invitation.dart' show InvitationBuffer;
 import 'package:mycelium/update_trace.dart';
 import 'package:mycelium/post_box_holder.dart' show PostBoxHolder, kAtMostAge;
-import 'package:mycelium/node_helpers.dart' as mycelium show hexFrom, interfaces;
+import 'package:mycelium/node_helpers.dart' as mycelium
+    show cardChannel, hexFrom, interfaces;
 import 'package:mycelium/message.dart' as mycelium show Outbound, Inbound, DeliveryState;
 import 'package:mycelium/mailbox.dart' as mycelium
     show Mailbox, MailboxError, MailboxSignal, identifierFrom, contactPlaceholderName;
 import 'package:mycelium/mailbox_outbound.dart' as mycelium show MailboxOutbound;
 import 'package:mycelium/mailbox_inbound.dart' as mycelium show MailboxInbound;
-import 'package:mycelium/mailbox_invitation.dart' as mycelium show MailboxInvitation;
+import 'package:mycelium/mailbox_invitation.dart' as mycelium
+    show
+        MailboxInvitation,
+        MailboxDistressReturn,
+        distressGivenSecret,
+        distressRequestMinute;
 import 'package:mycelium/invitation_way_in.dart' as mycelium
     show MailboxWayIn, invitationWayIn;
 import 'package:mycelium/invitation_face_to_face.dart' as mycelium
     show MailboxFaceToFace, faceToFaceLife;
 import 'package:mycelium/mailbox_rotation.dart' as mycelium show MailboxRotation;
+import 'package:mycelium/prekey_round.dart' show MailboxPrekeyRound;
+import 'package:mycelium/prekey_handover.dart' show PrekeyHandover, prekeyRoundNext;
+import 'package:mycelium/prekey_shared.dart' as mycelium
+    show PrekeyStockDoc, PrekeyStockPiece;
+import 'package:mycelium/prekey_shared_stock.dart' as mycelium
+    show PrekeyShared, PrekeySharedPort;
 import 'package:mycelium/mailbox_own_line.dart' as mycelium show MailboxOwnLine;
 import 'package:mycelium/mailbox_own_signal.dart' as mycelium
     show MailboxOwnSignal, ownWhereOf, ownWhereRead, ownWhereWire;
@@ -191,6 +216,8 @@ import 'package:cleona/core/service/system_notices.dart'
         kNoticeGroupMemberUnreachable,
         kNoticeGroupMemberUnconfirmed,
         kNoticeExpiredBeforeRead,
+        kNoticeNewDevice,
+        kNoticeDistressRestoring,
         noticeWithCount,
         noticeWithName;
 // B-3 (§4.3, §16.2.2): group pairs — without prefix, for the same reason as
@@ -201,6 +228,7 @@ import 'package:mycelium/mailbox_envelope_tag.dart' show MailboxEnvelopeTag;
 import 'package:mycelium/mailbox_recovery_pairs.dart' show MailboxRecoveryPairs;
 import 'package:mycelium/code_registration_former.dart' show CodeRouteFormer;
 import 'package:mycelium/neighbour_keys.dart' show NeighbourKeysContact;
+import 'package:mycelium/neighbour_evidence.dart' show NeighbourEvidence;
 import 'package:mycelium/group_member.dart'
     show
         groupMemberSign,
@@ -224,7 +252,14 @@ import 'package:mycelium/node_collect_edge.dart' show NodeCollectEdge;
 import 'package:mycelium/node_collect_queue.dart' show NodeCompartment;
 import 'package:mycelium/node_post_box.dart' show NodePostBox;
 import 'package:mycelium/media.dart' as mycelium
-    show Lane, laneChoose, inlineContainer, inlineObject, MediaBroken, stripeNumber;
+    show
+        Lane,
+        laneChoose,
+        inlineContainer,
+        inlineObject,
+        MediaBroken,
+        stripeNumber,
+        kPiecesPerStripe;
 // Without prefix, for the same reason as `node_invitation.dart` above.
 import 'package:mycelium/host_contact_seats.dart'
     show HostContactSeats, deviceOfContact;
@@ -243,12 +278,30 @@ import 'package:mycelium/bulk_announce.dart'
         bulkAnnouncePack,
         kAnnouncePreviewAtMost;
 import 'package:mycelium/bulk_piece.dart'
-    show bulkTag, tagHex, kTtlMedia, kTagLength, kHoldersAtMost, transferKeyDraw;
+    show
+        bulkTag,
+        tagHex,
+        kTtlMedia,
+        kTagLength,
+        kHoldersAtMost,
+        kRBulk,
+        transferKeyDraw;
 import 'package:mycelium/bulk_place.dart' show BulkPlaced;
 // Lane 2 of §9.4 (§17.6, S398 P3b, `cleona_service_stream.dart`).
 import 'package:mycelium/mailbox_stream.dart' show MailboxStream;
 import 'package:mycelium/stream_receive.dart' show StreamFallback;
 import 'package:mycelium/card_address.dart' show CardAddress;
+// The distress call (§13.4.3, D-160, `cleona_service_distress.dart`).
+import 'package:mycelium/distress_call.dart'
+    show
+        DistressBody,
+        distressCallWrite,
+        distressMinuteOf,
+        kDistressHoldersAtMost,
+        kDistressLifetimeMinutes,
+        kDistressSaltBytes;
+import 'package:mycelium/invitation_box_values.dart'
+    show MailboxDistress, distressOf;
 // B-4b (D-39, D-40, `cleona_service_enrolment.dart`).
 import 'package:cleona/core/recovery/enrolment_content.dart';
 import 'package:mycelium/enrol_window.dart' as mycelium show EnrolWindow;
@@ -257,10 +310,34 @@ import 'package:mycelium/node_enrolment.dart' show NodeEnrolment;
 import 'package:mycelium/node_first_contact_box.dart' show NodeFirstContactBox;
 import 'package:mycelium/host_reopen.dart' show HostReopen;
 import 'package:mycelium/own_entries.dart' show cardOwnAddresses;
-import 'package:mycelium/pair.dart' show dayValue, utcDay;
+import 'package:mycelium/pair.dart'
+    show dayValue, utcDay, newRenewalRoot, renewalPart;
+import 'package:mycelium/pair_renewal.dart'
+    show PairRenewal, pairRenewalRead, pairRenewalWrite;
+import 'package:mycelium/memory_invitation.dart' show Reader;
+import 'package:mycelium/mailbox_pair_renewal.dart'
+    show MailboxPairRenewal, pairPartTaken;
+import 'package:mycelium/mailbox_pair_renewal_restore.dart'
+    show MailboxPairRenewalRestore;
 import 'package:mycelium/memory.dart' show kFileMailbox;
 import 'package:mycelium/memory_group_pair.dart' show kFileGroupPairs;
 import 'package:mycelium/memory_first_contact.dart' show kFileFirstContact;
+// The contact side of a distress call (§13.4.4, `cleona_service_distress_answer.dart`).
+// The two extensions without prefix, for the same reason as `node_invitation.dart` above.
+import 'package:cleona/core/recovery/distress_store.dart' show DistressStore;
+import 'package:mycelium/distress_call.dart'
+    show
+        DistressBody,
+        DistressOpen,
+        distressCallRead,
+        distressMinuteOf,
+        kDistressBoxKeys,
+        kDistressLifetimeMinutes;
+import 'package:mycelium/durable_id.dart' show objectHash;
+import 'package:mycelium/first_contact_pair.dart'
+    show requestPairSecret, requestParts;
+import 'package:mycelium/mailbox_first_contact.dart' show MailboxFirstContact;
+import 'package:mycelium/node_join.dart' show NodeJoin;
 
 // Re-export types so existing imports still work
 export 'package:cleona/core/service/service_types.dart';
@@ -282,10 +359,13 @@ part 'cleona_service_identity_deletion.dart';
 part 'cleona_service_lockout.dart';
 part 'cleona_service_deviceset.dart';
 part 'cleona_service_recovery_bundle.dart';
+part 'cleona_service_recovery_groups.dart';
 part 'cleona_service_recovery_end.dart';
 part 'cleona_service_mycelium.dart';
 part 'cleona_service_own_line.dart';
 part 'cleona_service_kem_line.dart';
+part 'cleona_service_prekey_line.dart';
+part 'cleona_service_invite_line.dart';
 part 'cleona_service_bulk.dart';
 part 'cleona_service_stream.dart';
 part 'cleona_service_transfer.dart';
@@ -299,6 +379,7 @@ part 'cleona_service_reconcile_source.dart';
 part 'cleona_service_catch_up.dart';
 part 'cleona_service_catch_up_source.dart';
 part 'cleona_service_group_gate.dart';
+part 'cleona_service_role_wait.dart';
 part 'cleona_service_channel_reactions.dart';
 part 'cleona_service_channel_pairs.dart';
 part 'cleona_service_channel_list.dart';
@@ -309,15 +390,21 @@ part 'cleona_service_shared_key.dart';
 part 'cleona_service_shared_key_keys.dart';
 part 'cleona_service_shared_key_post.dart';
 part 'cleona_service_shared_key_take.dart';
+part 'cleona_service_shared_key_read.dart';
+part 'cleona_service_shared_key_evidence.dart';
 part 'cleona_service_pair_tag.dart';
 part 'cleona_service_missed_call.dart';
 part 'cleona_service_own_ring.dart';
 part 'cleona_service_shared_settings.dart';
+part 'cleona_service_reaction_notify.dart';
 part 'cleona_service_identity_set.dart';
 part 'cleona_service_key_package.dart';
 part 'cleona_service_co_sign.dart';
 part 'cleona_service_lock_out.dart';
 part 'cleona_service_reconcile.dart';
+part 'cleona_service_distress_answer.dart';
+part 'cleona_service_distress.dart';
+part 'cleona_service_distress_return.dart';
 
 // `AppFrameDispatchOutcome` STOOD HERE — REMOVED ON 2026-09-03.
 //
@@ -356,8 +443,10 @@ part 'cleona_service_reconcile.dart';
 /// What a peer last told us about **its own** video in a call (§10.6, V1.12).
 ///
 /// Immutable on purpose. It is a report about the far side, never a lever on
-/// the near side: holding one of these must not change what this device sends
-/// (I12).
+/// the near side: holding one of these must not change what this device
+/// captures or announces (I12). The one thing it changes is where our frames
+/// go: none to a peer that reports `notSupported`, i.e. has no decoder
+/// (owner S449 E-6, `CallService.peerVideoPathChanged`).
 class PeerCallMediaState {
   const PeerCallMediaState({
     required this.callIdHex,
@@ -602,6 +691,29 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// Minimum spacing (ms) between two notifications for the same conversation.
   static const int _notificationDebounceMs = 2000;
 
+  /// The reaction notification of each conversation (§22.8, S437 E-4): every
+  /// reaction to an own message not yet seen, oldest first, keyed by
+  /// [ReactionNotificationLine.keyOf]. In memory only
+  /// (`cleona_service_reaction_notify.dart`).
+  final Map<String, LinkedHashMap<String, ReactionNotificationLine>>
+      _reactionLines = {};
+
+  /// Conversations whose reaction notification was removed since the start
+  /// — after a restart the list above is empty while a notification may
+  /// still stand, so the first opening removes it once in any case.
+  final Set<String> _reactionClearedSinceStart = {};
+
+  /// Receiver of every change of a conversation's reaction notification
+  /// (set by the Flutter app on Android and iOS, by the daemon on the
+  /// desktop). Title and text go to the platform's notification service and
+  /// nowhere else.
+  void Function(ReactionNotificationUpdate update)? onReactionNotification;
+
+  /// Probe: how often the read on the own line (§14.7 Type 5) was decided
+  /// to go out — it leaves only with a second own device.
+  @visibleForTesting
+  int twinReadMarksSent = 0;
+
   /// L3, the first collection after a start (§22.8 "Bundling rule", D-124):
   /// while it runs, every message that passes the other gates is counted
   /// instead of notified; when it ends ([endFirstCollection]) ONE batch
@@ -651,9 +763,6 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   late final ChannelModerationService _moderation;
   @override
   ModerationConfig get moderationConfig => _moderation.moderationConfig;
-  set moderationConfig(ModerationConfig value) {
-    _moderation.moderationConfig = value;
-  }
 
   /// Voice transcription service (whisper.cpp).
   VoiceTranscriptionService? _voiceTranscription;
@@ -767,8 +876,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
   /// The running lane 3 transfers and their last progress (§22.5.1),
   /// bounded in `cleona_service_bulk.dart`.
-  final Map<String, ({TransferPhase phase, int percent})> _transferProgressMap =
-      {};
+  final Map<String, TransferProgress> _transferProgressMap = {};
 
   /// Announced lane 3 objects of this identity: hex tag -> entry (the
   /// memory image of the store area `kBulkIncomingArea`).
@@ -787,6 +895,34 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// them.
   Duration streamRequestWait = const Duration(seconds: 60);
   Duration streamRequestWaitPlaced = const Duration(minutes: 20);
+
+  /// S437 N-10 (`cleona_service_image_again.dart`): how long a recipient
+  /// shows a file as asked for again before it offers the tap once more,
+  /// when no holder list and no abort came — the window of
+  /// [streamRequestWaitPlaced] (the request may wait in a post box), plus
+  /// the time the sender needs to place the asked stripes at `R_bulk`
+  /// (§9.4). An application limit of §9.3: no clock asks — when it passes,
+  /// the file fails a second time, which sends its one `MT_MEDIA_ABORT`
+  /// like every final failure. A holder list that comes later is still
+  /// collected. A probe may shorten it; nothing else sets it.
+  Duration askAgainWait = const Duration(minutes: 20);
+
+  /// Starts the one-shot limit of [askAgainWait] — a plain [Timer]. A probe
+  /// takes the callback instead and fires it when IT wants (after the
+  /// holder list, or without an answer), so no test races the placement.
+  @visibleForTesting
+  void Function(Duration limit, void Function() onLimit) askAgainLimitStart =
+      _askAgainLimitTimer;
+
+  static void _askAgainLimitTimer(Duration limit, void Function() onLimit) {
+    Timer(limit, onLimit);
+  }
+
+  /// Probe only: the sender leaves every `MT_MEDIA_REQUEST` unanswered, as
+  /// a 4.2.9 sender does with a second one — so a probe can reach the
+  /// recipient's limit of [askAgainWait].
+  @visibleForTesting
+  bool askAgainSilentForTesting = false;
 
   /// Lane 2 candidates in place of `MailboxStream.streamCandidates` — for
   /// probes on loopback, where no neighbour has evidenced reachability
@@ -874,8 +1010,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   final LinkedHashSet<String> _fileOrderAsked = LinkedHashSet<String>();
 
   @override
-  ({TransferPhase phase, int percent})? mediaTransferProgressOf(
-          String messageId) =>
+  TransferProgress? mediaTransferProgressOf(String messageId) =>
       _transferProgressMap[messageId];
 
   /// Android: post a system notification for incoming messages (set by Flutter app).
@@ -958,6 +1093,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
   // Calendar (§23) — protocol layer delegated to CalendarProtocolService
   late final CalendarProtocolService _calendarProto;
+  // §18.1.5 — the calendar copy at contacts.
+  late final CalendarCopyService _calendarCopy;
   @override
   CalendarManager get calendarManager => _calendarProto.calendarManager;
   late CalendarSyncService calendarSyncService;
@@ -1175,33 +1312,40 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   String? _groupWaitingApplying;
   bool _groupWaitingRefused = false;
   bool _groupWaitingAgain = false;
+  // D-152 (§16.2.2 "A frame can arrive before the role it needs"): whether
+  // the waiting row in hand waits for a role (not for its invitation),
+  // `cleona_service_role_wait.dart`.
+  bool _groupWaitingRowHeld = false;
+  // D-152: the frame whose delivery-layer receipt is held back while it is
+  // handled (only that frame may be left untaken at the bound), and the
+  // frame that was left untaken.
+  HarvestEvent? _roleReceiptHeldEvent;
+  HarvestEvent? _roleNotTakenEvent;
+  // D-152: the frame in hand is a copy another own device mirrored (§14.7)
+  // — it never counts against the bound.
+  HarvestEvent? _roleOwnCopyEvent;
+  // D-152: delivery identifiers (hex) whose receipt `_receiptLater` held
+  // back (value: whether the piece was collected from a post box), and
+  // those of them the application did not take. Both are emptied within
+  // the handling of the one inbound they name.
+  final Map<String, bool> _roleReceiptsHeld = {};
+  final Set<String> _roleNotTakenIds = {};
   Timer? _keyRotationTimer;
   Timer? _expiryTimer;
   // Save throttle of the receipt-suppressed set (§8.1 finding 1): the
   // expiry tick writes it only every second tick, as before S403.
   int _suppressedReceiptSaveCounter = 0;
-  // ── §27.9 NAT wizard: only the SETTING remains ────────────────────
+  // ── §25.9 callability assistant ("NAT wizard") ───────────────────────
   //
-  // `NatWizardTrigger? _natWizardTrigger` stood here until 01.09.2026
-  // (S360). The class was deleted with `lib/core/service/nat_wizard_trigger.dart`,
-  // namely for two independent reasons:
-  //
-  //  1. Its trigger condition was `stats.directConnections == 0 &&
-  //     stats.activePeerCount > 0` — two numbers that have been
-  //     constantly 0 since the CUT. The condition could NEVER become true; the
-  //     wizard has not fired by itself a single time since 31.08.
-  //  2. It no longer had any constructor caller in `lib/` at all.
-  //     The only producer was its own smoke test — a test that IS the
-  //     only use of its subject measures nothing about the
-  //     application.
-  //
-  // The SETTING stays (line below): `dismissNatWizard`,
-  // `requestNatWizard` and the two test hooks write it, and the
-  // user expects a "never again" to survive a restart. The
-  // wizard is thus user-driven — tap on the connection icon —
-  // and that is the only path that manages without the dropped numbers.
-  // Unix-ms until which the NAT wizard is suppressed. 0 = never dismissed.
-  // Persisted in nat_wizard_settings.json alongside the profile.
+  // The old trigger (`NatWizardTrigger`, a 1-minute clock on numbers that
+  // were constantly 0 since the CUT) was deleted in S360. Since S440 F13
+  // (D-121 G2-1 C, owner E-3/E-4 variant d) the assistant offers itself again
+  // — without a clock: decided when the router's answer at start or network
+  // change has ended (`_natOfferAttach`, rule in
+  // `cleona_service_nat_offer.dart`), held until a surface takes it.
+  // Unix-ms until which the offer is suppressed ("later" 7 days, "never"):
+  // 0 = never dismissed. Device-wide in the device database
+  // (`cleona_service_pure.dart`).
   int _natWizardDismissedUntilMs = 0;
   // Own profile picture (base64 JPEG, max 64KB)
   String? _profilePictureBase64;
@@ -1309,13 +1453,6 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// [DeviceSetAnnouncementOps._nextDeviceSetSeq]).
   int _deviceSetSeq = 0;
 
-  Uint8List? _previousMailboxPrimary;
-  DateTime? _previousMailboxPrimarySetAt;
-  /// S366: "the stored state of the mailbox transition is authoritative".
-  /// Carries the data-loss latch in `_saveMailboxTransition` — without
-  /// it a failed load would be indistinguishable from an expired transition.
-  bool _mailboxTransitionLoaded = false;
-  static const _mailboxTransitionDays = 7;
 
   // ── E-7 lockout transition (v4_1 §14.4/§24.4.3) ──────────────────────
   //
@@ -1342,19 +1479,6 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// for the last contact" (S408 F-4; until then 14 days of v4_1).
   static const _lockoutDeadlineDays = 7;
 
-  // ── §5.8 One-Shot-Outbox ─────────────────────────────────────────────
-  // Messages that could NOT be placed into L3 (Erasure + S&F) because the
-  // sender had 0 connectivity at send time.  Each entry holds the serialized
-  // canonical NetworkPacket bytes plus routing metadata so the edge-triggered
-  // flush (_flushOutbox) can retry the single L3 placement attempt exactly once.
-  //
-  // IMPORTANT: This is NOT a retry queue. There is NO timer, NO periodic flush.
-  // The flush fires exactly once, edge-triggered by onNetworkChanged (= the
-  // first time the sender gets a network interface back after being offline).
-  // If the flush itself still finds 0 DHT peers (which is possible in the
-  // split-second before Kademlia finds neighbours), the entry stays until the
-  // NEXT onNetworkChanged edge — guaranteeing liveness without polling.
-  //
   // S368: here stood `_outbox` (Map<String, _OutboxEntry>) and
   // `_outboxLoaded` — the V3 outbox. Fallen, because it had EXACTLY ONE
   // write access and that stood in its own load path: the book
@@ -1422,12 +1546,27 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   @visibleForTesting
   Map<String, int>? groupListBytes;
 
+  /// Test hook (D-152): how many resync requests a frame that waits for its
+  /// role asked (`_roleResyncOnce`) — one per observed epoch.
+  @visibleForTesting
+  int roleResyncsAsked = 0;
+
   // ── §16.2.5 groups and channels on the shared key (S407 channel step 2,
   //    `cleona_service_shared_key*.dart`) ─────────────────────────────────
   final Map<String, SharedKeyState> _sharedKeys = {};
   final Map<String, (int, int)> _capabilities = {};
   bool _sharedKeysLoaded = false;
   final Set<String> _skCollecting = {};
+
+  /// The public channels this identity reads whose last collection found no
+  /// fixed neighbour to relay it (`CollectEnd.noRelay`, §8.1, §16.2.5 step
+  /// 4) — the chat shows that new posts cannot be collected right now. Only
+  /// in memory: the next collection (an edge, never a clock) sets it anew.
+  final Set<String> _skCannotCollect = {};
+
+  @override
+  bool channelCannotCollect(String channelIdHex) =>
+      _skCannotCollect.contains(channelIdHex);
 
   /// A collection asked for while one of the same group or channel runs:
   /// one more run after it, with every object asked for meanwhile
@@ -1466,6 +1605,33 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// second request for the same group or channel meets a running one.
   @visibleForTesting
   Future<void> Function(String gid)? sharedKeyCollectHeld;
+
+  /// A probe's stand-in for the verdicts this device holds (§16.4
+  /// "Verdict"): whether a public channel a reader collects is tombstoned
+  /// now. `null`: the moderation desk decides.
+  @visibleForTesting
+  bool Function(String channelIdHex)? sharedKeyTombstoned;
+
+  /// §16.4 (S446 K8c): the evidence posts collected for a drawn request,
+  /// keyed `<case id hex>/<round>` → reference → post. Memory only — the
+  /// juror reads them, nothing is stored as a message.
+  final Map<String, Map<String, JuryEvidencePost>> _skEvidence = {};
+
+  /// §16.4, D-151 (4): of a drawn request (same key), the evidence posts
+  /// with an image → the entry hash of the inline object the post names and
+  /// the reading material it opened under. No image bytes — those are
+  /// loaded each time the request opens and only handed out.
+  final Map<String,
+          Map<String, ({String object, DirectoryReadingMaterial material})>>
+      _skEvidenceImages = {};
+
+  /// Entries keepers handed out for jury requests (evidence) and for the
+  /// posting frequency — the latter must stay 0 (§16.6 "Content
+  /// blindness"). Read by probes.
+  @visibleForTesting
+  int evidenceEntriesFetched = 0;
+  @visibleForTesting
+  int frequencyEntriesFetched = 0;
 
   // §5.5b First-CR ACK gate: after sendToDevice, wait 15s for a
   // DELIVERY_RECEIPT before firing FIRST_CR_STORE to seed peers.
@@ -1516,6 +1682,18 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     // Init moderation sub-service
     _moderation = ChannelModerationService(this);
     _moderation.onJuryRequestReceived = (req) => onJuryRequestReceived?.call(req);
+    // S444 K5: the device's moderation desk, read when needed (the hub
+    // needs the device database).
+    _moderation.hubOf = () => systemChannelHub;
+    // S444 K6: the reading material of an own directory entry (§16.3).
+    _moderation.sharedKeyOf = (id) => _sk(id);
+    // S446 K8b: a reader joins a public channel by the reading material of
+    // its held directory entry and collects (§16.3, §16.2.5 step 4).
+    _moderation.readFrom = (id, entry) => _skJoinRead(id, entry);
+    _moderation.channelAdd = (c) => _channels[c.channelIdHex] = c;
+    // S446 K8c: a report names a post by the SHA-256 of its sealed entry
+    // (§16.4 "Reports").
+    _moderation.evidenceReference = (id, messageId) => _skEvidenceRef(id, messageId);
 
     // Init call service (call/group-call managers, audio/video engine)
     _calls = CallService(this, notificationSound: notificationSound, log: _log);
@@ -1550,6 +1728,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     _calls.onCallUnavailable =
         (reason, diagnostic) => onCallUnavailable?.call(reason, diagnostic);
     _calls.onOwnVideoStateChanged = _announceOwnVideoState;
+    _calls.onOwnGroupVideoStateChanged = _announceOwnGroupVideoState;
     _calls.onIncomingGroupCall = (info) => onIncomingGroupCall?.call(info);
     _calls.onGroupCallStarted = (info) => onGroupCallStarted?.call(info);
     _calls.onGroupCallEnded = (info) {
@@ -1691,8 +1870,11 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     // back (catastrophic data loss on every restart). It now runs right after
     // _loadConversations(), mirroring _loadGroups/_loadChannels above.
 
-    // Load moderation state
+    // Load moderation state, then link this identity to the device's
+    // moderation desk (S444 K5): its pseudonym, its drawn requests, its
+    // registration at the desk's edges (§16.3, §16.5).
     _moderation.loadModeration();
+    _moderation.attachDesk();
 
     // Load calendar (§23)
     final calMgr = CalendarManager(
@@ -1706,6 +1888,11 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     _calendarProto.onCalendarRsvpReceived = (e, s, st) => onCalendarRsvpReceived?.call(e, s, st);
     _calendarProto.onCalendarEventUpdated = (e) => onCalendarEventUpdated?.call(e);
     _calendarProto.init();
+    _calendarCopy = CalendarCopyService(this, calMgr, capabilitiesOf: (hex) {
+      _skLoadAll();
+      return _capabilities[hex] ?? (0, 0);
+    });
+    _calendarCopy.init();
 
     // Load external calendar sync (§23.8 — CalDAV + Google)
     calendarSyncService = CalendarSyncService(
@@ -1797,7 +1984,6 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     // §21.2: the parking compartment (`localOutbox`). It is drained when the
     // mailbox attaches (`_myceliumParkedHandedOver`), NOT on this start.
     loadLocalOutbox();
-    _loadMailboxTransition();
     _membershipResendRows(); // S408 P19: the app's queue is gone, its rows go
     _rotationWindowRows(); // S408 P23: the V4.1 old pair lines are gone
     _channelReactionRoundsLoad(); // §16.2.4: a pending round keeps its time
@@ -1910,7 +2096,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     // two system channels (bug log, feature requests, §9.5) thus have
     // no distribution any more. Locally written reports stay local.
     _channelIndex.prune();
-    _moderation.startModerationTimer();
+    // S443 B12: the periodic moderation timer fell with the 3.x push jury —
+    // §16.4 counts every period from the age of the object that starts it,
+    // "no timer actor needed".
 
     // System channel eviction (§9.5.5)
     _systemChannelEvictionTimer = Timer.periodic(
@@ -2949,6 +3137,13 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
             msg.mediaState == MediaDownloadState.downloading)) {
       _mediaFail(msg, FailureReason.holdersGone,
           'no lane 2/3 entry to collect from — a file is never sent again');
+    } else if (msg != null && msg.requestAgain) {
+      // S437 N-10: the offer outlived its entry — a tap can ask for nothing.
+      _log.warn('[E2E media-accept-send] msgId=${messageId.substring(0, 8)}: '
+          'request again without an entry — the offer goes');
+      msg.requestAgain = false;
+      persistMessage(conversationId, msg);
+      onStateChanged?.call();
     } else {
       _log.warn('[E2E media-accept-send] nothing to collect: msg='
           '${msg != null ? "exists state=${msg.mediaState.name}" : "MISSING"}');
@@ -3018,8 +3213,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       case proto.MessageType.MT_CALENDAR_RSVP:
       case proto.MessageType.MT_CALENDAR_UPDATE:
       case proto.MessageType.MT_CALENDAR_DELETE:
-      case proto.MessageType.MT_FREE_BUSY_REQUEST:
-      case proto.MessageType.MT_FREE_BUSY_RESPONSE:
+      case proto.MessageType.MT_CALENDAR_COPY_WRITE:
+      case proto.MessageType.MT_CALENDAR_COPY_DELETE:
       case proto.MessageType.MT_POLL_CREATE:
       case proto.MessageType.MT_POLL_VOTE:
       case proto.MessageType.MT_POLL_VOTE_ANONYMOUS:
@@ -4338,6 +4533,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// Broadcast a config update to all group members (pairwise KEM).
   void _broadcastGroupConfigUpdate(GroupInfo group, ChatConfig config) {
     final configPayload = _groupConfigBytes(group, config);
+    // §16.2.2 (D-152): a setting carries the sender's epoch and hash.
+    final roster = _roleRoster(group.groupIdHex);
     for (final member in group.members.values) {
       if (member.nodeIdHex == identity.userIdHex) continue;
       _detachedSend('MT_CHAT_CONFIG_UPDATE', sendToUser(
@@ -4345,6 +4542,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         messageType: proto.MessageType.MT_CHAT_CONFIG_UPDATE,
         payload: configPayload,
         groupId: hexToBytes(group.groupIdHex),
+        groupMembershipEpoch: roster.epoch,
+        groupMembershipHash: roster.hash,
       ));
     }
     _log.info('Broadcast config update for "${group.name}" to ${group.members.length - 1} members');
@@ -4377,6 +4576,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// Broadcast a config update to all channel members (pairwise KEM).
   void _broadcastChannelConfigUpdate(ChannelInfo channel, ChatConfig config) {
     final configPayload = _channelConfigBytes(channel.channelIdHex, config);
+    // §16.2.2 (D-152): a setting carries the sender's epoch and hash.
+    final roster = _roleRoster(channel.channelIdHex);
     for (final member in channel.members.values) {
       if (member.nodeIdHex == identity.userIdHex) continue;
       _detachedSend('MT_CHAT_CONFIG_UPDATE', sendToUser(
@@ -4384,6 +4585,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         messageType: proto.MessageType.MT_CHAT_CONFIG_UPDATE,
         payload: configPayload,
         groupId: hexToBytes(channel.channelIdHex),
+        groupMembershipEpoch: roster.epoch,
+        groupMembershipHash: roster.hash,
       ));
     }
     _log.info('Broadcast config update for channel "${channel.name}" to ${channel.members.length - 1} members');
@@ -4540,6 +4743,11 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         'by ${contact.displayName} and revoked');
   }
 
+  /// §15.3 (S449 G-4): whether an acceptance of [nodeIdHex] is held until
+  /// the invitation list is reconciled (the `a:` row, [_inviteLineHeld]).
+  @override
+  bool contactAcceptHeld(String nodeIdHex) => _inviteLineHeld(nodeIdHex);
+
   /// Accept a pending (or re-) contact request.
   @override
   Future<bool> acceptContactRequest(String nodeIdHex) async {
@@ -4556,12 +4764,22 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     // Only the acceptance teaches the mailbox the way to the requester
     // (`Mailbox.requestAccepted`), and only it ends his joining.
     // Hence before the CONTACT_REQUEST_RESPONSE. `false` means mycelium could
-    // no longer accept (single-use invitation consumed in the meantime) — then
-    // the contact stays as it is, instead of sending a response to someone
-    // the mailbox does not know.
+    // no longer accept (single-use invitation consumed or revoked in the
+    // meantime) — then the contact stays as it is, instead of sending a
+    // response to someone the mailbox does not know. Or the acceptance is
+    // held while the invitation list is reconciled (§15.3, S449 G-4): the
+    // request is not used up, it waits and is accepted when the answer list
+    // arrives (`_inviteLineRelease`); until then the contact stays `pending`.
     if (_myceliumRequestDecide(contact, accept: true) == false) {
+      if (_inviteLineHeld(nodeIdHex)) {
+        _log.info('acceptContactRequest ${nodeIdHex.substring(0, 8)}: held '
+            'until the invitation list is reconciled (§15.3) — the request '
+            'waits and is accepted when the answer arrives; nothing sent yet');
+        return false;
+      }
       _log.warn('acceptContactRequest ${nodeIdHex.substring(0, 8)}: mycelium '
-          'did not accept the request (invitation consumed) — nothing sent');
+          'did not accept the request (invitation consumed or revoked) — '
+          'nothing sent');
       return false;
     }
 
@@ -4691,6 +4909,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     _saveConversations();
     onStateChanged?.call();
     _log.event('CONTACT DELETED ${nodeIdHex.substring(0, 8)} (source=$source)');
+    // §18.1.5: a deleted contact holds no copy any more — a holder of the
+    // full copy is replaced, its Free/Busy copy here goes.
+    unawaited(_calendarCopy.reconcile());
 
     // Twin-Sync (§26)
     _sendTwinSync(proto.TwinSyncType.CONTACT_DELETED, Uint8List.fromList(utf8.encode(nodeIdHex)));
@@ -4989,6 +5210,11 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     // receipt goes out.
     final stampedRead = _stampIncomingRead(conv, DateTime.now());
 
+    // §22.8 "A reaction" (S437 E-4 K-5): opening removes the reaction
+    // notification, here and — through Type 5 below, which then goes also
+    // when only reactions were not yet seen — on the other own devices.
+    final hadReactions = _reactionNotificationsClear(conversationId);
+
     final hadUnread = conv.unreadCount > 0 || stampedRead;
     if (conv.unreadCount > 0) {
       conv.unreadCount = 0;
@@ -5026,6 +5252,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         _saveConversations();
         onStateChanged?.call();
       }
+      if (hadReactions) _twinReadMarkSend(conversationId);
       return;
     }
 
@@ -5068,11 +5295,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       onStateChanged?.call();
     }
 
-    if (sentReceipts) {
-      _sendTwinSync(proto.TwinSyncType.TWIN_READ_RECEIPT, Uint8List.fromList(utf8.encode(jsonEncode({
-        'conversationId': conversationId,
-      }))));
-    }
+    if (sentReceipts || hadReactions) _twinReadMarkSend(conversationId);
   }
 
   @override
@@ -5219,6 +5442,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
   @override
   void updateNotificationSettings(NotificationSettings settings) {
+    // §14.7 Type 8 (S437 E-4 K-4): the switch "reaction notifications" is
+    // held on every own device.
+    _sharedReactionNotifyCheck(settings);
     unawaited(notificationSound.updateSettings(settings));
   }
 
@@ -5292,11 +5518,24 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
   @override
   Future<Set<String>?> sharedKeyServe(String groupIdHex,
-          proto.MessageType messageType, Uint8List payload) =>
-      _skServe(groupIdHex,
-          type: messageType,
-          payload: payload,
-          messageId: SodiumFFI().randomBytes(16));
+      proto.MessageType messageType, Uint8List payload) {
+    // §16.2.2 (D-152): a poll change by an admin carries epoch and hash.
+    final roster = messageType == proto.MessageType.MT_POLL_UPDATE
+        ? _roleRoster(groupIdHex)
+        : (epoch: null, hash: null);
+    return _skServe(groupIdHex,
+        type: messageType,
+        payload: payload,
+        messageId: SodiumFFI().randomBytes(16),
+        epoch: roster.epoch,
+        hash: roster.hash);
+  }
+  @override
+  ({int? epoch, Uint8List? hash}) roleRoster(String entityIdHex) =>
+      _roleRoster(entityIdHex);
+  @override
+  void roleRefused(String entityIdHex, HarvestEvent event) =>
+      _roleRefused(entityIdHex, event, gate: true);
   @override
   Future<void> sendEncryptedPayload(
     Uint8List recipientUserId,
@@ -5935,6 +6174,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
     final roleBytes = Uint8List.fromList(roleUpdate.writeToBuffer());
     final entityIdBytes = hexToBytes(entityIdHex);
+    // §16.2.2 (D-152): a change of role carries the sender's epoch and hash.
+    final roster = _roleRoster(entityIdHex);
     for (final entry in members.entries) {
       final mHex = entry.key;
       if (mHex == identity.userIdHex) continue;
@@ -5943,8 +6184,74 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         messageType: proto.MessageType.MT_CHANNEL_ROLE_UPDATE,
         payload: roleBytes,
         groupId: entityIdBytes,
+        groupMembershipEpoch: roster.epoch,
+        groupMembershipHash: roster.hash,
       ));
     }
+  }
+
+  /// §16.3 "Directory" (S444 E-27, F-51 a): an admin of a public channel
+  /// tells the owner its publisher pseudonym, once per appointment, so that
+  /// the entry names "the publisher pseudonyms of its admins". Runs on an
+  /// event only — a role change received, the full channel update, the
+  /// over-18 switch — never on a clock (CLAUDE.md rule 5). Without "over 18"
+  /// there is no publisher pseudonym and nothing goes; the switch sends it
+  /// later. A channel in which this identity is no admin (any more) forgets
+  /// what it sent, so that a later appointment sends again. A 4.2.8/4.2.9
+  /// owner discards the type as unknown; no capability bit names reading it
+  /// (the notice of §16.2.5 reaches public channels since S446 K8b, for
+  /// [kCapPublicChannel]).
+  void _channelAdminPseudonymsDue() {
+    final me = identity.userIdHex;
+    final dir = _moderation.directory;
+    final p = identity.isAdult ? _moderation.rolePseudonym : null;
+    for (final c in _channels.values) {
+      if (!c.isPublic) continue;
+      final id = c.channelIdHex;
+      final owner = c.ownerNodeIdHex;
+      final admin =
+          c.members[me]?.role == 'admin' && owner.isNotEmpty && owner != me;
+      final sent = dir.adminSentOf(id);
+      if (!admin) {
+        if (sent != null) dir.adminSentMark(id, null);
+        continue;
+      }
+      if (p == null) continue;
+      final value = '$owner/${bytesToHex(p.publicKey)}';
+      if (sent == value) continue;
+      final msg = proto.ChannelAdminPseudonym()
+        ..channelId = hexToBytes(id)
+        ..pseudonym = p.publicKey;
+      _detachedSend('MT_CHANNEL_ADMIN_PSEUDONYM', sendToUser(
+        recipientUserId: hexToBytes(owner),
+        messageType: proto.MessageType.MT_CHANNEL_ADMIN_PSEUDONYM,
+        payload: Uint8List.fromList(msg.writeToBuffer()),
+        groupId: hexToBytes(id),
+      ));
+      dir.adminSentMark(id, value);
+      _log.info('moderation: admin pseudonym for ${id.substring(0, 16)} '
+          'sent to the owner');
+    }
+  }
+
+  /// §16.3 "Directory" (S444 E-27): the owner takes an admin's publisher
+  /// pseudonym ([PublicChannelDirectory.adminTake] checks that the sender is
+  /// admin in this own public channel); the entry renews at the next edge.
+  void _handleChannelAdminPseudonym(HarvestEvent event) {
+    final proto.ChannelAdminPseudonym msg;
+    try {
+      msg = proto.ChannelAdminPseudonym.fromBuffer(event.payload);
+    } catch (e) {
+      _log.warn('MT_CHANNEL_ADMIN_PSEUDONYM parse failed: $e');
+      return;
+    }
+    final channel = _channels[bytesToHex(Uint8List.fromList(msg.channelId))];
+    if (channel == null) {
+      _log.debug('MT_CHANNEL_ADMIN_PSEUDONYM: channel not held');
+      return;
+    }
+    _moderation.directory.adminTake(channel, identity.userIdHex,
+        event.senderUserId.hex, Uint8List.fromList(msg.pseudonym));
   }
 
   /// GM-1 (§9.1.4): canonical membership hash.
@@ -6130,9 +6437,13 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     String? description,
     String? pictureBase64,
   }) async {
-    final sodium = SodiumFFI();
-    final channelId = sodium.randomBytes(32);
-    final channelIdHex = bytesToHex(channelId);
+    // §16.3 (S444 K6, N-9 a): a public channel's identifier is
+    // Hash(CreatorPubKey); it needs an effective publisher registration that
+    // names the channel's language, and a free name.
+    final channelIdHex = isPublic
+        ? _moderation.directory.create(name: name, language: language)
+        : bytesToHex(SodiumFFI().randomBytes(32));
+    if (channelIdHex == null) return null;
 
     // Build member list (self as owner + selected contacts as subscribers)
     final members = <String, ChannelMemberInfo>{};
@@ -6222,21 +6533,13 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       _sendTwinChannelJoined(channel);
     }
 
-    // Publish to DHT channel index if public
+    // §16.3 (S444 K6): a public channel's posts are those of a channel on
+    // the shared key, and its directory entry publishes the reading
+    // material — the first generation is drawn now, then the entry is
+    // deposited over the moderation desk.
     if (isPublic) {
-      _channelIndex.upsert(ChannelIndexEntry(
-        channelIdHex: channelIdHex,
-        name: name,
-        language: language,
-        category: category,
-        isAdult: isAdult,
-        description: description,
-        subscriberCount: members.length,
-        ownerNodeIdHex: identity.userIdHex,
-        createdAt: channel.createdAt,
-      ));
-      // S366: `upsert` writes its ONE row itself. The `save()` that formerly
-      // stood here would now have rewritten the whole index.
+      if (!sharedKeyOff) await _skNewGeneration(channelIdHex);
+      _moderation.directory.publish(channel, _sk(channelIdHex));
     }
 
     // §16.2.1: a private channel created with 17 members or more starts on
@@ -6746,25 +7049,11 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   Future<bool> publishChannelToIndex(String channelIdHex) async {
     final channel = _channels[channelIdHex];
     if (channel == null || !channel.isPublic) return false;
-    if (channel.ownerNodeIdHex != identity.userIdHex) return false;
-
-    _channelIndex.upsert(ChannelIndexEntry(
-      channelIdHex: channelIdHex,
-      name: channel.name,
-      language: channel.language,
-      category: channel.category,
-      isAdult: channel.isAdult,
-      description: channel.description,
-      subscriberCount: channel.members.length,
-      badBadgeLevel: channel.badBadgeLevel,
-      badBadgeSince: channel.badBadgeSince,
-      correctionSubmitted: channel.correctionSubmitted,
-      ownerNodeIdHex: channel.ownerNodeIdHex,
-      createdAt: channel.createdAt,
-    ));
-    // S366: `upsert` writes its ONE row itself.
-    _log.info('Published channel "${channel.name}" to index');
-    return true;
+    // S444 K6: the directory entry of the moderation channel (§16.3) —
+    // deposited, or renewed when something it carries changed; nothing
+    // goes out for an unchanged entry. Only a device holding the channel
+    // key publishes (a channel created before has none, N-9 a).
+    return _moderation.directory.publish(channel, _sk(channelIdHex));
   }
 
   // ── Moderation (delegated to ChannelModerationService) ─────────
@@ -6773,10 +7062,28 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   Future<ChannelReportOutcome> reportChannel(String channelIdHex, int category, List<String> evidencePostIds, {String? description}) =>
       _moderation.reportChannel(channelIdHex, category, evidencePostIds, description: description);
   @override
-  Future<bool> reportPost(String channelIdHex, String postId, int category, {String? description}) =>
+  Future<ChannelReportOutcome> reportPost(String channelIdHex, String postId, int category, {String? description}) =>
       _moderation.reportPost(channelIdHex, postId, category, description: description);
   @override
   List<JuryRequest> get pendingJuryRequests => _moderation.pendingJuryRequestsList;
+  @override
+  List<JuryRequest> openJuryRequests() => _moderation.openJuryRequests();
+  @override
+  Future<JuryVoteOutcome> castJuryVote(
+          String juryId, int round, JuryVoteResult choice) async =>
+      _moderation.castJuryVote(juryId, round, choice);
+  @override
+  Future<List<JuryEvidencePost>> juryEvidence(String juryId, int round) =>
+      _skJuryEvidence(juryId, round);
+  @override
+  Future<List<int>?> channelPostingFrequency(String channelIdHex) =>
+      _skPostingFrequency(channelIdHex);
+  @override
+  Future<ObjectionOutcome> fileObjection(String channelIdHex) async =>
+      _moderation.fileObjection(channelIdHex);
+  @override
+  Future<String?> publicChannelRefusal(String name, String language) async =>
+      _moderation.publicChannelRefusal(name, language);
   @override
   Future<Map<String, dynamic>> getChannelModerationInfo(
           String channelIdHex) async =>
@@ -6791,11 +7098,18 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   Future<bool> contestCsamHide(String channelIdHex) =>
       _moderation.contestCsamHide(channelIdHex);
   @override
-  Future<bool> submitJuryVote(String juryId, String reportId, int vote, {String? reason}) =>
-      _moderation.submitJuryVote(juryId, reportId, vote, reason: reason);
-  @override
   Future<bool> joinPublicChannel(String channelIdHex) =>
       _moderation.joinPublicChannel(channelIdHex);
+  @override
+  Future<ModerationRegistrationInfo> moderationRegistrationInfo() async {
+    // The role pseudonym (§16.5, B2) looked up in this device's moderation
+    // holdings — built and fed in by the moderation service (S444 K5) when
+    // "over 18" is switched on.
+    final p = _moderation.rolePseudonym;
+    if (p == null) return ModerationRegistrationInfo.none;
+    return ownRegistrationInfo(systemChannelHub.moderation, p.publicKey,
+        DateTime.now().toUtc());
+  }
 
   // ── End moderation delegation ─────────────────────────────────
   /// Check if caller has permission for channel action.
@@ -7492,9 +7806,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   // The four refusal stubs of the fallen `GuardianService` (setup,
   // trigger, confirm, `isGuardianSetUp`) and their IPC commands are gone:
   // D-17 "No social recovery: no guardians, no split secret" (§13.8). What
-  // remains is the settings tile's honest display of an old deposit, which
-  // measures directly with `LegacyGuardianDeposit.probe`
-  // (`lib/core/recovery/legacy_guardian_state.dart`, owner question U-6).
+  // remains is the settings tile's notice of that limit (its check for an
+  // old deposit fell in S438, inventory W3 C7).
 
   // ── Calls (delegated to CallService) ──────────────────────────────
 
@@ -7571,6 +7884,14 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   Future<void> leaveGroupCall() => _calls.leaveGroupCall();
 
   Future<void> rejoinGroupCall() => _calls.rejoinGroupCall();
+
+  /// Own video on/off in the running group call (owner S442 E-22). Only on
+  /// the in-process service: the desktop daemon has no video path (§17.5),
+  /// so `GroupCallInfo.ownVideoAvailable` is false there and the GUI offers
+  /// no button.
+  Future<void> toggleGroupVideo() => _calls.toggleGroupVideo();
+
+  bool get isGroupVideoSending => _calls.isGroupVideoSending;
 
   // The four accessors below buffer on a plain field instead of delegating
   // straight to `_calls` because `_calls` is `late` and only assigned inside
@@ -8449,7 +8770,13 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// identity, held on every own device
   /// (`cleona_service_shared_settings.dart`).
   @override
-  bool setIsAdult(bool adult) => _sharedIsAdultSet(adult);
+  bool setIsAdult(bool adult) {
+    final ok = _sharedIsAdultSet(adult);
+    // §16.3 (S444 E-27): with "over 18" the publisher pseudonym exists — an
+    // admin of a public channel that could not send it yet sends it now.
+    if (ok && adult) _channelAdminPseudonymsDue();
+    return ok;
+  }
 
   /// §15.10, §16.5, §14.7 Type 8 (D-72): the opt-in "evaluate channel
   /// reports" of this identity, held on every own device.
@@ -9215,6 +9542,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   void _notifyDevicesChanged() {
     // The own-device line follows the device set (§14.7, D-37).
     _myceliumOwnLineSync();
+    _pairRenewalSettle(); // §4.3 "Within 4.2": a waiting renewal may go now
     try {
       onDevicesUpdated?.call();
     } catch (e) {
@@ -9371,12 +9699,18 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// §14.6.3 (S422) — class members for the interface; the bodies live in
   /// `cleona_service_reconcile.dart`.
   @override
-  Map<String, dynamic> get reconcileView =>
-      {'running': reconcileRunning, 'offers': reconcileOffers};
+  Map<String, dynamic> get reconcileView => {
+        'running': reconcileRunning,
+        // Per chat the older history held elsewhere, shown at its top: on
+        // another own device (§14.6.3), or after a recovery at a contact or
+        // the members of a group (§13.5.2, S445).
+        'olderHistory': [...olderHistoryOnOwnDevices, ...olderHistoryAtContacts],
+      };
 
   @override
   Future<bool> reconcileFetchHistoryOf(String conversationId) async =>
-      reconcileFetchHistory(conversationId);
+      reconcileFetchHistory(conversationId) ||
+      olderHistoryFetchFromContacts(conversationId);
 
   @override
   Future<bool> reconcileFetchAttachmentsOf(String conversationId) async =>
@@ -9462,11 +9796,19 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
             'not started here');
         continue;
       }
-      await s.coSignStart(
+      // S449 R-6: only a round that really started counts — `coSignStart`
+      // refuses (and logs why) e.g. when the set names no device signing key
+      // for a remaining device (§14.9.1); the caller then gets `false`.
+      // S449 C-1: `false` also means "the round waits for the other
+      // devices" (§14.8) — a round of THIS roundId that stands open counts
+      // as started; `true` is the quorum met at once.
+      final done = await s.coSignStart(
           lockOutDeviceId: there,
           reason: KeyPackageReason.lockout,
           roundId: roundId);
-      started++;
+      if (done || s.coSignRound?.roundId == bytesToHex(roundId)) {
+        started++;
+      }
     }
     _log.info('§14.4 lock-out of ${deviceId.substring(0, 8)} '
         '(${device.deviceName}): round ${bytesToHex(roundId).substring(0, 8)} '
@@ -10018,6 +10360,28 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     final parked = myceliumMailbox;
     statsCollector.noteParkedLost(
         parked == null ? 0 : mycelium.MailboxParked(parked).parkedLost);
+    // §25.9 (S447 B-2/B-5/B-7): what the own router answered, read off the
+    // host's router mapping and interfaces — no packet (§25.10).
+    final router = statsHost?.network.router;
+    final mapping = router?.current;
+    statsCollector.noteRouter(router == null
+        ? null
+        : routerReportFrom(
+            switchOn: mapping?.active ??
+                (router.allowed?.call() == false ? false : null),
+            ipv4State: mapping?.mapper.state,
+            ipv4Granted: router.ipv4Proven,
+            ipv6Granted: router.ipv6Proven,
+            upnpStatus: mapping?.mapper.upnpStatus,
+            pcpStatus: mapping?.mapper.pcpStatus,
+            pinhole: pinholeOutcomeOf(mapping?.pinhole),
+            routerOutside: mapping?.mapper.externalIp,
+            carrierOutside: mapping?.carrierOutside,
+            routerAddress: mapping?.mapper.routerAddress,
+            routerInfo: mapping?.mapper.upnpRouterInfoJson,
+            interfaces: mycelium.interfaces,
+            defaultRouteInterface: defaultRouteInterfaceNow(),
+          ));
     return statsCollector.collect(
       isRunning: isRunning,
       profileDir: profileDir,
@@ -10096,20 +10460,80 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       _natWizardDismissedUntilMs = nowMs + durationSeconds * 1000;
     }
+    NatWizardOffer.drop(); // §25.9: "later"/"never" voids a held offer
     _saveNatWizardSettings();
     _log.info('NAT-Wizard dismissed until $_natWizardDismissedUntilMs '
         '(durationSeconds=$durationSeconds)');
   }
 
-  /// Test-only (E2E gui-53): fire [onNatWizardTriggered] directly, bypassing
-  /// the 10-min uptime gate, network checks and dismissed-flag from §27.9.1.
-  /// The GUI-side `_natWizardShown` latch in `home_screen.dart` still applies,
-  /// so a second force-trigger after the dialog has been shown (and not reset)
-  /// is a no-op — tests rely on that to verify the dismiss path.
+  /// Test-only (E2E gui-53): holds an offer without the rule of §25.9
+  /// (the laboratory nodes are reachable from outside) and fires
+  /// [onNatWizardTriggered]. The GUI-side `_natWizardShown` latch in
+  /// `home_screen.dart` still applies, so a second force-trigger after the
+  /// dialog has been shown (and not reset) is a no-op — tests rely on that to
+  /// verify the dismiss path.
   @override
   void testForceNatWizardTrigger() {
     _log.info('NAT-Wizard: test-force trigger (E2E gui-53)');
+    NatWizardOffer.forceForTest();
     onNatWizardTriggered?.call();
+  }
+
+  /// §25.9 (S440 F13): the surface takes the held offer — `true` once per
+  /// offer, on whichever identity's service it asks (the offer is per device).
+  @override
+  Future<bool> takeNatWizardOffer() async => NatWizardOffer.take();
+
+  /// The hosts whose router answer is already wired ([_natOfferAttach]).
+  static final Expando<bool> _natOfferWired = Expando('nat-offer');
+
+  /// §25.9 (S440 F13, variant d): hangs the decision on the end of the
+  /// router's answer at start and network change (`HostRouter.onAnswered`)
+  /// — once per host, whichever identity attaches first. No clock, no packet.
+  void _natOfferAttach(mycelium.Mailbox p) {
+    final host = p.host;
+    if (_natOfferWired[host] == true) return;
+    _natOfferWired[host] = true;
+    final router = host.network.router;
+    final before = router.onAnswered;
+    router.onAnswered = (type) {
+      before?.call(type);
+      _natOfferEvaluate(p, type);
+    };
+  }
+
+  void _natOfferEvaluate(mycelium.Mailbox p, InternetAddressType answered) {
+    if (NatWizardOffer.offeredThisStart) return;
+    final host = p.host;
+    final net = host.network;
+    final router = net.router;
+    _loadNatWizardSettings(); // device-wide; another identity may have dismissed
+    final mobile = Platform.isAndroid || Platform.isIOS;
+    final facts = NatOfferFacts(
+      reachableEvidenced:
+          reachableEvidenced(host.node, (f) => bulkFamilyOpen(net, f)),
+      ipv4: net.openCheck.stateOf(InternetAddressType.IPv4),
+      ipv6: net.openCheck.stateOf(InternetAddressType.IPv6),
+      ipv4Answered: router.answered(InternetAddressType.IPv4),
+      ipv6Answered: router.answered(InternetAddressType.IPv6),
+      ipv4Granted: router.ipv4Proven,
+      ipv6Granted: router.ipv6Proven,
+      checkRunning: net.openCheck.running(InternetAddressType.IPv4) ||
+          net.openCheck.running(InternetAddressType.IPv6),
+      routerSwitchOn: router.current?.active ?? false,
+      metered: NetworkKind.instance.metered ?? mobile,
+      dismissedUntilMs: _natWizardDismissedUntilMs,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    final verdict = NatWizardOffer.consider(facts);
+    _log.info('NAT wizard offer after the router answer for ${answered.name}: '
+        '${verdict.name} (§25.9; IPv4=${facts.ipv4.name} IPv6=${facts.ipv6.name})');
+    if (verdict != NatOfferVerdict.offer) return;
+    // Every identity's surface may be the connected one; the first that
+    // takes it shows the dialog (`takeNatWizardOffer`).
+    for (final s in servicesOnHost(host, this)) {
+      s.onNatWizardTriggered?.call();
+    }
   }
 
   /// User-initiated trigger via icon-tap in home_screen. Differs from the
@@ -10122,9 +10546,12 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// re-open it via the icon. See home_screen.dart wiring.
   @override
   void requestNatWizard() {
+    // §25.9 (S440 F13, owner E-3 "6c"): opening by hand — network
+    // statistics or the switch "router mapping" — lifts "later"/"never".
     _natWizardDismissedUntilMs = 0;
+    NatWizardOffer.drop(); // the user opens it now; a held offer is spent
     _saveNatWizardSettings();
-    _log.info('NAT-Wizard: user-requested trigger (icon tap)');
+    _log.info('NAT-Wizard: opened by the user (§25.9)');
     onNatWizardUserRequested?.call();
   }
 
@@ -10161,11 +10588,20 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     }
     _log.info('NAT wizard recheck: the router is asked again '
         '(UPnP/IGD + NAT-PMP/PCP, §7.3)');
+    // §25.9/§8.1 (D-156): the press also runs the first open check once
+    // more for every family not already evidenced open — a forward set by
+    // hand is found although the router reports nothing about it. Only on
+    // this press; a family checked within the last minute runs none.
+    final byHand = host.network.openCheck.byHand().then((checked) {
+      _log.info('NAT wizard recheck: open check by hand for '
+          '${checked.isEmpty ? "no family" : checked.map((t) => t.name).join(", ")} (§8.1)');
+    });
     try {
       await host.network.router.edge().timeout(const Duration(seconds: 30));
     } on TimeoutException {
       _log.info('NAT wizard recheck: the router has not answered within 30 s');
     }
+    await byHand;
     final open = host.network.router.proven ||
         host.network.openCheck.isOpen(InternetAddressType.IPv4) ||
         host.network.openCheck.isOpen(InternetAddressType.IPv6) ||
@@ -10485,6 +10921,22 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     //    every remaining own device gets it in its key package (Type 16),
     //    placed in the OLD line and awaited — BEFORE the keys change.
     final link = identity.rotationLinkTo(k.ed25519Pk, k.mlDsaPk);
+    // 3a. D-161 (§4.3 "Renewal of the pair secret", §4.5.4, §13.6, §14.4):
+    //     every Emergency Key Rotation, lock-out and completion of a recovery
+    //     draws a renewal root — never from the seed or a key. It renews the
+    //     pair secrets only while every remaining own device has sent a Type
+    //     15 (§4.3 "Within 4.2", `_pairRenewalAllowed`); then it rides in each
+    //     key package. Otherwise it waits (`_pairRenewalSettle`).
+    final renewalRoot = newRenewalRoot();
+    final renews = _pairRenewalAllowed(only: packagesOnlyTo);
+    // 3b. §14.3 "At lock-out", §14.7 Type 16 (U-39, P9a/P9b): the raised
+    //     prekey round is drawn HERE, before the packages, so that the packet
+    //     to every device that has sent a Type 15 carries the round this
+    //     device takes below — every remaining device holds the same one.
+    final runningBox = myceliumMailbox;
+    final prekeyRound = runningBox == null
+        ? null
+        : prekeyRoundNext(runningBox.prekeys.store.round());
     if (_devices.values.any((d) => !d.isThisDevice)) {
       final (placed, missing) = await _keyPackagesPlace(DeviceKeyPackage(
         reason: reason,
@@ -10503,7 +10955,10 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
               d.deviceId
         ],
         atMs: DateTime.now().millisecondsSinceEpoch,
-      ));
+        // §14.7 Type 16: the root with the number of its rotation.
+        renewalRoot: renews ? renewalRoot : null,
+        renewalNumber: identity.rotationChain.length + 1,
+      ), prekeyRound: prekeyRound);
       _log.info('§14.4: $placed key package(s) placed, $missing device(s) '
           'without known KEM keys');
     }
@@ -10524,6 +10979,13 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       newMlKemPk: k.mlKemPk,
       newMlKemSk: k.mlKemSk,
     );
+    identity.renewalRootKeep(renewalRoot,
+        number: identity.rotationChain.length, pending: !renews);
+    if (!renews) {
+      _log.info('§4.3: the pair secrets are NOT renewed at this rotation — '
+          'not every remaining own device has sent a Type 15 (§4.3 "Within '
+          '4.2"); the root waits until it has');
+    }
 
     // 4a. THE RUNNING MAILBOX TAKES THE ROTATION OVER (S398, proposal A
     //     §2.9 step 4). Until S398 nothing was said to it: it kept signing
@@ -10537,7 +10999,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     if (box != null) {
       try {
         mycelium.MailboxRotation(box).identityRotate(postBoxFrom(identity),
-            askPreviousDayValues: askPreviousDayValues);
+            askPreviousDayValues: askPreviousDayValues,
+            renewalRoot: renews ? renewalRoot : null, // D-161, §4.3
+            prekeyRound: identical(box, runningBox) ? prekeyRound : null);
       } catch (e) {
         _log.error('rotateIdentityKeys: the running mailbox did not take the '
             'rotation over ($e) — it takes the new keys at the next start');
@@ -10638,6 +11102,56 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     return true;
   }
 
+  /// The routine-rotation body verifies under [ed25519Pk]: Ed25519 over
+  /// `newX25519Pk ‖ newMlKemPk ‖ rotationTimestamp ‖ mode` as 4.2.8, 4.2.9
+  /// and this build sign it (`_performKeyRotation`).
+  bool _kemRotationBodyHolds(proto.KeyRotation rotation, Uint8List ed25519Pk) {
+    final dataToVerify = (proto.KeyRotation()
+          ..newX25519Pk = rotation.newX25519Pk
+          ..newMlKemPk = rotation.newMlKemPk
+          ..rotationTimestamp = rotation.rotationTimestamp
+          ..mode = rotation.mode)
+        .writeToBuffer();
+    return SodiumFFI().verifyEd25519(
+      dataToVerify,
+      Uint8List.fromList(rotation.signature),
+      ed25519Pk,
+    );
+  }
+
+  /// THE SEAM for §4.5.4 "Within 4.2", exception (a) (D-161, S448 G-A).
+  ///
+  /// mycelium no longer takes the KEM part and `state` of a TAGGED envelope
+  /// (§4.4.3 "The tag proves the message, never a key"); 4.2.8 and 4.2.9 —
+  /// and this build until the sender side signs (G-B) — announce the routine
+  /// rotation exactly so: tagged, the new keys in a body signed with Ed25519
+  /// alone. Only the application reads that body. Where it verifies under
+  /// the Ed25519 key held for the contact and names exactly the KEM part of
+  /// the envelope's sender address [from], mycelium is told to take [from]
+  /// (`MailboxInbound.keyChangeVouched` — refused there for a contact that
+  /// has shown the bit for signed key changes). An Emergency Key Rotation is
+  /// not vouched here: its chain carries it (exception b, `anchor_book.dart`).
+  /// Without it a receiver would keep sealing against the previous
+  /// generation and lose the contact after its second rotation (14 days).
+  void _kemRotationVouch(mycelium.Mailbox p, ContactInfo contact,
+      List<int> payload, mycelium.Address from) {
+    final ed = contact.ed25519Pk;
+    if (ed == null) return;
+    try {
+      final b = proto.KeyRotationBroadcast.fromBuffer(payload);
+      if (isEmergencyKeyRotationBody(b)) return;
+      final r = proto.KeyRotation.fromBuffer(payload);
+      if (!_kemRotationBodyHolds(r, ed)) return;
+      final taken = mycelium.MailboxInbound(p).keyChangeVouched(from,
+          Uint8List.fromList(r.newX25519Pk), Uint8List.fromList(r.newMlKemPk));
+      _log.info('KEY_ROTATION from ${bytesToHex(contact.nodeId).substring(0, 8)}: '
+          'tagged, body verifies under the held Ed25519 key — delivery '
+          'address ${taken ? 'taken' : 'not taken'} (§4.5.4 "Within 4.2" a)');
+    } catch (e) {
+      _log.warn('KEY_ROTATION vouch: body unreadable ($e) — address kept');
+    }
+  }
+
   /// Handle incoming KEY_ROTATION from a contact.
   /// Periodic KEM-only key rotation (§7.4 Variant a). [payload] is the
   /// already-decrypted+authenticated `KeyRotation` proto bytes (V3 inner
@@ -10653,17 +11167,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
       // Verify signature (signed with sender's ed25519 key)
       if (contact.ed25519Pk != null) {
-        final dataToVerify = (proto.KeyRotation()
-              ..newX25519Pk = rotation.newX25519Pk
-              ..newMlKemPk = rotation.newMlKemPk
-              ..rotationTimestamp = rotation.rotationTimestamp
-              ..mode = rotation.mode)
-            .writeToBuffer();
-        final valid = SodiumFFI().verifyEd25519(
-          dataToVerify,
-          Uint8List.fromList(rotation.signature),
-          contact.ed25519Pk!,
-        );
+        final valid = _kemRotationBodyHolds(rotation, contact.ed25519Pk!);
         if (!valid) {
           _log.warn('KEY_ROTATION signature invalid from ${senderHex.substring(0, 8)}');
           return;
@@ -11094,6 +11598,10 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       if (conv == null) return;
       // §21.5.3: read on an own device is read — the deadline starts here too.
       if (_stampIncomingRead(conv, DateTime.now())) _saveConversations();
+      // §22.8 "A reaction" (S437 E-4 K-5): read on an own device removes the
+      // reaction notification here too — before the unread check, because a
+      // reaction counts as no unread item.
+      _reactionNotificationsClear(conversationId);
       if (conv.unreadCount == 0) return;
       conv.unreadCount = 0;
       // Bug #U3+#U15: twin-device read must also update the Android launcher
@@ -11140,6 +11648,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
             'transcriptionLanguage',
             'isAdult',
             'reviewEnabled',
+            'reactionNotify',
             'callsAllowed',
           }.contains)) {
         _log.warn('Twin SETTINGS_CHANGED: no shared setting among '
@@ -11476,9 +11985,20 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   @override
   Future<void> sendCalendarDelete(String eventIdHex) =>
       _calendarProto.sendCalendarDelete(eventIdHex);
+  // §18.1.5 — the calendar copy at contacts.
   @override
-  Future<String> sendFreeBusyRequest(String contactNodeIdHex, int queryStart, int queryEnd) =>
-      _calendarProto.sendFreeBusyRequest(contactNodeIdHex, queryStart, queryEnd);
+  bool isFreeBusyReleased(String contactNodeIdHex) =>
+      _calendarCopy.isReleased(contactNodeIdHex);
+  @override
+  Future<void> setFreeBusyRelease(String contactNodeIdHex, bool released) =>
+      _calendarCopy.setRelease(contactNodeIdHex, released);
+  @override
+  Future<PeerFreeBusy?> peerFreeBusy(
+          String contactNodeIdHex, int rangeStart, int rangeEnd) async =>
+      _calendarCopy.peerFreeBusy(contactNodeIdHex, rangeStart, rangeEnd);
+  @override
+  Future<void> setFreeBusySettings(FreeBusySettings settings) =>
+      _calendarCopy.setSettings(settings);
 
   // ── Polls (§24) — forwarded to PollService ────────────────────────
 
@@ -11815,6 +12335,13 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     _binaryHttpServer = null;
     _binaryGcTimer?.cancel();
     _binaryGcTimer = null;
+    // S449 P-UPD-NACH-LOESCHUNG: a self-seed in its write step ends first —
+    // it sees `_disposed` after the copy and stores nothing — so the host
+    // deletes a wiped profile only after it (`_identityFernDeleted`:
+    // `removeIdentity`, then the directory). One still hashing in its
+    // isolate is not waited for; it sees `_disposed` and writes nothing.
+    final seeding = _selfSeedWriteField[this];
+    if (seeding != null) await seeding;
     _binaryUpdateManager?.dispose();
     _binaryUpdateManager = null;
     _inviteLinkService?.dispose();
@@ -12043,14 +12570,12 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   ///   3. **Withdraw** — until S408-P23 `armV41InviteLines` forgot the
   ///      V4.1 pseudo counterpart here (fallen with `lib/core/tagline/`).
   ///
-  /// **What this call does NOT achieve, and that stands here instead of a
-  /// claim:** §14.7 lists `INVITE_LIST` as twin-sync type 14 of 17,
-  /// "carries the revocation of an invitation, which is therefore not a
-  /// purely local act". This propagation is as little wired here as in
-  /// the existing [_consumeSingleUseInvitation], which also calls
-  /// `revoke` with the default value `multiDevice: false`. The revocation
-  /// thus takes effect locally at once and on a second device only after
-  /// its next sync. That is an open item, not a silent one.
+  /// **Not on the own line:** §14.7 Type 14 `INVITE_LIST` carries the
+  /// invitation list of the 4.2 invitation card (§15.2) — revoked through
+  /// [revokeInvitationCard] / [revokeAllInvitationCards] and placed by
+  /// `cleona_service_invite_line.dart` (S449 G-4). This ledger is the
+  /// earlier one (`K_inv(i)` from the seed); its revocation stays local,
+  /// like [_consumeSingleUseInvitation].
   @override
   Future<bool> revokeInvitation(int index, {DateTime? now}) async {
     final InviteLedger book;
@@ -12113,8 +12638,16 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
           nowUnixSeconds: DateTime.now().millisecondsSinceEpoch ~/ 1000));
 
   @override
-  Future<StandingInvitationsResult> standingInvitations() async =>
-      _cardStanding();
+  Future<StandingInvitationsResult> standingInvitations() async {
+    final r = _cardStanding();
+    final items = r.items;
+    if (items == null) return r;
+    // §15.3 "partially revoked" (§14.7 Type 14, S449 G-4).
+    return StandingInvitationsResult(items,
+        notConnected: r.notConnected,
+        closedFaceToFace: r.closedFaceToFace,
+        revokedSyncing: _inviteRevokedSyncing());
+  }
 
   @override
   Future<InvitationRevokeOutcome> revokeInvitationCard(
@@ -12362,6 +12895,10 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       contactSeed: seed.toUri(),
       binaryHashes: hashes,
       binarySignatures: sigs,
+      // S437 (owner S437 E-4 "n2 b, aber nicht bei NFC/QR"): the post-quantum
+      // signatures travel as `mq=` — this link leaves the device as text
+      // only (`share_cleona_dialog.dart`: shown, copied, shared).
+      binarySignaturesPq: manifest.binarySignaturesPq,
       version: manifest.version,
       fallbackUrl: manifest.downloadUrl,
       // v4_2 §26.6.3: `z=` stays in the link — the browser assemblers of
@@ -12370,17 +12907,15 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       binarySizes: manifest.binarySizes,
     );
 
-    return link.toUrl();
+    return link.toUrl(carrier: InviteLinkCarrier.text);
   }
 
+  /// Measures [binaryPath] in an isolate (read-only, S449); the caller
+  /// stores it with [storeSeededBinary].
   static Future<SeedFileResult?> _runSeedIsolate(String binaryPath,
-      String profileDir, String platform, String version,
       {String? expectedHash}) {
     return Isolate.run(() => _selfSeedInIsolate(
       binaryPath: binaryPath,
-      profileDir: profileDir,
-      platform: platform,
-      version: version,
       expectedHash: expectedHash,
     ));
   }
@@ -12520,23 +13055,36 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
   @override
   UserDevicesView get userDevices => userDevicesBuild;
+
+  /// §14.6.1 step 4: the user dismissed the joined-device notice of
+  /// [deviceIdHex] — for every identity of this device.
   @override
-  Future<bool> enrolmentWindowOpen() => enrolOpenAll();
-  @override
-  Future<bool> enrolmentWindowCancel() => enrolCancelAll();
-  @override
-  Future<bool> enrolmentDecide(String requestIdHex, bool accept) =>
-      enrolDecide(requestIdHex, accept);
+  Future<bool> enrolmentJoinedSeen(String deviceIdHex) async =>
+      enrolJoinedSeen(deviceIdHex);
   @override
   Future<bool> enrolmentRecoverNow() => enrolRecover();
-  @override
-  Future<bool> enrolmentRecoveryFinish() => enrolRecoveryFinish();
   @override
   Future<bool> enrolmentRetiredSeen() async => enrolRetiredSeen();
   @override
   Future<bool> identityRunNameIndex(int index) => identityRunName(index);
   @override
   Future<bool> identityRunEnd() async => identityRunClose();
+
+  // The distress call (§13.4, `cleona_service_distress_return.dart`).
+  @override
+  DistressView get distressView => distressViewBuild;
+  @override
+  Future<bool> distressTakeBack(List<String>? contactHexes) =>
+      distressTakeBackRun(contactHexes);
+  @override
+  Future<bool> distressAnswer(String callHex, bool confirm) async => confirm
+      ? distressAnswerConfirm(callHex)
+      : distressAnswerDecline(callHex);
+  @override
+  Future<bool> distressOwnWarningSeen() async => distressOwnSeen();
+  @override
+  Future<bool> distressAddBack(String groupHex, String contactHex, bool send) =>
+      distressAddBackRun(groupHex, contactHex, send: send);
 
   /// Restored contacts waiting for their first envelope (B-1 E7-b): UserID
   /// hex → `s_AB` and fixed neighbours from the bundle. Persisted with the
@@ -12547,10 +13095,6 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
   /// When a found bundle was taken over in this run — for the status line.
   DateTime? _recoveryTaken;
-
-  /// The completion of a recovery that is running (§13.6,
-  /// `cleona_service_recovery_end.dart`) — one at a time.
-  Future<bool>? _recoveryCompleting;
 
   /// The former fixed neighbours of a taken-over bundle and when it was
   /// taken over: every collection edge asks them until each restored
@@ -12827,10 +13371,6 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// this state as inadmissible: "Behind a record loaded from disk there
   /// is no outbox line and therefore nothing that would ever move it on;
   /// it would stand on a promise that cannot come true."
-  ///
-  /// NOT the V3 `_outbox` next to it: that carries serialised
-  /// `NetworkPacket` bytes and since the CUT is only read and written
-  /// so that an old profile is not silently overwritten.
   final LocalOutbox localOutbox = LocalOutbox();
 
   /// From the WIRE identifier of a leg to the message it displays.
@@ -12999,7 +13539,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   /// goes out without the caller doing anything more — handed to the
   /// mailbox (also when it is `resting` there for lack of a way), waiting in
   /// its line behind a file (§9.4), or parked in the outbound compartment
-  /// because no mailbox is attached yet (§21.2; handed over at the attach).
+  /// because no mailbox is attached yet (§21.2; handed over at the attach)
+  /// or because its recipient is a restored contact that waits for its
+  /// anchor (§9.3, §13.2.1; handed over at the anchor).
   /// `false` if NOTHING was taken over and nothing ever will be: no keys, no
   /// contact and no group pair, a deleted contact, no complete address, the
   /// mailbox refused, a kind that is never parked. Only on `false` may a
@@ -13029,7 +13571,6 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     // are at the seam (`service_context.dart`) and at the setting site
     // (`V41Node.placeSecure`).
     bool management = false,
-    List<SendLeg>? outLegs,
     // NO KEY OVERRIDES (B-3, S398, E6; v4_2 §22.5.1): a co-member who is not
     // a contact is reached as a group pair (§4.3), found by the UserID.
     // NO `speedForThisFrame` ANY MORE (S389). The parameter carried the
@@ -13059,6 +13600,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         groupMembershipHash = r.$2;
       }
     }
+    // §16.2.5 (D-161): the capability notice goes to a contact or group pair
+    // before the first delivery after its content changed — an event, no clock.
+    await _capabilityNoticeFirst(recipientUserId, messageType, groupId);
     // 0. NOTHING OVERTAKES A FILE (§9.4, D-34, S398-W5). A message written by
     //    the user to a leg on which a file is still not completely in the
     //    network waits here, persisted, and goes later in writing order.
@@ -13144,6 +13688,10 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         postId: postId,
       );
     }
+    // §9.3 (S449): set when the recipient is a restored contact that waits
+    // for its anchor — the message goes into the parking compartment below
+    // instead of to the mailbox, which holds no address for it yet.
+    var waitsForAnchor = false;
     // B-3 (§4.3, §22.5.1): without a contact record the recipient is a
     // group pair or nobody — the mailbox decides by the UserID; no KEM copy
     // of the app is involved (and there are no key overrides any more).
@@ -13195,7 +13743,20 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       } else {
         _log.warn('sendToUser: no KEM pubkeys for ${recipientHex.length >= 8 ? recipientHex.substring(0, 8) : recipientHex} '
             '(contact=${contact != null}, x25519=${contact?.x25519Pk != null}, mlKem=${contact?.mlKemPk != null})');
-        return false;
+        // §15.1 (S436 E-9): a restored contact without keys — ask it once.
+        _recoveryBundleAskOnce(recipientHex);
+        // §9.3 (S449): a restored contact that waits for its anchor holds no
+        // address yet (§13.2.1) — the message rests instead of failing. It
+        // waits in the parking compartment and goes to the mailbox when the
+        // contact is anchored (`_recoveryAnchor`); at the start edge and at
+        // the anchor it is closed `failed` once it has rested longer than
+        // 14 days (`_myceliumParkedHandedOver`). Not a file (§9.4 keeps its
+        // own rule), not a call signal, not an ephemeral message.
+        if (contact == null ||
+            !_recoveryRestsForAnchor(recipientHex, messageType)) {
+          return false;
+        }
+        waitsForAnchor = true;
       }
     }
 
@@ -13216,7 +13777,10 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
           targetDeviceId: targetDeviceId,
         );
       }
-      return viaMailbox();
+      // A message to a restored contact that waits for its anchor parks
+      // below instead (§9.3, `waitsForAnchor` above): the mailbox has no
+      // address for it.
+      if (!waitsForAnchor) return viaMailbox();
     }
 
     // ── WITHOUT A MAILBOX: PARK OR REFUSE ─────────────────────────────
@@ -13286,13 +13850,16 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       final parkedId = (messageId != null && messageId.isNotEmpty)
           ? messageId
           : SodiumFFI().randomBytes(16);
+      final waitFor = waitsForAnchor
+          ? 'the restored contact waits for its anchor'
+          : 'no mailbox attached';
       // The compartment keeps ONE frame per identifier (`LocalOutbox.add` is
       // idempotent). An edit or a deletion carries the identifier of its
       // message; while that message — or an earlier edit of it — is still
       // parked, this frame is NOT taken in, and the answer says so.
       if (localOutbox.lookup(_hexOf(parkedId)) != null) {
         _log.warn('sendToUser: ${messageType.name} to '
-            '${_hexShort(recipientUserId)} — no mailbox attached, and a frame '
+            '${_hexShort(recipientUserId)} — $waitFor, and a frame '
             'under the identifier ${_hexOf(parkedId).substring(0, 8)} is '
             'parked already. Not taken over.');
         if (l3Result != null && l3Result.isNotEmpty) l3Result[0] = false;
@@ -13327,11 +13894,16 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         management: management,
       ));
       saveLocalOutbox();
-      _log.warn('sendToUser: ${messageType.name} to '
-          '${_hexShort(recipientUserId)} — no mailbox attached yet. Put '
-          'into the parking compartment (§21.2), handed to the mailbox at '
-          'the attach. Until S363 it was discarded here; a cold-start '
-          'rotation was thus gone for seven days.');
+      _log.warn(waitsForAnchor
+          ? 'sendToUser: ${messageType.name} to '
+              '${_hexShort(recipientUserId)} — the restored contact waits '
+              'for its anchor (§13.2.1). Put into the parking compartment, '
+              'handed to the mailbox at the anchor; it rests (§9.3).'
+          : 'sendToUser: ${messageType.name} to '
+              '${_hexShort(recipientUserId)} — no mailbox attached yet. Put '
+              'into the parking compartment (§21.2), handed to the mailbox at '
+              'the attach. Until S363 it was discarded here; a cold-start '
+              'rotation was thus gone for seven days.');
       if (l3Result != null && l3Result.isNotEmpty) l3Result[0] = false;
       // PARKED IS TAKEN OVER (S401): created, not yet sent — `resting`
       // (§9.1) —, handed to the mailbox at the attach
@@ -13464,7 +14036,10 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 
     if (!group.members.containsKey(senderHex)) {
       _log.warn('GM-2: group post from non-member ${senderHex.substring(0, 8)} '
-          'in "${group.name}" — dropped');
+          'in "${group.name}" — refused');
+      // §16.2.2 (D-152): a member of a newer state than this device holds
+      // — its post waits for that state; otherwise it is discarded.
+      _roleRefused(groupIdHex, event);
       return null;
     }
 
@@ -13947,6 +14522,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       // the own reaction path: the call used to stand in the INNER `if` and
       // thus only covered the case in which the emoji set became empty.
       _reactionPersonSet(conversationId, msg, senderHex, emoji, reaction.remove);
+      // §22.8 "A reaction" (S437 E-4): a contact's reaction to an own
+      // message notifies — also a mirrored one (§14.7 Type 18).
+      _reactionNotify(conversationId, msg, senderHex, emoji, reaction.remove);
       // §16.2.4: an author's reaction enters the owner's next totals too.
       if (!mirrored &&
           _groupReactsViaOwner(conversationId) &&
@@ -14383,7 +14961,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       if (senderMember == null || (senderMember.role != 'owner' && senderMember.role != 'admin')) {
         _log.warn('GM-1: GROUP_INVITE update from non-admin ${senderHex.substring(0, 8)} '
             'for "${oldGroup.name}" — rejected');
-        _groupAuthorityRefused(groupIdHex);
+        // §16.2.2 (D-152): the invitation names its epoch in its content.
+        _roleRefused(groupIdHex, event,
+            named: invite.membershipEpoch.toInt(), gate: true);
         return;
       }
 
@@ -14616,6 +15196,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     _addSystemMessage(groupIdHex, '$memberName left the group',
         type: UiMessageType.groupLeave, isGroup: true);
     _log.info('$memberName left group "${group.name}"');
+    // §16.2.2 (D-152): a new owner — what waits for a role is tried again.
+    if (wasOwner) _groupWaitingApply(groupIdHex);
   }
   // GROUP_KEY_UPDATE: no shared group key in pairwise-KEM model (§9.1).
   void _handleGroupKeyUpdate(HarvestEvent event) {}
@@ -14638,11 +15220,17 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       return;
     }
 
-    // Verify sender is owner or admin (post permission)
+    // Verify sender is owner or admin (post permission) — in a public
+    // channel the post names the channel itself as its sender (§16.3
+    // "Posting"); only the shared key brings such a post, after the check
+    // against the certified author key (`_skTake`).
     final senderMember = channel.members[senderHex];
-    if (senderMember == null || (senderMember.role != 'owner' && senderMember.role != 'admin')) {
+    final asChannel = channel.isPublic && senderHex == channelIdHex;
+    if (!asChannel &&
+        (senderMember == null ||
+            (senderMember.role != 'owner' && senderMember.role != 'admin'))) {
       _log.warn('CHANNEL_POST from unauthorized sender $senderHex');
-      _groupAuthorityRefused(channelIdHex);
+      _roleRefused(channelIdHex, event, gate: true); // §16.2.2 (D-152)
       return;
     }
 
@@ -14727,7 +15315,8 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     _takeWirePreview(msg, tm);
 
     _addMessageToConversation(channelIdHex, msg, isChannel: true);
-    _log.debug('Channel post received in "${channel.name}" from ${senderMember.displayName}');
+    _log.debug('Channel post received in "${channel.name}" from '
+        '${senderMember?.displayName ?? 'the channel'}');
   }
 
   void _handleChannelInvite(HarvestEvent event) {
@@ -14803,7 +15392,15 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
           (senderOldMember.role != 'owner' && senderOldMember.role != 'admin')) {
         _log.warn('GM-4: CHANNEL_INVITE from non-admin ${senderHex.substring(0, 8)} '
             'in "${oldChannel.name}" — rejected');
-        _groupAuthorityRefused(channelIdHex);
+        // §16.2.2 (D-152): the invitation names its epoch in its content —
+        // a short list its own (role) epoch, every other state the
+        // membership epoch; compared as the update below compares it.
+        _roleRefused(channelIdHex, event,
+            named: wireEpoch,
+            held: oldChannel.roleView && shortList
+                ? oldChannel.viewEpoch
+                : oldChannel.membershipEpoch,
+            gate: true);
         return;
       }
 
@@ -14962,6 +15559,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     }
     // §16.2.5: an owner or admin new to this device is owed the notice.
     unawaited(_capabilityNoticesDue());
+    // §16.3 (S444 E-27): the full update may carry the own appointment as
+    // admin of a public channel (or a transfer that made the old owner one).
+    _channelAdminPseudonymsDue();
 
     onStateChanged?.call();
   }
@@ -15022,6 +15622,9 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     _addSystemMessage(channelIdHex, '$memberName left the channel',
         type: UiMessageType.channelLeave, isChannel: true);
     _log.info('$memberName left channel "${channel.name}"');
+    // §16.2.2 (D-152): an owner or admin left — a newer role state; what
+    // waits for a role is tried again.
+    if (wasRole) _groupWaitingApply(channelIdHex);
   }
 
   /// Handle CHANNEL_ROLE_UPDATE (type 73): update member role in channel or group.
@@ -15052,6 +15655,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       final senderMember = channel.members[senderHex];
       if (senderMember == null || senderMember.role != 'owner') {
         _log.warn('CHANNEL_ROLE_UPDATE rejected: $senderHex is not owner in channel $entityIdHex');
+        _roleRefused(entityIdHex, event, gate: true); // §16.2.2 (D-152)
         return;
       }
 
@@ -15085,6 +15689,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       final senderMember = group.members[senderHex];
       if (senderMember == null || senderMember.role != 'owner') {
         _log.warn('CHANNEL_ROLE_UPDATE rejected: $senderHex is not owner in group $entityIdHex');
+        _roleRefused(entityIdHex, event, gate: true); // §16.2.2 (D-152)
         return;
       }
 
@@ -15121,8 +15726,14 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
     } else {
       _log.debug('CHANNEL_ROLE_UPDATE: entity $entityIdHex not found (not a member)');
     }
+    // §16.2.2 (D-152): a newer member state — what waits for a role is
+    // tried again.
+    if (channel != null || group != null) _groupWaitingApply(entityIdHex);
     // §16.2.5: a new owner or admin is owed the capability notice.
     unawaited(_capabilityNoticesDue());
+    // §16.3 (S444 E-27): an admin of a public channel owes the owner its
+    // publisher pseudonym.
+    if (channel != null) _channelAdminPseudonymsDue();
 
     onStateChanged?.call();
   }
@@ -15160,7 +15771,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
             (senderMember.role != 'owner' && senderMember.role != 'admin')) {
           _log.warn('Group config rejected: ${senderHex.substring(0, 8)} is '
               '${senderMember?.role ?? 'no member'}');
-          _groupAuthorityRefused(groupIdHex);
+          _roleRefused(groupIdHex, event, gate: true); // §16.2.2 (D-152)
           return;
         }
         // §16.2.2 (S407 group profile): a change of name, description or
@@ -15195,7 +15806,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
             (senderMember.role != 'owner' && senderMember.role != 'admin')) {
           _log.warn('Channel config rejected: ${senderHex.substring(0, 8)} is '
               '${senderMember?.role ?? 'no member'}');
-          _groupAuthorityRefused(groupIdHex);
+          _roleRefused(groupIdHex, event, gate: true); // §16.2.2 (D-152)
           return;
         }
         if (configMsg.hasProfile() && !channelReceiveAs423) {
@@ -15451,6 +16062,32 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
             final isNew = !_devices.containsKey(announcedHex);
             var learnedKeys = false;
             if (isNew) {
+              // §14.4 (D-109, S451 SR-16): a locked-out device never comes
+              // back — not from a list (Type 23) and not from a late
+              // announcement of its own.
+              final candidate = DeviceRecord(
+                deviceId: announcedHex,
+                deviceName: record.deviceName,
+                platform: _detectPlatformFromProto(record.platform),
+                firstSeen: now,
+                lastSeen: now,
+                deviceNodeIdHex: devNodeIdHex,
+              );
+              if (_lockOutMarked(candidate)) {
+                _log.warn('Device announcement (§14.7 Type 9) from device '
+                    '${announcedHex.substring(0, 8)}: the device was locked '
+                    'out (§14.4) — discarded');
+                break;
+              }
+              // D-109: while a lock-out awaits its quorum the set does not
+              // grow — a device not in the set when it began stays out.
+              if (coSignLockOutBarsDevice(announcedHex)) {
+                _log.info('Device announcement (§14.7 Type 9) from device '
+                    '${announcedHex.substring(0, 8)}: a lock-out awaits its '
+                    'quorum, the device set does not grow (§14.4, D-109) — '
+                    'discarded');
+                break;
+              }
               // Collapse any node-id-keyed bootstrap record for the same
               // physical device into this canonical UUID-keyed one. Pairing
               // creates such records on both sides before either device knows
@@ -15464,16 +16101,13 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
                     !v.isThisDevice &&
                     v.deviceNodeIdHex == devNodeIdHex);
               }
-              _devices[announcedHex] = DeviceRecord(
-                deviceId: announcedHex,
-                deviceName: record.deviceName,
-                platform: _detectPlatformFromProto(record.platform),
-                firstSeen: now,
-                lastSeen: now,
-                deviceNodeIdHex: devNodeIdHex,
-              );
-              _deviceKeysFromProto(record, _devices[announcedHex]!);
+              _devices[announcedHex] = candidate;
+              _deviceKeysFromProto(record, candidate);
               _log.info('New twin device registered: $announcedHex (${record.deviceName})');
+              // §14.6.1 step 4, §14.7 Type 9 (S449): every own device shows
+              // the addition with "Lock out" until its user dismisses it.
+              _enrolJoinedNote(announcedHex, record.deviceName,
+                  _devices[announcedHex]!.platform);
               // §7 (Einleitung): `_devices` is the authorised-device source,
               // so a device that enters it here must reach the manifest too —
               // and immediately, not at the next unrelated device event.
@@ -15574,6 +16208,14 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
           // §14.7 Type 16 (S414) — `cleona_service_key_package.dart`.
           _handleTwinKeyPackage(sync.payload);
           break;
+        case proto.TwinSyncType.PREKEY_STOCK:
+          // §14.7 Type 15 (D-155, U-0 P9b) — `cleona_service_prekey_line.dart`.
+          _handlePrekeyStock(sync.payload, deviceIdHex);
+          break;
+        case proto.TwinSyncType.INVITE_LIST:
+          // §14.7 Type 14, §15.3 (S449 G-4) — `cleona_service_invite_line.dart`.
+          _handleInviteList(sync.payload, deviceIdHex);
+          break;
         case proto.TwinSyncType.IDENTITY_SET:
           // §14.7 Type 23 (S413, D-99) — `cleona_service_identity_set.dart`.
           unawaited(_handleTwinIdentitySet(sync.payload, event.senderDeviceId));
@@ -15585,7 +16227,10 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         default:
           _log.debug('Unhandled TWIN_SYNC type: ${sync.syncType}');
       }
-      _saveDevices(); // Persist dedup IDs
+      // Persist dedup IDs — unless this very frame wiped the identity
+      // (Type 11 naming this device, Type 17): its store is closed for good
+      // and its dedup IDs went with it (S448, as `stop()`, S427-NT-2).
+      if (!identity.storeRetired) _saveDevices();
     } catch (e) {
       _log.error('TWIN_SYNC processing failed: $e');
     }
@@ -15936,7 +16581,12 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   //
   // Invariante I12 runs through the whole block: a received state is a report
   // about the far side. Nothing here may act on the local capture session, and
-  // nothing here may be given a code path that would let it.
+  // nothing here may be given a code path that would let it. One consequence
+  // only (owner S449 E-6): a peer that reports `notSupported` has no video
+  // path and no decoder, so our frames stop going TO it
+  // (`CallService.peerVideoPathChanged`) — our capture, encoder and own
+  // announced state are untouched, and no reason a peer chose ("switched
+  // off") or suffers ("bandwidth", "start failed") changes anything here.
 
   /// Fires whenever a peer's own-video state changes (§10.6).
   ///
@@ -15966,6 +16616,7 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
   void clearCallMediaStates(String callIdHex) {
     _peerCallMediaStates.removeWhere((k, _) => k.startsWith('$callIdHex/'));
     _ownCallMediaSeq.remove(callIdHex);
+    if (_callsReady) _calls.forgetPeersWithoutVideoPath(callIdHex);
   }
 
   /// Builds the `MT_CALL_MEDIA_STATE` payload announcing **our own** video
@@ -16036,6 +16687,62 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
       _log.error('CALL_MEDIA_STATE threw (detached): $e\n$st');
       return false;
     });
+  }
+
+  /// Sends our own video state of the running group call to [recipients]
+  /// (§17.5, S442) — one `CALL_MEDIA_STATE` each, called by
+  /// `CallService.onOwnGroupVideoStateChanged` once per change (and once to
+  /// a participant who joins later).
+  ///
+  /// The same payload and way as the 1:1 [_announceOwnVideoState]: keyed by
+  /// the group call's `call_id`, so the receiver files it under
+  /// (call, sender) like any other state; `CallTransport.sendSignal`, the
+  /// signalling way of §17.2. [recipients] are participants with call
+  /// consent and fellow members that are no contact
+  /// (`CallService._groupVideoStateRecipients`). To the latter the state goes
+  /// over the group pair (S442, owner E-24 "GV-1 a"; §17.2 "To a fellow
+  /// member who is not a contact, the signals of a call in their group go
+  /// over the group pair"): [sendToUser] naming the group of the call — the
+  /// way [GroupCallManager] sends its signals — since a group pair carries
+  /// only what names a group both belong to (§15.7). The receiver admits it
+  /// only from a participant of its running call in that group, for this
+  /// `call_id` (`_groupPairRunningCallAdmits`).
+  void _announceOwnGroupVideoState(GroupCallSession session,
+      List<String> recipients, bool sendingVideo, CallVideoOffReason reason) {
+    final Uint8List payload;
+    try {
+      payload = buildCallMediaStatePayload(
+        callId: session.callId,
+        sendingVideo: sendingVideo,
+        reason: reason,
+      );
+    } catch (e) {
+      _log.error('CALL_MEDIA_STATE (group) build failed: $e');
+      return;
+    }
+    _log.info('CALL_MEDIA_STATE to ${recipients.length} participant(s) in '
+        'group call ${_shortHex(session.callIdHex)}: '
+        'sendingVideo=$sendingVideo'
+        '${sendingVideo ? '' : ', reason=${reason.name}'}');
+    for (final hex in recipients) {
+      final Future<bool> sent = _contacts.containsKey(hex)
+          ? _calls.callTransport.sendSignal(
+              recipientUserId: hexToBytes(hex),
+              type: proto.MessageType.MT_CALL_MEDIA_STATE,
+              payload: payload,
+            )
+          : sendToUser(
+              recipientUserId: hexToBytes(hex),
+              messageType: proto.MessageType.MT_CALL_MEDIA_STATE,
+              payload: payload,
+              groupId: hexToBytes(session.groupIdHex),
+              skipL3: true,
+            );
+      sent.catchError((Object e, StackTrace st) {
+        _log.error('CALL_MEDIA_STATE (group) threw (detached): $e\n$st');
+        return false;
+      });
+    }
   }
 
   static proto.VideoOffReason _toWireVideoOffReason(CallVideoOffReason r) {
@@ -16144,6 +16851,17 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
         '${state.sendingVideo ? '' : ', reason=${state.videoOffReason.name}'} '
         '(seq $seq)');
 
+    // The one state that changes where our frames go (S449 E-6): a peer
+    // without a video path gets none, and gets them again once it says
+    // anything else. Not a lever on our capture — see the block comment.
+    final noVideoPath =
+        state.videoOffReason == CallVideoOffReason.notSupported;
+    if (_callsReady &&
+        noVideoPath !=
+            (previous?.videoOffReason == CallVideoOffReason.notSupported)) {
+      _calls.peerVideoPathChanged(callIdHex, peerHex, noVideoPath: noVideoPath);
+    }
+
     onPeerCallMediaStateChanged?.call(state);
   }
 
@@ -16172,41 +16890,25 @@ class CleonaService implements ICleonaService, ContactSeedDataSource, ServiceCon
 // passed it on to `CleonaNode.sendInfraTo`. Publisher and node are both
 // gone (see the field `_identityPublisher` above, T).
 
-/// §5.8 One-Shot-Outbox entry.
-///
-/// Holds a canonical serialized [NetworkPacket] and the metadata required to
-/// retry the single L3 placement attempt once the sender regains connectivity.
-/// This is NOT a retry queue — the entry is flushed exactly once per
-/// onNetworkChanged edge-trigger and then either removed (L3 placed) or kept
-/// for the next edge (still 0 peers).
 // S368: here stood `class _OutboxEntry` — the record of the V3 outbox with
 // `canonicalPacketB64` (serialised `NetworkPacket` bytes). In the whole
 // tree it was only created by its own `fromJson`.
 
-/// Top-level entry point for [Isolate.run]: stores the binary from disk as
-/// the complete object — entirely off the main thread, with bounded memory.
+/// Top-level entry point for [Isolate.run]: MEASURES the binary on disk —
+/// entirely off the main thread, with bounded memory, and writing nothing.
 ///
-/// The body lives in [seedBinaryFileToStore]
-/// (`lib/core/update/binary_seeder.dart`) since S404: it streams the file
-/// (the old body read it whole and Reed-Solomon-encoded it in memory —
-/// OOM at 515.7 MB peak on a 200 MB APK) and is directly testable; since
-/// S407-UPDATEFRAGMENTE it writes no fragments. Uses raw file I/O instead
-/// of [UpdateBinaryStore] to avoid CLogger's Timer.periodic which is not
-/// sendable across isolate boundaries.
+/// The body lives in [hashBinaryFile] (`lib/core/update/binary_seeder.dart`)
+/// since S404: it streams the file (the old body read it whole and
+/// Reed-Solomon-encoded it in memory — OOM at 515.7 MB peak on a 200 MB APK)
+/// and is directly testable. Since S449 the isolate no longer stores: the
+/// service writes with [storeSeededBinary] after asking whether its store
+/// was retired meanwhile (P-UPD-NACH-LOESCHUNG) — a question an isolate
+/// cannot ask.
 Future<SeedFileResult?> _selfSeedInIsolate({
   required String binaryPath,
-  required String profileDir,
-  required String platform,
-  required String version,
   String? expectedHash,
 }) async {
-  return seedBinaryFileToStore(
-    binaryPath: binaryPath,
-    profileDir: profileDir,
-    platform: platform,
-    version: version,
-    expectedHash: expectedHash,
-  );
+  return hashBinaryFile(binaryPath, expectedHash: expectedHash);
 }
 
 /// §7.5: a rotation-approval request parked on this device while it waits

@@ -28,12 +28,16 @@ class DroppedAddresses {
   /// `address:port` -> when it was removed, oldest first.
   final Map<String, DateTime> _at = {};
 
+  /// S451 OL-1 measurement (§11.8.10): log only, wired by `Node`.
+  void Function(String)? report;
+
   /// [a]:[port] was removed at [when]: its request and repeats stayed
   /// unanswered (§11.3a).
   void dropped(InternetAddress a, int port, DateTime when) {
     final k = _key(a, port);
     _at.remove(k); // re-inserted: it is the newest now
     _at[k] = when;
+    report?.call('removal memory: $k entered (§11.8.10)');
     while (_at.length > atMost) {
       _at.remove(_at.keys.first);
     }
@@ -41,6 +45,9 @@ class DroppedAddresses {
 
   /// When [a]:[port] was removed, or `null` if it is not remembered.
   DateTime? removedAt(InternetAddress a, int port) => _at[_key(a, port)];
+
+  /// For the log (S451 OL-1): whether `address:port` [k] is remembered.
+  String memo(String k) => _at.containsKey(k) ? 'yes' : 'no';
 
   /// True when [a]:[port] was removed and [confirmedAt] says nothing newer
   /// than the removal — such a hint is not admitted.

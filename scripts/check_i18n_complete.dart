@@ -96,9 +96,11 @@ void main(List<String> args) {
   // strings — `{name}`/`{count}` placeholders occur 2263 times in values,
   // a naive counter would have broken on them immediately.
   final lines = file.readAsLinesSync();
+  final definedKeys = <String>{};
   for (var i = 0; i < lines.length; i++) {
     final head = RegExp(r"^\s*'([A-Za-z0-9_]+)':\s*\{").firstMatch(lines[i]);
     if (head == null) continue;
+    definedKeys.add(head.group(1)!);
     final startLine = i + 1;
     final buf = StringBuffer(lines[i]);
     var depth = _braceDepth(lines[i]);
@@ -149,7 +151,38 @@ void main(List<String> args) {
     }
   }
 
-  stdout.writeln('Checked $keyCount keys across ${expectedLocales.length} locales.');
+  // USED KEYS (S448 FE-8). Every literal key passed to `locale.get/tr`
+  // (also `l.`, `loc.`, `widget.locale.`) under lib/ must be an entry of the
+  // table above — and every entry was just checked for all 34 locales.
+  // An unknown key would show the raw key (or the EN/DE fallback) in the UI.
+  // Dynamic keys (`get('x_$n')`) cannot be resolved and are not covered.
+  final usePattern =
+      RegExp(r"""\b(?:locale|l|loc)\.(?:get|tr)\(\s*(['"])([A-Za-z0-9_]+)\1""");
+  final libDir = Directory(path.contains('/lib/')
+      ? path.substring(0, path.indexOf('/lib/') + 4)
+      : 'lib');
+  final translationsPath = File(path).absolute.path;
+  var usedCount = 0;
+  if (libDir.existsSync()) {
+    for (final entity in libDir.listSync(recursive: true, followLinks: false)) {
+      if (entity is! File || !entity.path.endsWith('.dart')) continue;
+      if (entity.absolute.path == translationsPath) continue;
+      final src = entity.readAsLinesSync();
+      for (var n = 0; n < src.length; n++) {
+        for (final um in usePattern.allMatches(src[n])) {
+          usedCount++;
+          final key = um.group(2)!;
+          if (!definedKeys.contains(key)) {
+            issues.add('${entity.path}:${n + 1}: key "$key" is used but has no '
+                'entry in $path (so it is missing in all ${expectedLocales.length} locales)');
+          }
+        }
+      }
+    }
+  }
+
+  stdout.writeln('Checked $keyCount keys across ${expectedLocales.length} locales; '
+      '$usedCount literal key uses in lib/.');
   if (issues.isEmpty) {
     stdout.writeln('OK: every key has all ${expectedLocales.length} locales.');
     exit(0);

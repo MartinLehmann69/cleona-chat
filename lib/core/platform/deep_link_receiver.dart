@@ -95,7 +95,7 @@ class DeepLinkReceiver {
             // §15.3: expiring soon warns before the user confirms.
             if (reading.expiresSoon) ...[
               const SizedBox(height: 8),
-              Text(invitationExpiryWarning(locale, reading.daysLeft!)),
+              Text(invitationExpiryWarning(locale, reading.hoursLeft!)),
             ],
           ],
         ),

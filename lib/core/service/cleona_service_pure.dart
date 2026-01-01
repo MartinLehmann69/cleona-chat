@@ -39,13 +39,11 @@ part of 'cleona_service.dart';
 // `FirstStartWipe.wipeProfileData` — at first start there is nothing left
 // below the profile directory that would have to be taken over.
 
-/// The V3 legacy outbox (formerly `outbox.json`).
-
-/// Die V4.1-Outbox (vormals `v41_outbox.json`), §21.2/§21.8.
+/// The outbox (formerly `v41_outbox.json`), §21.2/§21.8.
 const String kLocalOutboxArea = 'v41_outbox';
 
-/// The mailbox transition (formerly `mailbox_transition.json`), §5.6.
-const String kMailboxTransitionArea = 'mailbox_transition';
+// S438 (inventory W3 C8): the area `mailbox_transition` (the V3 inbound
+// address `_previousMailboxPrimary`) fell; nothing in a 4.2 build wrote it.
 
 /// The area of the app's former membership resend queue (S408 P19: gone;
 /// its rows are removed at start, [_membershipResendRows]).
@@ -274,11 +272,10 @@ extension PureServiceOps on CleonaService {
 
   // ── THE V4.1 OUTBOX (§21.2/§21.8, gap G-4) ────────────────────────
   //
-  // Two ledgers, ONE area per ledger, and they must not be confused:
-  // [kOutboxArea] carries serialised `NetworkPacket` bytes of an old
-  // profile and is only read and written (see above); [kLocalOutboxArea]
-  // carries PLAINTEXT `ApplicationFrame`, from which a resubmission
-  // seals FRESHLY (§22.5.1 refinement 3).
+  // ONE ledger, ONE area: [kLocalOutboxArea] carries PLAINTEXT
+  // `ApplicationFrame`, from which a resubmission seals FRESHLY (§22.5.1
+  // refinement 3). (The V3 area `outbox` with `NetworkPacket` bytes fell in
+  // S368, see above.)
   //
   // UNDER THE DB KEY, and that is normative: §21.8 lists "own,
   // not-yet-placed cells (outbox) | own messages including recipient |
@@ -361,90 +358,12 @@ extension PureServiceOps on CleonaService {
     }
   }
 
-  // ── §5.6 mailbox transition: only the persistence now ─────────────────
+  // ── §5.6 mailbox transition: GONE (S438, inventory W3 C8) ─────────────
   //
-  // `_primaryMailboxId()` and `_activeMailboxIds()` are NOT brought back:
-  // their only purpose was under which identifiers fragments and S&F
-  // messages are to be collected, and both collection paths have fallen.
-  // Their last caller outside of that was `rotateIdentityKeys`, and that
-  // aborts today before the first step.
-  //
-  // What REMAINS is the transition state itself: `cleona_service_lockout`
-  // writes it (§14.4 lock-out transition), and it must survive a restart.
-
-  void _loadMailboxTransition() {
-    try {
-      // S366: ONE entry under [kEinzelzustandKey] in the area
-      // `mailbox_transition` instead of the file of the same name.
-      final json =
-          store.loadArea(kMailboxTransitionArea)[kSingleStateKey];
-      _mailboxTransitionLoaded = true;
-      if (json == null) return;
-      final hexId = json['previousMailboxPrimary'] as String?;
-      final setAtMs = json['setAtMs'] as int?;
-      if (hexId != null && setAtMs != null) {
-        final setAt = DateTime.fromMillisecondsSinceEpoch(setAtMs);
-        if (DateTime.now().difference(setAt).inDays <
-            CleonaService._mailboxTransitionDays) {
-          _previousMailboxPrimary = hexToBytes(hexId);
-          _previousMailboxPrimarySetAt = setAt;
-          _log.info('Mailbox transition: loaded previous primary '
-              '(age: ${DateTime.now().difference(setAt)})');
-        } else {
-          store.removeEntry(
-              kMailboxTransitionArea, kSingleStateKey);
-        }
-      }
-    } catch (e) {
-      // Do NOT mark as loaded — otherwise the latch in
-      // [_saveMailboxTransition] wrongly considers the memory state
-      // authoritative.
-      _log.debug('Mailbox transition: load failed: $e');
-    }
-  }
-
-  void _saveMailboxTransition() {
-    // DATA-LOSS LATCH (S366) — NEWLY BUILT, there was none here.
-    //
-    // THE FINDING: `_previousMailboxPrimary == null` meant "delete", and
-    // exactly this state was also left behind by a FAILED load. An
-    // unreadable memory state and an expired transition could not be
-    // distinguished — the first call after a read error would have deleted
-    // the transition, and with it §5.6: inbound messages under the old
-    // line then count as foreign. The latch fails closed if the store is
-    // not readable.
-    if (!_mailboxTransitionLoaded && _previousMailboxPrimary == null) {
-      var present = false;
-      try {
-        present = store.countArea(kMailboxTransitionArea) > 0;
-      } catch (e) {
-        _log.warn(
-            'Mailbox transition: REFUSED to save — store not readable: $e');
-        return;
-      }
-      if (present) {
-        _log.warn('Mailbox transition: REFUSED to clear — loading failed, '
-            'but the store holds a transition. Would cause data loss!');
-        return;
-      }
-    }
-    try {
-      if (_previousMailboxPrimary == null) {
-        store.removeEntry(kMailboxTransitionArea, kSingleStateKey);
-        return;
-      }
-      // One object, one entry — `replaceArea` thus keeps the area at
-      // exactly one row and clears old stock away too.
-      store.replaceArea(kMailboxTransitionArea, {
-        kSingleStateKey: {
-          'previousMailboxPrimary': bytesToHex(_previousMailboxPrimary!),
-          'setAtMs': _previousMailboxPrimarySetAt!.millisecondsSinceEpoch,
-        }
-      });
-    } catch (e) {
-      _log.warn('Mailbox transition: save failed: $e');
-    }
-  }
+  // Here stood `_loadMailboxTransition`/`_saveMailboxTransition` for the
+  // V3 inbound address `_previousMailboxPrimary`. Nothing set the field;
+  // the store area was only written back from what had been loaded, and
+  // no delivery path read it (see `cleona_service_lockout.dart` header).
 
   // ── Anonymous poll votes: FALLEN ──────────────────────────────
   //
@@ -663,10 +582,19 @@ extension PureServiceOps on CleonaService {
   /// Reed-Solomon fragments: a directory with `complete.bin` and no
   /// fragments was seeded again on every start. The measure is the
   /// complete object (S407-UPDATEFRAGMENTE).
+  ///
+  /// Begun at start without `await` (`cleona_service_update.dart`), so it
+  /// may outlive the identity (S449 P-UPD-NACH-LOESCHUNG): the isolate only
+  /// measures, the write comes after asking [_updateStoreRetired], never
+  /// creates the profile directory, and `stop()` awaits it. Until S449 a
+  /// wipe during the hash got its deleted profile back, with
+  /// `binary-updates/<platform>/<version>/complete.bin` in it.
   Future<void> _selfSeedCurrentBinary() async {
     final platform = Platform.operatingSystem;
     final version = CleonaService.kCurrentAppVersion;
-    if (_updateBinaryStore!.hasCompleteSync(platform, version)) {
+    final store = _updateBinaryStore;
+    if (store == null || _updateStoreRetired) return;
+    if (store.hasCompleteSync(platform, version)) {
       _log.debug('[update] Already seeded $platform/$version (complete object)');
       return;
     }
@@ -678,17 +606,44 @@ extension PureServiceOps on CleonaService {
         return;
       }
       final expectedHash = _latestManifest?.binaryHashes?[platform];
-      final profileDir = _updateBinaryStore!.profileDir;
-      final result = await CleonaService._runSeedIsolate(
-          binaryPath, profileDir, platform, version,
+      final measured = await CleonaService._runSeedIsolate(binaryPath,
           expectedHash: expectedHash);
-      if (result != null) {
+      if (measured == null) return;
+      final stored = await _storeSeedGuarded(
+          binaryPath, store.profileDir, platform, version, measured);
+      if (stored) {
         _log.info('[update] Self-seeded $platform/$version as the complete '
-            'object (${result.bytes} bytes)');
+            'object (${measured.bytes} bytes)');
         binaryHasContentToShare = true;
       }
     } catch (e) {
       _log.warn('[update] Self-seed failed: $e');
+    }
+  }
+
+  /// The write step of a seed: nothing once [_updateStoreRetired] holds
+  /// ([storeSeededBinary] asks before the first byte and after the copy),
+  /// and registered in [_selfSeedWriteField] so that `stop()` awaits it.
+  /// Returns whether the object was stored; rethrows a write error.
+  Future<bool> _storeSeedGuarded(String binaryPath, String profileDir,
+      String platform, String version, SeedFileResult measured) async {
+    if (_updateStoreRetired) return false;
+    final write = storeSeededBinary(
+      binaryPath: binaryPath,
+      profileDir: profileDir,
+      platform: platform,
+      version: version,
+      measured: measured,
+      retired: () => _updateStoreRetired,
+    );
+    final done = write.then((_) {}, onError: (Object _) {});
+    _selfSeedWriteField[this] = done;
+    try {
+      return await write;
+    } finally {
+      if (identical(_selfSeedWriteField[this], done)) {
+        _selfSeedWriteField[this] = null;
+      }
     }
   }
 
@@ -738,9 +693,9 @@ extension PureServiceOps on CleonaService {
   /// method did a `readAsBytes` only to compute the SHA-256 — with a ~200 MB
   /// APK that was the first of three full copies in memory and contributed
   /// to the OOM kill of the bootstrap daemon (515.7 MB peak, 03.10.2026).
-  /// Today the isolate streams the file (see [seedBinaryFileToStore]) and
-  /// returns the hash of the file that was actually stored — no
-  /// measurement before, no copy after, no gap between the two.
+  /// Today the isolate streams the file (see [hashBinaryFile]) and returns
+  /// its hash; [storeSeededBinary] then stores that file under that hash
+  /// (S449: the write is the service's, after the retired check).
   ///
   /// (3) Until S407 the command took `maxFragments` (how many Reed-Solomon
   /// fragments to store, default 50 = "bootstrap=all" of §19.6.2 in the
@@ -755,9 +710,12 @@ extension PureServiceOps on CleonaService {
     // null (missing file / hash mismatch) or a result for both others.
     if (!file.existsSync()) return {'error': 'file not found: $filePath'};
     try {
-      final result = await CleonaService._runSeedIsolate(
-          filePath, store.profileDir, platform, version);
-      if (result == null) {
+      // S449: measured in the isolate, written here after the question
+      // whether the identity was retired meanwhile ([_storeSeedGuarded]).
+      final result = await CleonaService._runSeedIsolate(filePath);
+      if (result == null ||
+          !await _storeSeedGuarded(
+              filePath, store.profileDir, platform, version, result)) {
         return {'error': 'seeding stored nothing for $platform/$version'};
       }
       binaryHasContentToShare = true;

@@ -191,7 +191,9 @@ extension CleonaServiceGroupList on CleonaService {
     if (sender == null || (sender.role != 'owner' && sender.role != 'admin')) {
       _log.warn('GM-1: GROUP_MEMBERS_CHANGE from non-admin '
           '${senderHex.substring(0, 8)} for "${g.name}" — rejected');
-      _groupAuthorityRefused(gid);
+      // §16.2.2 (D-152): the change names its epoch in its content.
+      _roleRefused(gid, event,
+          named: ch.membershipEpoch.toInt(), gate: true);
       return;
     }
     final meHex = identity.userIdHex;

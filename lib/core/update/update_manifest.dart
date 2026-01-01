@@ -5,6 +5,7 @@ import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/config/network_channel.dart';
 import 'package:cleona/core/log/clogger.dart';
 import 'package:cleona/core/platform/app_paths.dart';
+import 'package:cleona/core/util/hex.dart' show hexToBytes;
 
 /// Signed update manifest for decentralized update checking.
 ///
@@ -29,9 +30,9 @@ import 'package:cleona/core/platform/app_paths.dart';
 /// manifest that could be forged retroactively would be full access to every
 /// installation."
 ///
-/// **Not to be confused with [binarySignatures].** That is a DIFFERENT
-/// signature over a DIFFERENT artefact (the raw SHA-256 of the
-/// platform binary) and stays classical — see there.
+/// **Not to be confused with [binarySignatures] and
+/// [binarySignaturesPq].** Those are DIFFERENT signatures over a DIFFERENT
+/// artefact (the raw SHA-256 of the platform binary) — see there.
 ///
 /// **There is no DHT any more.** Until S372 here stood "Published to DHT under
 /// key SHA-256("cleona-update-manifest")". `lib/core/dht/` does not exist on
@@ -136,26 +137,38 @@ class UpdateManifest {
   /// payload as a whole) so the binary itself carries its own portable proof
   /// of authenticity. Null on legacy manifests.
   ///
-  /// -- STAYS CLASSICAL, AND WHY (S389) ------------------------------
-  ///
-  /// §4.4.3 lists in its table the **Update manifest** as `hybrid` —
-  /// this field is a different artefact and does not stand there. The
-  /// trust anchor of the binary is [binaryHashes]: this hash lies IN the
-  /// hybrid-signed payload ([signedPayload] interpolates
-  /// `jsonEncode(binaryHashes)`), is thus post-quantum-covered, and
-  /// `BinaryUpdateManager.verify` checks the assembled binary against
-  /// it. The signature here is the PORTABLE additional proof for the paths
-  /// WITHOUT a manifest — invitation link, physical handover, the browser page
-  /// from `bootstrap_web_app.dart`.
-  ///
-  /// Making it hybrid is not buildable today: the consumer of the
-  /// browser page is browser JavaScript (`bootstrap_web_app.dart:875-883`,
-  /// `ed25519Verify` in pure JS), and there is no ML-DSA-65 there. A
-  /// second field that part of the consumers cannot check would be
-  /// exactly the transitional form that CLAUDE.md forbids. The finding is
-  /// named with its price in the session report `mycelium/berichte/S389-BAU-MANIFEST.md`,
-  /// not silently decided here.
+  /// The trust anchor of a binary checked against this manifest is
+  /// [binaryHashes]: that hash lies IN the hybrid-signed payload and is thus
+  /// post-quantum-covered. This signature is the PORTABLE proof for a
+  /// binary that travels without its manifest — invitation link, physical
+  /// handover, the browser page from `bootstrap_web_app.dart`. Its
+  /// post-quantum companion is [binarySignaturesPq] (S437, owner S436 E-4
+  /// "M1 b"); the browser page checks this Ed25519 signature only.
   final Map<String, String>? binarySignatures;
+
+  /// Per-platform ML-DSA-65 signature (base64) by the maintainer's
+  /// post-quantum key over THE SAME raw 32-byte SHA-256 as
+  /// [binarySignatures] — the second, post-quantum signature of the binary
+  /// (S437; owner S436 E-4 "M1 b", S437 E-4 "n2 b, aber nicht bei NFC/QR").
+  /// JSON key `binSigPq`. Null on manifests without the field.
+  ///
+  /// ── OUTSIDE [signedPayload], ON PURPOSE ─────────────────────────────
+  ///
+  /// The readers of 4.2.8 (`bfedf270`) and 4.2.9 (`ea993eeb2`) build the
+  /// signed text from the fields they know and pass every unknown JSON key
+  /// by ([fromJson] there reads named keys only). A new field INSIDE the
+  /// signed text would make both manifest signatures fail on those devices
+  /// — they would never take an update again. Outside, they check the
+  /// manifest unchanged. The field needs no manifest signature of its own:
+  /// each entry proves itself against the maintainer's ML-DSA-65 key, and
+  /// nobody without the secret key can make one.
+  ///
+  /// Where an entry is present, every check requires it
+  /// ([BinarySignature.verify]); a broken entry refuses the binary, and
+  /// [UpdateChecker.verifyManifest] refuses a manifest copy whose entries do
+  /// not hold against [binaryHashes] ([binarySignaturesPqHold]) — so a copy
+  /// with a bent entry is never held or passed on as the update.
+  final Map<String, String>? binarySignaturesPq;
 
   /// Per-platform exact byte size of the release binary (v4_2 §26.6.8). The
   /// invitation link carries it as `z=` (§26.6.3): the browser assemblers of
@@ -187,40 +200,55 @@ class UpdateManifest {
     this.minMonotoneSeq,
     this.binaryHashes,
     this.binarySignatures,
+    this.binarySignaturesPq,
     this.binarySizes,
     this.deltaHashes,
     this.deltaSizes,
   });
 
-  /// Payload to sign. Legacy format (no new fields) preserved when all new
-  /// fields are null — keeps old manifests verifiable. When new fields are
-  /// set, they are appended to the payload.
+  /// Payload to sign — ONE layout for every manifest of the 4.2 line:
+  ///
+  ///   version, url, hash, log, ts, minReq, minReqReason, dhtBin, deltaBin,
+  ///   monotoneSeq, binHash, binSig, binSize
+  ///
+  /// one value per line, an absent value as the empty string, maps as
+  /// compact JSON. Hash and length of the deltas follow at the end, only if
+  /// there are deltas (S387, D1).
+  ///
+  /// ── WHAT STOOD HERE UNTIL S436, AND WHY IT IS GONE ─────────────────
+  ///
+  /// Two shorter layouts: 5 lines if no field of §19.6 was set, 7 lines if
+  /// only `minReq`/`minReqReason` were set — "keeps old manifests
+  /// verifiable", i.e. manifests from before §19.6, from the 3.x line. On
+  /// 4.2.x there are none, and a branch for them is exactly the "field for
+  /// older counterparts" that `CLAUDE.md` ("Linien") forbids.
+  ///
+  /// Removing them changes the bytes of NO manifest of the 4.2 line:
+  /// `scripts/sign-update-manifest.sh` refuses to sign without `--mono-seq`
+  /// (S368), and a sequence number selects the long layout in every 4.2
+  /// reader — the code of 4.2.8 (`bfedf270`) and 4.2.9 (`ea993eeb2`) has the
+  /// same condition. Guard: `smoke_update_manifest_hybrid` Part D verifies
+  /// the published 4.2.9 manifest against the built-in keys.
+  ///
+  /// The delta tail stays conditional ON PURPOSE: that is compatibility
+  /// within the 4.2 line, not with 3.x. 4.2 manifests without deltas exist
+  /// (4.2.2), and every 4.2 reader computes them without the tail
+  /// (`scripts/sign-update-manifest.sh` likewise).
+  ///
+  /// [binarySignaturesPq] (`binSigPq`) is NOT part of it, and must never
+  /// become part of it — see there.
   String get signedPayload {
-    final base = '$version\n$downloadUrl\n$archiveHash\n$changelog\n$timestamp';
-    final withDelta = deltaHashes != null || deltaSizes != null;
-    if (minRequiredVersion == null && minRequiredReason == null &&
-        binaryTag == null && deltaBinaryTag == null && minMonotoneSeq == null &&
-        binaryHashes == null && binarySignatures == null && binarySizes == null &&
-        !withDelta) {
-      return base;
-    }
-    var payload = '$base\n${minRequiredVersion ?? ''}\n${minRequiredReason ?? ''}';
-    if (binaryTag != null || deltaBinaryTag != null || minMonotoneSeq != null ||
-        binaryHashes != null || binarySignatures != null || binarySizes != null ||
-        withDelta) {
-      payload += '\n${binaryTag != null ? jsonEncode(binaryTag) : ''}'
-          '\n${deltaBinaryTag != null ? jsonEncode(deltaBinaryTag) : ''}'
-          '\n${minMonotoneSeq ?? ''}'
-          '\n${binaryHashes != null ? jsonEncode(binaryHashes) : ''}'
-          '\n${binarySignatures != null ? jsonEncode(binarySignatures) : ''}'
-          '\n${binarySizes != null ? jsonEncode(binarySizes) : ''}';
-      // S387, D1: hash and length of the deltas are appended at the end — only if
-      // there are any, so that a manifest without delta signs the same bytes
-      // as before (`scripts/sign-update-manifest.sh` likewise).
-      if (withDelta) {
-        payload += '\n${deltaHashes != null ? jsonEncode(deltaHashes) : ''}'
-            '\n${deltaSizes != null ? jsonEncode(deltaSizes) : ''}';
-      }
+    var payload = '$version\n$downloadUrl\n$archiveHash\n$changelog\n$timestamp'
+        '\n${minRequiredVersion ?? ''}\n${minRequiredReason ?? ''}'
+        '\n${binaryTag != null ? jsonEncode(binaryTag) : ''}'
+        '\n${deltaBinaryTag != null ? jsonEncode(deltaBinaryTag) : ''}'
+        '\n${minMonotoneSeq ?? ''}'
+        '\n${binaryHashes != null ? jsonEncode(binaryHashes) : ''}'
+        '\n${binarySignatures != null ? jsonEncode(binarySignatures) : ''}'
+        '\n${binarySizes != null ? jsonEncode(binarySizes) : ''}';
+    if (deltaHashes != null || deltaSizes != null) {
+      payload += '\n${deltaHashes != null ? jsonEncode(deltaHashes) : ''}'
+          '\n${deltaSizes != null ? jsonEncode(deltaSizes) : ''}';
     }
     return payload;
   }
@@ -307,6 +335,9 @@ class UpdateManifest {
     if (minMonotoneSeq != null) json['monotoneSeq'] = minMonotoneSeq;
     if (binaryHashes != null) json['binHash'] = binaryHashes;
     if (binarySignatures != null) json['binSig'] = binarySignatures;
+    // S437: outside the signed text ([binarySignaturesPq]); readers of
+    // 4.2.8/4.2.9 pass the key by.
+    if (binarySignaturesPq != null) json['binSigPq'] = binarySignaturesPq;
     if (binarySizes != null) json['binSize'] = binarySizes;
     if (deltaHashes != null) json['deltaHash'] = deltaHashes;
     if (deltaSizes != null) json['deltaSize'] = deltaSizes;
@@ -346,6 +377,11 @@ class UpdateManifest {
         binarySignatures: (json['binSig'] as Map?)?.map(
           (k, v) => MapEntry(k as String, v as String),
         ),
+        // A `binSigPq` that is not a map of strings throws here, and the
+        // manifest is not read — a broken field is never read as "absent".
+        binarySignaturesPq: (json['binSigPq'] as Map?)?.map(
+          (k, v) => MapEntry(k as String, v as String),
+        ),
         binarySizes: (json['binSize'] as Map?)?.map(
           (k, v) => MapEntry(k as String, v as int),
         ),
@@ -364,6 +400,38 @@ class UpdateManifest {
       );
     } catch (e) {
       return null;
+    }
+  }
+
+  /// The maintainer signature(s) of [platform]'s binary as this manifest
+  /// carries them — `null` if there is no usable Ed25519 entry or a
+  /// post-quantum entry is broken ([BinarySignature.fromMaps]).
+  BinarySignature? binarySignatureFor(String platform) =>
+      BinarySignature.fromMaps(platform, binarySignatures, binarySignaturesPq);
+
+  /// Whether every entry of [binarySignaturesPq] is a valid ML-DSA-65
+  /// signature by [mlDsaKey] over the platform's hash in [binaryHashes]
+  /// (raw 32 bytes). No field — `true`. An entry for a platform without a
+  /// hash, an entry that is not base64, or one that does not verify —
+  /// `false`: the field stands outside [signedPayload], so a copy with a
+  /// bent entry is still validly signed; checked here, it is refused before
+  /// a node holds it, passes it on or collects a binary for it.
+  bool binarySignaturesPqHold(Uint8List mlDsaKey) {
+    final pq = binarySignaturesPq;
+    if (pq == null) return true;
+    try {
+      OqsFFI().init();
+      for (final entry in pq.entries) {
+        final hashHex = binaryHashes?[entry.key];
+        if (hashHex == null || hashHex.length != 64) return false;
+        if (!OqsFFI().mlDsaVerify(
+            hexToBytes(hashHex), base64Decode(entry.value), mlDsaKey)) {
+          return false;
+        }
+      }
+      return true;
+    } catch (e) {
+      return false;
     }
   }
 
@@ -387,6 +455,71 @@ class UpdateManifest {
       'binHash=$binaryHashes, binSize=$binarySizes)';
 }
 
+/// The maintainer's signature(s) over the raw 32-byte SHA-256 of ONE
+/// platform binary (v4_2 §4.4.3, §26.6.3): Ed25519 always ([ed25519] —
+/// manifest `binSig`, link `m=`), and beside it ML-DSA-65 ([mlDsa] —
+/// manifest `binSigPq`, link `mq=`) where the source carries one.
+///
+/// The ONE check of a binary signature on a node (S437): the in-network
+/// update (`BinaryUpdateManager.verifyFile`), the foreign-platform fetch
+/// (`ForeignBinaryAcquirer`), the physical handover
+/// (`PhysicalTransferHelper`) and the invitation link
+/// (`InviteLink.verifySignatureForPlatform`) all call [verify]. The browser
+/// assembler (`bootstrap_web_app.dart`) is no Dart and checks Ed25519 only.
+class BinarySignature {
+  /// Ed25519, 64 B.
+  final Uint8List ed25519;
+
+  /// ML-DSA-65, or `null` where the source carries no post-quantum entry
+  /// for this platform (a manifest or link of 4.2.9 and earlier).
+  final Uint8List? mlDsa;
+
+  const BinarySignature(this.ed25519, {this.mlDsa});
+
+  /// From the two per-platform maps (base64 values). `null` — the binary is
+  /// refused — if the Ed25519 entry is missing or not base64, or if a
+  /// post-quantum entry is present but not base64: a broken entry is never
+  /// read as "no entry" (fail closed).
+  static BinarySignature? fromMaps(String platform,
+      Map<String, String>? ed25519, Map<String, String>? mlDsa) {
+    final edB64 = ed25519?[platform];
+    if (edB64 == null) return null;
+    try {
+      final pqB64 = mlDsa?[platform];
+      return BinarySignature(base64Decode(edB64),
+          mlDsa: pqB64 == null ? null : base64Decode(pqB64));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Checks the signature(s) over [hash] (the raw 32-byte SHA-256 of the
+  /// binary). The Ed25519 signature always; the ML-DSA-65 signature in
+  /// addition where [mlDsa] is set — both must hold. Keys default to the
+  /// maintainer's built-in pair; a smoke passes its own. Anything that
+  /// throws (wrong length, liboqs not loadable) is `false`: a signature that
+  /// could not be checked never counts as checked.
+  bool verify(Uint8List hash, {Uint8List? ed25519Key, Uint8List? mlDsaKey}) {
+    try {
+      final classic = SodiumFFI().verifyEd25519(
+          hash, ed25519, ed25519Key ?? UpdateChecker.maintainerEd25519Key);
+      final pq = mlDsa;
+      if (pq == null) return classic;
+      final key = mlDsaKey ??
+          (UpdateChecker.maintainerMlDsaKeyConfigured
+              ? UpdateChecker.maintainerMlDsaKey
+              : null);
+      if (key == null) return false;
+      // Not short-circuited, like [UpdateManifest.verify]: both paths run.
+      OqsFFI().init();
+      final postQuantum = OqsFFI().mlDsaVerify(hash, pq, key);
+      return classic && postQuantum;
+    } catch (e) {
+      return false;
+    }
+  }
+}
+
 /// Checks and authenticates update manifests. Where the manifest comes from
 /// is decided by the caller — this checker only sees JSON.
 class UpdateChecker {
@@ -395,10 +528,10 @@ class UpdateChecker {
   /// Classical maintainer key (hex, 32 B Ed25519).
   ///
   /// Carries TWO different signatures: the classical half of the
-  /// hybrid manifest signature ([UpdateManifest.signature]) and — alone —
-  /// the binary signatures ([UpdateManifest.binarySignatures], invitation
+  /// hybrid manifest signature ([UpdateManifest.signature]) and the Ed25519
+  /// binary signatures ([UpdateManifest.binarySignatures], invitation
   /// links, `PhysicalTransferHelper`, the browser page in
-  /// `bootstrap_web_app.dart`).
+  /// `bootstrap_web_app.dart`, which checks this one only).
   static const String maintainerPublicKeyHex =
       '8a8589febfca4e0cecc21b036621861c4595192d56cfd1f5ec6573eece932daa';
 
@@ -415,8 +548,9 @@ class UpdateChecker {
   ///
   /// **It does NOT REPLACE the classical key, it stands next to it.**
   /// [maintainerPublicKeyHex] has existed since V3 and still signs the
-  /// binary files, the invitation links and the browser page — alone. The
-  /// manifest on the other hand §4.4.3 requires to be HYBRID: an Ed25519 alone does not hold
+  /// binary files; since S437 this key signs them beside it
+  /// ([UpdateManifest.binarySignaturesPq]), and the browser page checks
+  /// the classical one only. The manifest on the other hand §4.4.3 requires to be HYBRID: an Ed25519 alone does not hold
   /// against a quantum computer, and the update signature is according to
   /// §26.7 "the one central lever in the entire system".
   ///
@@ -499,6 +633,14 @@ class UpdateChecker {
           OqsFFI.mlDsaPublicKeyLength * 2 &&
       RegExp(r'^[0-9a-f]+$').hasMatch(maintainerMlDsaPublicKeyHex);
 
+  /// [maintainerPublicKeyHex] as bytes.
+  static Uint8List get maintainerEd25519Key =>
+      hexToBytes(maintainerPublicKeyHex);
+
+  /// [maintainerMlDsaPublicKeyHex] as bytes.
+  static Uint8List get maintainerMlDsaKey =>
+      hexToBytes(maintainerMlDsaPublicKeyHex);
+
   // `log` is missing at several call sites in main.dart (before any identity,
   // hence no per-identity profileDir available). The fallback uses
   // AppPaths.dataDir instead of a profileDir-less CLogger, otherwise the
@@ -562,6 +704,15 @@ class UpdateChecker {
       if (!manifest.verify(pubKey, pubKeyPq)) {
         _log.warn('Update manifest hybrid signature verification FAILED '
             '(Ed25519 and/or ML-DSA-65)');
+        return null;
+      }
+
+      // S437: `binSigPq` stands outside the signed text — a copy whose
+      // entries do not hold is refused here, before anything holds it,
+      // passes it on or collects a binary for it.
+      if (!manifest.binarySignaturesPqHold(pubKeyPq)) {
+        _log.warn('Update manifest refused: a post-quantum binary signature '
+            '(binSigPq) does not verify against its binary hash');
         return null;
       }
 

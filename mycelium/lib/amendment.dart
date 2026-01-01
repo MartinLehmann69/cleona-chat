@@ -7,6 +7,7 @@ import 'package:mycelium/card.dart';
 import 'package:mycelium/message.dart' show Back, kIdentifierLength;
 import 'package:mycelium/kinds.dart' as kinds;
 import 'package:mycelium/envelope.dart';
+import 'package:mycelium/prekey_rider.dart' show messagePrekeysOf;
 
 /// Amendments to a message that already exists — reaction,
 /// edit, read mark.
@@ -257,27 +258,35 @@ class Amendments {
       report?.call('Amendment ${seen.substring(0, 8)} arrived again — ignored');
       return;
     }
-    final (plaintext, sender) = Envelope.unseal(
-      envelope: Uint8List.sublistView(packet, 1),
-      recipient: me,
-    );
+    final env = Uint8List.sublistView(packet, 1);
+    final (plaintext, sender) = Envelope.unseal(envelope: env, recipient: me);
+    // §4.6 item 3: a one-time prekey goes once the amendment is handed over;
+    // one that was not handed over stays (its port forgets the opening).
+    final pk = messagePrekeysOf(me);
     if (plaintext.length < kIdentifierLength) {
+      pk?.dropped(env);
       throw AmendmentError('Amendment without identifier');
     }
     final identifier = Uint8List.fromList(
         Uint8List.sublistView(plaintext, 0, kIdentifierLength));
     final rest = Uint8List.sublistView(plaintext, kIdentifierLength);
 
-    switch (packet[0]) {
-      case kinds.kReaction:
-        _reactionCame(identifier, rest, sender, at);
-      case kinds.kEdit:
-        _editCame(identifier, rest, sender, at);
-      case kinds.kReadMark:
-        _readMarkCame(identifier, rest, sender, at);
-      default:
-        throw AmendmentError('unexpected kind ${packet[0]}');
+    try {
+      switch (packet[0]) {
+        case kinds.kReaction:
+          _reactionCame(identifier, rest, sender, at);
+        case kinds.kEdit:
+          _editCame(identifier, rest, sender, at);
+        case kinds.kReadMark:
+          _readMarkCame(identifier, rest, sender, at);
+        default:
+          throw AmendmentError('unexpected kind ${packet[0]}');
+      }
+    } catch (_) {
+      pk?.dropped(env);
+      rethrow;
     }
+    pk?.stored(env, identifier);
     _seen.add(seen); // only what opened and was taken counts as taken
     if (_seen.length > kAmendmentsSeenAtMost) _seen.remove(_seen.first);
   }

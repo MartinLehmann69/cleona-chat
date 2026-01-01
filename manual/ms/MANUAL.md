@@ -123,6 +123,19 @@ bukan kecacatan Cleona.
    secara automatik).
 3. Ketik "Pasang" dan tunggu sehingga pemasangan selesai.
 
+**Telefon Samsung: "Penyekat Automatik" (Auto Blocker).** Jika Samsung kamu
+melaporkan bahawa apl tidak dikenali telah disekat walaupun kamu telah
+membenarkan pemasangan, Penyekat Automatik sedang dihidupkan. Ia menyekat
+setiap apl yang tidak datang dari Play Store atau Galaxy Store -- kemas kini
+Cleona juga. Beginilah caranya:
+1. Buka Tetapan, kemudian "Keselamatan dan privasi (Security and privacy)",
+   kemudian "Penyekat Automatik (Auto Blocker)" (pada sesetengah versi di
+   bawah "Lagi tetapan keselamatan (More security settings)").
+2. Matikan Penyekat Automatik.
+3. Pasang Cleona atau kemas kini itu.
+4. Selepas itu kamu boleh menghidupkan Penyekat Automatik semula. Untuk
+   setiap kemas kini kemudian kamu mesti mematikannya sekali lagi seketika.
+
 **iOS:**
 1. Buka pautan jemputan TestFlight pada iPhone kamu.
 2. Ketik "Pasang". TestFlight ialah cara rasmi Apple untuk mengedarkan
@@ -197,6 +210,157 @@ Android kamu mengesahkannya dengan kunci skrin kamu.
 Untuk bersembang dengan seseorang, kamu perlu menambah orang itu
 sebagai kontak dahulu. Ada beberapa cara untuk berbuat demikian --
 semuanya diterangkan dalam bahagian seterusnya.
+
+**Menetapkan pemetaan port**
+
+Selepas permulaan pertama, ada baiknya kamu melihat penghala kamu.
+Pada komputer dan pada telefon dalam Wi-Fi di rumah, kamu tidak
+sepatutnya melangkau langkah ini.
+
+*Mengapa?* Mesej kamu sampai juga tanpa pemetaan port: Cleona
+membina setiap sambungan dari peranti kamu, dan mesej untuk kamu
+pergi melalui jiran tetap kamu. Tanpa pemetaan, tiada siapa boleh
+menghubungi kamu secara langsung dari luar. Itu ada akibatnya:
+
+- **Panggilan masuk** hanya mencapai peranti yang boleh dihubungi
+  dari luar.
+- **Kontak kamu kehilangan jiran dipercayai.** Sebagai jiran tetap,
+  Cleona memilih peranti kontak kamu -- tetapi hanya yang boleh
+  dihubungi dari luar (lihat bab 14). Jika milik kamu tidak, mesej
+  kontak kamu pergi melalui peranti lain dalam rangkaian.
+- **Kumpulan besar:** Dalam kumpulan dengan lebih daripada 16
+  ahli, mesej untuk semua disimpan oleh komputer pemilik, pentadbir
+  dan ahli -- tetapi hanya komputer yang boleh dihubungi dari luar.
+- **Fail besar:** Bahagian fail besar orang lain hanya disimpan
+  oleh peranti yang boleh dihubungi dari luar (lihat "Cache untuk
+  media orang lain" dalam bab 13).
+- **Bateri dan jumlah data:** Tanpa pemetaan, peranti kamu mesti
+  mengekalkan jalan kepada jirannya terbuka dengan paket kecil --
+  mula-mula setiap 30 saat (IPv4) dan setiap 60 saat (IPv6), sampai
+  Cleona mengukur berapa lama penghala kamu mengekalkan jalan
+  terbuka dengan sendirinya. Jika port kamu terbuka dari luar,
+  paket-paket itu gugur.
+
+*Siapa yang terkesan paling banyak:*
+
+- **Komputer** dianggap dalam Cleona sebagai peranti yang berjalan
+  tanpa henti. Rangkaian bersandar paling banyak pada mereka:
+  sebagai jiran kontak kamu, dalam kumpulan besar dan untuk fail
+  besar. Komputer tanpa pemetaan tidak boleh mengambil alih
+  apa-apa daripada itu.
+- **Telefon dalam Wi-Fi di rumah** duduk di belakang penghala yang
+  sama seperti komputer kamu. Tanpa pemetaan mereka tidak boleh
+  dihubungi untuk panggilan masuk dan menghantar paket-paket
+  pengekalan jalan.
+- **Telefon pada data mudah alih:** Di sini kamu tidak boleh
+  memetakan apa-apa. Pada data mudah alih, biasanya banyak pelanggan
+  berkongsi satu alamat IPv4 (CGNAT); melaluinya tiada siapa boleh
+  menghubungi kamu dari luar. Jika langganan mudah alih kamu ada
+  IPv6, Cleona sendiri memeriksa sama ada telefon kamu boleh
+  dihubungi dari luar melaluinya. Pada data mudah alih Cleona tidak
+  menawarkan pembantu penghala dengan sendirinya.
+
+*Apa yang Cleona buat sendiri.* Suis "Pemetaan port pada penghala
+(UPnP/NAT-PMP)" dalam tetapan di bawah "Rangkaian" menyala dari
+awal. Dengannya Cleona meminta penghala kamu pemetaan pada setiap
+permulaan dan setiap pertukaran rangkaian: untuk IPv4 satu
+penghalaan, untuk IPv6 satu pengecualian dalam tembok api penghala.
+Sebelum itu, Cleona memeriksa melalui satu jiran sama ada port kamu
+sudah terbuka dari luar -- jika ya, ia tidak bertanya penghala
+langsung. Jika penghala menolak, Cleona tidak bertanya lagi sampai
+permulaan atau pertukaran rangkaian berikutnya.
+
+Jika peranti kamu tidak menerima pemetaan secara begitu dan tiada
+orang lain pun telah menghubungi kamu dari luar, Cleona membuka
+selepas permulaan sekali tetingkap "Jadikan boleh dihubungi dari
+luar" -- paling banyak sekali setiap permulaan, tidak pernah pada
+data mudah alih, dan tidak selama kamu memilih "Ingatkan kemudian"
+(7 hari) atau "Jangan tunjuk lagi". Ia menunjukkan "Port" dan "IP
+tempatan" peranti kamu, pada komputer tambahan satu kod QR. Dengan
+"Tunjukkan arahan" kamu memilih model penghala kamu (contohnya
+FRITZ!Box, Speedport, TP-Link, Netgear, ASUS, Linksys, Deutsche
+Glasfaser atau "Model lain") dan menekan "Teruskan". Kemudian kamu
+menerima langkah-langkah untuk tepat penghala itu, nilai-nilai
+untuk dimasukkan dan bahagian tersendiri "Dengan IPv6 (cth.
+DS-Lite)".
+
+Pembantu itu kamu buka sendiri pada bila-bila masa melalui
+"Tetapkan penghala":
+
+- dalam **Statistik rangkaian** (ikon bar dengan nombor di bar
+  atas), di bawah baris sama ada seseorang telah menghubungi kamu
+  dari luar, atau
+- dalam **tetapan** di bawah "Rangkaian", terus di bawah suis
+  "Pemetaan port pada penghala".
+
+Jika kamu membukanya sendiri, "Ingatkan kemudian" atau "Jangan
+tunjuk lagi" yang lebih awal tidak berlaku lagi.
+
+**Pada Windows** ditambah lagi tembok api Windows. Untuk itu,
+pemasangan meminta sekali hak pentadbir. Jika peraturannya hilang
+atau satu peraturan menyekat Cleona, aplikasi menunjukkan notis
+"Tembok api Windows menyekat sambungan masuk ke Cleona." dengan
+butang "Benarkan dalam tembok api"; Windows kemudian meminta sekali
+persetujuan kamu.
+
+*Jika penghala menolak,* kamu ada dua jalan:
+
+1. **Membiarkan penghala memberikan pemetaan sendiri (UPnP).**
+   Banyak penghala hanya mengizinkan itu untuk peranti yang kamu
+   buka. Pada FRITZ!Box: "Internet" -> "Permit Access" -> "Port
+   Sharing", klik ubah pada peranti kamu (jika tidak ada dalam
+   senarai: "Add Device for Port Sharing") dan menanda "Allow
+   separate port sharing for this device". Selepas itu kamu menekan
+   dalam pembantu "Semak sekarang" -- atau mematikan dan menyalakan
+   semula "Pemetaan port pada penghala". Kedua-duanya bertanya
+   penghala terus semula.
+2. **Membuat satu pemetaan tetap dengan tangan.** Ini kamu masukkan
+   dalam penghala:
+   - **Protokol:** UDP.
+   - **Port:** nombor dalam tetapan di bawah "Rangkaian" -> "Port"
+     (yang sama ditunjukkan pembantu). Port luar dan dalam sama.
+     Jika kamu menukar port kemudian, sesuaikan pemetaannya.
+   - **Peranti:** komputer atau telefon kamu. IP tempatannya
+     ditunjukkan pembantu di "IP tempatan"; semua alamat kamu
+     jumpai dalam tetapan di bawah "Info" -> "Alamat IP".
+   - **Alamat IP tetap:** Beri peranti dalam penghala selalu alamat
+     IPv4 yang sama (pada FRITZ!Box: "Home Network" -> "Network",
+     ubah peranti, "Always assign this network device the same
+     IPv4 address"). Itu terutama penting pada telefon -- jika
+     tidak, pemetaan setelah penghala atau telefon dimulakan
+     semula mungkin menunjuk ke peranti lain.
+   - **IPv6:** Jika sambungan kamu tidak ada alamat IPv4 awam
+     sendiri (contohnya DS-Lite), satu penghalaan tidak membantu.
+     Benarkan kemudian dalam tembok api IPv6 penghala kamu UDP
+     masuk pada port ini ke peranti ini. Pada FRITZ!Box itu
+     pemetaan port yang sama dengan tanda pada "IPv6", jika
+     ditawarkan. Alamat IPv6 peranti kamu ditunjukkan pembantu di
+     "Alamat IPv6 peranti ini".
+   - **Tembok api sendiri pada komputer:** Jika pada komputer kamu
+     berjalan tembok api sendiri, benarkan juga di sana UDP masuk
+     pada port ini.
+
+*Memeriksa sama ada berjaya:*
+
+- Dalam pembantu kamu menekan **"Semak sekarang"**. Cleona bertanya
+  penghala semula dan menunggu sampai 30 saat. Kemudian di situ
+  tertulis "Boleh dihubungi dari luar" atau "Belum boleh dihubungi
+  dari luar — semak peraturan".
+- Jika kamu membuat pemetaan dengan tangan, penghala kamu sering
+  tidak boleh memberi Cleona khabar tentangnya. "Semak sekarang"
+  kerana itu juga bertanya kepada satu jiran, sama ada port kamu
+  terbuka dari luar. Jika di situ selepas itu masih tertulis "Belum
+  boleh dihubungi dari luar — semak peraturan", pemetaan di penghala
+  masih belum betul. Dalam masa satu minit selepas semakan terakhir
+  Cleona tidak bertanya lagi kepada jiran -- tunggu sebentar, lalu
+  tekan sekali lagi.
+- Dalam **Statistik rangkaian**, "Alamat dari luar, masuk"
+  mengira berapa peranti telah menghubungi kamu dari luar atas
+  inisiatif mereka sendiri. Di bawahnya tertulis "Boleh dicapai
+  oleh orang lain" begitu ada sekurang-kurangnya satu, jika tidak
+  "Setakat ini tiada sesiapa mencapai kamu dari luar". Angka ini
+  baru bertumbuh jika seseorang betul-betul menghubungi kamu --
+  selepas penetapan itu boleh mengambil sedikit masa.
 
 ---
 
@@ -822,25 +986,43 @@ Proses ini tidak boleh dibatalkan.
 
 ## 11. Beberapa peranti
 
-### Satu identiti, satu peranti -- buat masa ini
+### Menetapkan peranti tambahan
 
-Hari ini sebuah identiti berjalan pada satu peranti. Sebuah peranti kedua
-untuk identiti yang sama akan hadir dalam versi kemudian; dalam tetapan
-di bawah "Peranti" -> "Urus peranti" pilihan "Pautkan peranti lain" oleh
-itu masih tertulis "Belum tersedia".
+Pasang Cleona pada peranti baharu dan masukkan 24 perkataan kamu di sana.
+Itu sahaja: Sebaik sahaja salah satu peranti kamu sedia ada boleh dihubungi,
+peranti itu menerima peranti baharu -- kamu tidak perlu meluluskan apa-apa
+di sana. Dalam WLAN yang sama ia berlaku serta-merta, jika tidak, apabila
+peranti lain kamu mengambil data kali berikutnya. Peranti baharu mendapat
+semua identiti kamu, kontak kamu, kumpulan dan saluran, dan daripada
+peranti lain kamu 10 mesej terbaharu setiap sembang; sejarah yang lebih
+lama kamu dapatkan dalam sembang dengan "Dapatkan keseluruhan sejarah".
 
-Apabila ia hadir, yang berikut berlaku: Semua peranti setara, tiada
-peranti utama. Sebuah peranti tambahan kamu daftarkan dengan 24
-perkataan kamu, dan salah satu peranti kamu sedia ada bersetuju.
-Maksimum 5 peranti.
+Kemudian pada setiap peranti kamu muncul "Peranti baharu ‹Nama› telah
+menyertai" dengan "Keluarkan". Jika itu bukan kamu, keluarkan serta-merta.
 
-Jika kamu hari ini memasukkan 24 perkataan kamu pada sebuah peranti
-baharu, kamu berpindah: Identiti dipulihkan pada peranti baharu itu, dan
-peranti kamu yang dahulu membuang identiti itu padanya selepas itu
-(lihat Bab 12).
+Semua peranti setara, tiada peranti utama. Maksimum 5 peranti. Peranti
+kamu yang dahulu terus berjalan -- 24 perkataan pada sebuah peranti baharu
+tidak menghentikan peranti lain mana-mana.
 
-Pada beberapa peranti kamu hari ini boleh menggunakan identiti yang
-berbeza (Bab 10).
+Jika peranti lain kamu masih berjalan dengan versi yang lebih lama,
+peranti baharu memberitahu kamu tentang hal itu: Kemas kini dahulu
+peranti yang lain. Tetapkan peranti baharu sentiasa dengan versi semasa.
+
+### Mengeluarkan peranti
+
+Di bawah "Urus peranti" kamu boleh mengeluarkan mana-mana peranti. Jika
+kamu ada dua peranti, satu sudah memadai -- termasuk yang baharu: Begini
+kamu mengeluarkan telefon yang hilang daripada peranti baharu, atau
+sebaliknya, peranti baharu yang kamu daftarkan hanya untuk mencuba,
+daripada peranti lama. Mulai tiga peranti, beberapa peranti mesti
+bersetuju. Peranti yang dikeluarkan membuang identiti kamu padanya
+sebaik sahaja ia mengetahuinya.
+
+Penting: Sesiapa yang ada 24 perkataan kamu boleh mendaftarkan peranti
+sendiri dengannya -- dan turut membaca. Kamu melihatnya pada "Peranti
+baharu telah menyertai". Mengeluarkan hanya membantu sebentar, kerana
+perkataan itu juga membuka pakej pemulihan kamu yang seterusnya; selepas
+itu hanya identiti baharu yang membantu.
 
 ### Putar kunci
 
@@ -860,11 +1042,18 @@ hanya boleh memulihkan bersama-sama dengan pakej itu.
 Apabila kamu kehilangan peranti kamu atau menetapkan satu yang baharu:
 
 1. Pasang Cleona pada peranti baharu.
-2. Pilih "Pulihkan" semasa permulaan.
+2. Pilih "Saya sudah ada 24 perkataan" semasa
+   permulaan.
 3. Masukkan 24 perkataan kamu.
 4. Cleona menghasilkan semula semua identiti kamu daripadanya -- dengan
    kunci yang sama seperti sebelum. Bagi kontak kamu, kamu masih orang
    yang sama.
+
+Jika salah satu peranti kamu sedia ada masih hidup, peranti baharu menjadi
+peranti tambahan (Bab 11). Jika peranti lama kamu hilang, peranti baharu
+menunjukkan "Menunggu peranti lain kamu" dan menawarkan "Keluarkan
+peranti lain". Dengan itu peranti baharu mengambil alih identiti kamu
+daripada pakej pemulihan dan mengeluarkan peranti-peranti lama.
 
 ### Apa yang kembali -- dan apa yang tidak
 
@@ -876,23 +1065,27 @@ dalamnya tercatat apa yang peranti baharu kamu perlukan untuk mencapai
 semula kontak kamu, dan apa yang dalam masa itu tersimpan untuk kamu
 dalam rangkaian. Untuk ini tiada kontak perlu dalam talian.
 
-Sejarah sembang sedia ada tidak kembali melalui pemulihan.
+Sejarah sembang lepasmu kamu dapatkan semula daripada kenalan-kenalan kamu: sebaik sahaja seorang kenalan boleh dihubungi semula, dia menghantar 10 mesej terbaharu bagi setiap perbualan yang kamu ada bersama, dan mesej kamu sendiri muncul semula sebagai milik kamu. Sejarah yang lebih lama kamu dapatkan dalam setiap sembang dengan "Dapatkan keseluruhan sejarah" — Cleona menunjukkan kepadamu terlebih dahulu berapa banyak jumlahnya. Apa yang tidak lagi dimiliki oleh kenalan itu sendiri, tidak dapat dia kembalikan kepada kamu. Jika salah satu peranti kamu masih hidup, kamu mendapatkan semula sejarah itu daripadanya, bukan daripada kenalan-kenalan kamu.
 
 Pakej pemulihan bertahan 7 hari dan diperbaharui oleh peranti kamu
 selagi ia berjalan; dalam tetapan kamu melihat sehingga bila ia sah.
 Jika tiada satu pun peranti kamu berjalan lebih daripada 7 hari, ia
 telah tamat tempoh. Kemudian 24 perkataan tetap memulihkan identiti
-kamu, tetapi kontak kamu kamu perlu jemput semula; apa yang dalam masa
+kamu, tetapi kontak kamu perlu jemput semula; apa yang dalam masa
 itu tersimpan untuk kamu dalam rangkaian telah hilang.
 
-### Memulihkan bermakna berpindah
+### Tiada peranti yang dimatikan secara senyap
 
-Jika peranti kamu yang dahulu kemudian mendapati identiti itu telah
-dipulihkan di tempat lain, ia membuang identiti itu padanya -- bersama
-sejarah sembangnya. Oleh itu: Sesiapa yang ada 24 perkataan kamu boleh
-mengambil identiti kamu dengan cara ini daripada peranti kamu. Sehingga
-semua kontak kembali, aplikasi mengingatkan kamu; dengan "Selesaikan
-dan baharui kunci" kamu mengakhiri pemulihan itu sendiri.
+24 perkataan tidak sekali-kali menghentikan peranti lain. Peranti lama
+baru berhenti apabila kamu mengeluarkannya -- daripada salah satu peranti
+kamu, atau, jika tiada lagi peranti lain yang berjalan, daripada peranti
+baharu ("Keluarkan peranti lain"). Kemudian peranti baharu kamu mendapat
+kunci baharu, kontak kamu mengetahuinya, dan peranti lama membuang
+identiti kamu padanya sebaik sahaja ia kembali dalam talian.
+
+Seorang kontak yang tidak dalam talian selama 7 hari selepas itu tidak
+melihat tanda diterima pada mesej-mesejnya daripada masa itu dan boleh
+menghantarnya semula.
 
 ### Apa yang tiada siapa dapat pulihkan
 
@@ -1009,7 +1202,8 @@ tiga suis rangkaian:
   penghala kamu sendiri membuka sebuah pintu untuk Cleona. Jika ia
   berjaya, peranti kamu lebih mudah dihubungi oleh orang lain dan
   membantu rangkaian. Cleona hanya berkomunikasi dengan penghala kamu,
-  bukan dengan internet.
+  bukan dengan internet. Jika penghala kamu menolak, dalam bab 2 di bawah
+  "Menetapkan pemetaan port" tertulis apa yang boleh kamu buat.
 - **Entri alamat awam** (lalai: aktif). Jika peranti kamu masih
   mempunyai terlalu sedikit jiran, ia melihat dalam sebuah direktori
   awam (Nostr) untuk titik masuk lain, dan jika ia sendiri mudah
@@ -1273,6 +1467,7 @@ individu gagal atau disekat:
    kemas kini separuh atau tidak disahkan.
 3. Jika kamu mengetik "Pasang", pemasangan bermula tanpa soalan lanjut.
    Pada Android sistem tambahan memaparkan dialog pemasangannya.
+   Pada telefon Samsung, "Penyekat Automatik (Auto Blocker)" menyekat pemasangan selagi ia dihidupkan -- lihat "Memasang aplikasi" dalam bab 2.
 
 Versi lama tidak ditawarkan -- sebuah kemas kini sentiasa hanya ke
 hadapan. Jika satu versi sudah terlalu lama sehingga ia tidak lagi boleh

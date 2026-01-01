@@ -192,6 +192,7 @@ extension IdentityDeletionOps on CleonaService {
     _storeCached?.close();
     _storeCached = null;
     identity.retireStore();
+    _leaveEveryEdge();
     for (final name in const [
       'messages.db',
       'messages.db-wal',
@@ -231,5 +232,44 @@ extension IdentityDeletionOps on CleonaService {
     _log.warn('TWIN_IDENTITY_DELETED: $deleted encrypted stores '
         'removed, memory cleared');
     onStateChanged?.call();
+  }
+
+  /// S448: a wiped identity serves no edge any more (§14.4 "deletes every
+  /// identity on itself as a deletion from another own device does",
+  /// §14.7 Type 17, §21.5.2) — the ONE place, run by every path that wipes
+  /// (Type 17, lock-out, Type 23, retirement after a recovery elsewhere),
+  /// right after the store is closed for good.
+  ///
+  /// Until here the service stayed attached to everything the host and the
+  /// device hand edges to, and only the host's `removeIdentity` (`stop()` +
+  /// `serviceDeregister`) took it out — later, in an event of its own, or
+  /// in-process never. Every edge in between reached for the closed store:
+  /// the moderation desk threw (S448, `smoke_co_sign_lock_out` exit 255),
+  /// the rest logged "Store of a wiped identity not opened again".
+  ///
+  /// Three things, the same the host's removal does, now at the wipe:
+  ///  * `_disposed` — the flag `stop()` sets first; the mailbox's receive
+  ///    paths and the resumes of this service end at it;
+  ///  * the moderation desk, which is the DEVICE's (§16.0) and outlives the
+  ///    wipe ([ChannelModerationService.dispose]);
+  ///  * the host: [serviceDeregister] takes the service out of the host's
+  ///    set of services — readiness, first collection, collection answered,
+  ///    keeper shown, bulk edge, network change all iterate that set — and
+  ///    detaches and deregisters the mailbox. The LAST mailbox is not
+  ///    deregistered (`Node.deregister` keeps one): it goes to the host
+  ///    layer as the event "the last mailbox left" (`onLastMailboxLeft`,
+  ///    S448 O-1), and the host layer stops the whole host once the
+  ///    current receive has returned (§14.7 Type 17); without a host layer
+  ///    (probes, smokes) it stays until the host is stopped. The host's
+  ///    later `removeIdentity` finds nothing left to deregister
+  ///    (idempotent).
+  ///
+  /// The service's own clocks stay with `stop()`, which the host still
+  /// runs; `stop()` saves nothing for a retired store (S427-NT-2).
+  void _leaveEveryEdge() {
+    _disposed = true;
+    _moderation.dispose();
+    final p = myceliumMailbox;
+    if (p != null) serviceDeregister(p.host, this, report: _log.info);
   }
 }

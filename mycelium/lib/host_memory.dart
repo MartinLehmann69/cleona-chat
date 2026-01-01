@@ -109,6 +109,7 @@ import 'package:mycelium/neighbourhood.dart';
 import 'package:mycelium/neighbourhood_contacts.dart' show kContactSeats;
 import 'package:mycelium/neighbours_packet.dart' show kCallPort;
 import 'package:mycelium/pair.dart' show kCodeLength;
+import 'package:mycelium/start_step.dart';
 
 /// The current version of the host file — public for the smoke of the
 /// enforcer, which would otherwise have to pin a number.
@@ -180,8 +181,9 @@ class HostMemory {
   /// [within] throws.
   static HostMemory clearedWithin(DeviceRecords records,
       {void Function(String)? report}) {
-    int? rescued;
-    final old = records.read(kRecordHost);
+    int? rescued; // S451: each step of the start as a line ([startStep])
+    final old = startStep(
+        'host memory read', report, () => records.read(kRecordHost));
     if (old != null && old.isNotEmpty && old[0] != _version) {
       rescued = _portFromHeader(old);
       records.remove(kRecordHost);
@@ -189,7 +191,7 @@ class HostMemory {
           '${old[0]}, running is $_version — old stock removed, the node '
           'starts empty instead of not at all');
     }
-    final g = within(records);
+    final g = startStep('host memory load', report, () => within(records));
     final port = rescued;
     if (port != null && g._ownPort == null) {
       g._ownPort = port;

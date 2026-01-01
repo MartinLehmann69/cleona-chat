@@ -88,8 +88,10 @@ class MessageStore extends EncryptedStore {
         CLogger.get('MessageStore',
             profileDir: File(path).parent.path);
 
-    final db = EncryptedStore.openDatabase(path, key,
-        fail: MessageStoreException.new);
+    // S451: a slow open writes a warning ([EncryptedStore.timedOn]).
+    final db = EncryptedStore.timedOn(log, 'MessageStore', 'open', '-',
+        () => EncryptedStore.openDatabase(path, key,
+            fail: MessageStoreException.new));
     try {
       final store = MessageStore._(db, log);
       store._migrate();
@@ -266,10 +268,22 @@ class MessageStore extends EncryptedStore {
   /// Remembers a received delivery identifier — idempotent: a second
   /// keep of the same identifier is one row, not two. Nothing here ever
   /// deletes a row; the span is the identity's, not a peer's (V-3 = a:
-  /// the identifiers of a deleted contact stay).
+  /// the identifiers of a deleted contact stay) — with the one exception
+  /// of [receivedIdForget].
   void receivedIdKeep(Uint8List id) {
     _assertReceivedIdLength(id);
     db.execute('INSERT OR IGNORE INTO received_ids(id) VALUES (?);', [id]);
+  }
+
+  /// Forgets a received delivery identifier the application did NOT take
+  /// (§16.2.2 "A frame can arrive before the role it needs", D-152): at the
+  /// bound of waiting frames a further frame of that sender is not taken
+  /// and not acknowledged, and its sender sends it again under the same
+  /// identifier (§9.3). Kept here, the second sending would be refused as
+  /// a copy and acknowledged — the frame would be lost.
+  void receivedIdForget(Uint8List id) {
+    _assertReceivedIdLength(id);
+    db.execute('DELETE FROM received_ids WHERE id = ?;', [id]);
   }
 
   void _assertReceivedIdLength(Uint8List id) {
@@ -626,7 +640,8 @@ class MessageStore extends EncryptedStore {
   // plus `deleteSync(recursive: true)`, without a name list. That is
   // owner decision 3 of 03.09. ("Option A, delete everything"), and the
   // migration plan explicitly excludes profile migration code
-  // (`docs/MIGRATION_V3_TO_V4_0_MYZEL.md:10315-10318`).
+  // (deleted plan `docs/MIGRATION_V3_TO_V4_0_MYZEL.md:10315-10318`, git
+  // `e5ce37ece`).
   //
   // Whoever in future adds a read path for old `.json.enc` files here
   // builds against a decision, not against a gap.

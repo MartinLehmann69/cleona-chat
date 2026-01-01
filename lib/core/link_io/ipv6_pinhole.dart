@@ -339,6 +339,26 @@ class Pinhole {
       '${lifetime}s)';
 }
 
+/// What the own router answered to the pinhole request at one edge.
+enum PinholeOutcome {
+  /// The device has no global IPv6 address — nothing was asked.
+  noGlobalIpv6,
+
+  /// A pinhole was granted.
+  granted,
+
+  /// A router answered and refused (PCP error code, InboundPinholeAllowed=0,
+  /// AddPinhole without a grant).
+  refused,
+
+  /// The router reports its IPv6 firewall off — nothing to grant; no
+  /// evidence under §11.8a either.
+  firewallOff,
+
+  /// No router answered (no PCP answer, no WANIPv6FirewallControl).
+  noAnswer,
+}
+
 // ── The coordinator ─────────────────────────────────────────────────
 
 /// Asks the own router for an IPv6 pinhole for the data port,
@@ -398,6 +418,15 @@ class Ipv6Pinhole {
 
   Pinhole? get active => _active;
 
+  /// What the router answered at this edge, `null` while it was not asked
+  /// (S447 B-2, §25.9 "UPnP/PCP status"): the NAT assistant tells "the
+  /// router refused" apart from "no router answered". Set by [toEdge], no
+  /// packet of its own.
+  PinholeOutcome? get outcome => _outcome;
+  PinholeOutcome? _outcome;
+  bool _sawRefusal = false;
+  bool _sawFirewallOff = false;
+
   /// For the guard: changes on every edge and on teardown.
   int get generation => _generation;
 
@@ -411,10 +440,13 @@ class Ipv6Pinhole {
     final edgeSince = DateTime.now();
     await _giveUp();
     final gen = _generation;
+    _sawRefusal = false;
+    _sawFirewallOff = false;
 
     final u = await _environment();
     if (_stale(gen)) return;
     if (u == null) {
+      _outcome = PinholeOutcome.noGlobalIpv6;
       _log?.call('IPv6-Pinhole: no global IPv6 — nothing to ask');
       return;
     }
@@ -435,11 +467,25 @@ class Ipv6Pinhole {
     p ??= await _upnpCreate(u, edgeSince, gen);
     if (_stale(gen)) return;
     if (p == null) {
+      _outcome = _sawRefusal
+          ? PinholeOutcome.refused
+          : (_sawFirewallOff
+              ? PinholeOutcome.firewallOff
+              : PinholeOutcome.noAnswer);
       _log?.call('IPv6-Pinhole: not granted by the router — '
           'reachability unchanged');
       return;
     }
+    _outcome = PinholeOutcome.granted;
     _set(p, gen);
+  }
+
+  /// The edge network change without asking (S437 E-7/E-9,
+  /// `router_mapping.dart` `forget`): the pinhole of the old network is
+  /// deleted as [toEdge] does first; nothing new is asked.
+  Future<void> giveUp() async {
+    if (_disposed) return;
+    await _giveUp();
   }
 
   /// MANDATORY on shutdown: deletes the pinhole at the router and stops
@@ -470,6 +516,7 @@ class Ipv6Pinhole {
       return null;
     }
     if (a.result != pcpResultSuccess) {
+      _sawRefusal = true;
       _log?.call('IPv6 pinhole: PCP refused '
           '(${pcpResultName(a.result)})');
       return null;
@@ -521,11 +568,13 @@ class Ipv6Pinhole {
         // §2.4.2: firewall off means "all inbound … traffic is allowed".
         // That is NOT a granted pinhole and thus no proof under
         // §11.8a — nothing changes.
+        _sawFirewallOff = true;
         _log?.call('IPv6-Pinhole: router reports FirewallEnabled=0 — no '
             'pinhole needed, none created');
         continue;
       }
       if (!status.inboundPinholeAllowed) {
+        _sawRefusal = true;
         _log?.call('IPv6-Pinhole: router allows no pinholes '
             '(InboundPinholeAllowed=0)');
         continue;
@@ -538,7 +587,10 @@ class Ipv6Pinhole {
           source: _source(u));
       if (_stale(gen)) return null;
       final id = r.uniqueId;
-      if (id == null) continue;
+      if (id == null) {
+        _sawRefusal = true; // the router answered AddPinhole without a grant
+        continue;
+      }
       return Pinhole(
         address: u.own,
         port: port,
@@ -678,6 +730,7 @@ class Ipv6Pinhole {
   /// datagram or one SOAP request).
   Future<void> _giveUp() async {
     _generation++;
+    _outcome = null;
     _timer?.cancel();
     _timer = null;
     final p = _active;

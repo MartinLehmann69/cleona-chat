@@ -89,6 +89,15 @@ extension NodeOutside on Node {
   void reachabilityEvidenceFrom(bool Function() source) =>
       _evidence[this] = source;
 
+  /// Whether this node is a keeper (§16.2.5 "Keepers": an always-on desktop
+  /// with evidenced reachability) — shown in the evidence byte of its `0x25`
+  /// to a device that reads it (R-1 a, `code_registration.dart`). The host
+  /// answers it ([keeperCapableFrom], `HostChannel.keeps`); without one, no.
+  bool get keeperCapable => _keeper[this]?.call() ?? false;
+
+  /// Wired by the host's channel wiring (`host_channel.dart`).
+  void keeperCapableFrom(bool Function() source) => _keeper[this] = source;
+
   /// The outer IPv4 endpoint of a granted, unexpired router mapping (§7.3),
   /// or `null`. The host network answers it ([mappedAddressFrom]).
   CardAddress? get mappedAddress => _mapped[this]?.call();
@@ -104,3 +113,4 @@ bool _sameIp(CardAddress a, CardAddress b) =>
 final Expando<Uint8List? Function()> _publisher = Expando('publisher key');
 final Expando<bool Function()> _evidence = Expando('own reachability evidence');
 final Expando<CardAddress? Function()> _mapped = Expando('granted mapping');
+final Expando<bool Function()> _keeper = Expando('own keeper capability');

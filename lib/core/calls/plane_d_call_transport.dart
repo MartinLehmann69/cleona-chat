@@ -65,9 +65,8 @@ import 'package:cleona/core/calls/loss_report.dart';
 import 'package:cleona/core/calls/punch_window.dart';
 import 'package:cleona/core/link_io/d_frame.dart';
 import 'package:cleona/core/link_io/d_socket.dart';
-import 'package:cleona/core/link_io/link_host.dart' show ObservedAddressBook;
 import 'package:cleona/core/log/clogger.dart';
-import 'package:cleona/core/sync/entry_record.dart' show EntryAddress;
+import 'package:cleona/core/calls/entry_address.dart';
 import 'package:cleona/generated/proto/transport.pb.dart' as proto;
 
 /// The signaling delivery of the service layer (`sendToUser`). The
@@ -117,11 +116,6 @@ final class CallPlaneD {
   /// A punch packet arrives at the binding or nowhere.
   final int ownPort;
 
-  /// The node's §17.3 address mirror from the link-layer handshake, or
-  /// `null` on the 4.2 path, where the data port has no link layer and the
-  /// mirror comes as [mirrored] (S398-W2).
-  final ObservedAddressBook? observed;
-
   /// The node's §17.3 mirror under 4.2: the own address as a neighbour
   /// outside the own segment saw it (`plane_d_host.dart`). A FUNCTION for
   /// the same reason as [mapped] — it is learned after the start and
@@ -169,7 +163,6 @@ final class CallPlaneD {
   const CallPlaneD({
     required this.socket,
     required this.ownPort,
-    this.observed,
     this.mapped,
     this.mirrored,
     this.localAddresses,
@@ -347,7 +340,6 @@ class PlaneDCallTransport implements CallTransport {
     if (d == null) return Uint8List(0);
     final k = await ownCallCandidates(
         ownPort: d.ownPort,
-        observed: d.observed,
         mapped: d.mapped?.call(),
         mirrored: d.mirrored?.call() ?? const [],
         localAddresses: d.localAddresses);
@@ -439,7 +431,6 @@ class PlaneDCallTransport implements CallTransport {
     final own = _ownCandidates ??
         await ownCallCandidates(
             ownPort: d.ownPort,
-            observed: d.observed,
             mapped: d.mapped?.call(),
             mirrored: d.mirrored?.call() ?? const [],
             localAddresses: d.localAddresses);
@@ -885,7 +876,7 @@ class PlaneDCallTransport implements CallTransport {
     // C-9/C-10/C-11, K31-3)."
     //
     // **Two of its three pieces have been wrong since 05.09.2026.** §17.1.1
-    // gives Plane D a fourth frame kind, and §17.7 closes K31-3.
+    // gives Plane D a fourth frame kind, and §17.7 settles the topology.
     // Tree maintenance and RTT probes very much have a carrier since then —
     // [sendControl]. The sentence stays as a CORRECTION instead of
     // disappearing; an outdated status line that silently

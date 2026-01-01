@@ -16,9 +16,12 @@
 /// unchanged in the daemon and in smoke tests.
 library;
 
+import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 import 'package:cleona/core/calls/live_media_frame_budget.dart';
+import 'package:cleona/core/calls/video_fragments.dart';
 import 'package:cleona/core/calls/video_pipeline.dart';
 import 'package:cleona/core/calls/video_preset.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
@@ -94,7 +97,27 @@ class GroupVideoReceiver {
     _peerSendKeys[senderUserHex] = key;
   }
 
-  /// Process an incoming video frame from a peer.
+  /// Per-sender reassembly of fragmented frames (§17.1, S442 GV-3): the
+  /// sender splits every frame larger than one D frame
+  /// (`GroupCallManager.sendGroupVideoFrame`). One per sender, because the
+  /// senders number their frames independently.
+  final Map<String, VideoFrameReassembler> _reassemblers = {};
+
+  /// Feeds one group media body — a whole serialized `VideoFrame` or one
+  /// fragment of it. The decoder sees whole frames only; a keyframe that did
+  /// not arrive whole asks its sender for a new one (no resend, §17.6).
+  void addFragment(String senderHex, Uint8List body) {
+    if (_disposed) return;
+    final reassembler = _reassemblers.putIfAbsent(
+        senderHex,
+        () => VideoFrameReassembler()
+          ..onKeyframeLost = () => onKeyframeNeeded?.call(senderHex));
+    final whole = reassembler.add(body);
+    if (whole == null) return;
+    addFrame(senderHex, whole);
+  }
+
+  /// Process an incoming whole video frame from a peer.
   ///
   /// [senderHex]: Participant node ID (hex).
   /// [videoFrameData]: Serialized VideoFrame proto (encrypted H.264 payload).
@@ -200,7 +223,9 @@ class GroupVideoReceiver {
         }
         _log.info('Group video: decode-only session for $short '
             '(negotiated=${pipeline.negotiated})');
-        return PeerVideoState(pipeline: pipeline);
+        final peer = PeerVideoState(pipeline: pipeline);
+        unawaited(_attachTexture(short, peer, pipeline));
+        return peer;
       case VideoOpenRateUnachievable():
         // Cannot happen for a decode-only session in a correct backend — the
         // ceiling bounds an encoder that was never created. Logged rather than
@@ -216,6 +241,31 @@ class GroupVideoReceiver {
             'BELOW_DEVICE_MINIMUM for ${config.width}x${config.height} — '
             'peer stays without picture');
         return PeerVideoState();
+    }
+  }
+
+  /// The peer's remote picture (S442 V-3): on Apple the app registers the
+  /// Flutter texture for this session; the next accepted frame publishes its
+  /// id through [_publishTexture]. A session without a texture shows no
+  /// picture — said once per session, on every platform (owner S442 E-13).
+  Future<void> _attachTexture(
+      String short, PeerVideoState peer, VideoPipeline pipeline) async {
+    final note = await pipeline.attachPlatformTexture();
+    if (_disposed || !identical(peer.pipeline, pipeline) || !pipeline.isRunning) {
+      return;
+    }
+    final int? id;
+    try {
+      id = pipeline.textureId;
+    } on VideoPipelineException catch (e) {
+      _log.warn('video_texture none for $short — the picture cannot be shown: $e');
+      return;
+    }
+    if (id == null) {
+      _log.warn('video_texture none for $short — the picture cannot be shown '
+          '(${Platform.operatingSystem}, library=${pipeline.libraryPath}, '
+          'registrar=${VideoPipeline.textureRegistrar != null}'
+          '${note == null ? '' : ', $note'})');
     }
   }
 
@@ -250,6 +300,7 @@ class GroupVideoReceiver {
       if (hadTexture) onPeerTexture?.call(nodeIdHex, null);
     }
     _peerSendKeys.remove(nodeIdHex);
+    _reassemblers.remove(nodeIdHex);
   }
 
   /// Number of active video peers.
@@ -271,6 +322,7 @@ class GroupVideoReceiver {
       if (hadTexture) onPeerTexture?.call(entry.key, null);
     }
     _peers.clear();
+    _reassemblers.clear();
     _log.info('GroupVideoReceiver disposed');
   }
 }

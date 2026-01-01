@@ -298,9 +298,10 @@ extension IdentityRunOps on CleonaService {
   ///
   /// The cadence is kept per deleted index, as the own bundle's
   /// (`BundleBox.lastDeposit`, §13.3.4): a minimal bundle counts as laid only
-  /// when at least one holder acknowledged it; without a receipt, or when
-  /// laying throws, the previous time stays and the next occasion lays it
-  /// again. An index being laid by a call still running is not laid twice.
+  /// when the deposit was placed (§8.2, three holders per §13.3.1); NOT
+  /// placed, or when laying throws, the previous time stays and the next
+  /// occasion lays it again (S451 LG-1). An index being laid by a call still
+  /// running is not laid twice.
   Future<void> recoveryDeletedLay() async {
     final p = myceliumMailbox;
     final seed = identity.masterSeed;
@@ -335,8 +336,8 @@ extension IdentityRunOps on CleonaService {
     }
   }
 
-  /// When the minimal bundle of the deleted [index] was last acknowledged by
-  /// a holder, or `null` (§13.7, §13.3.4).
+  /// When the minimal bundle of the deleted [index] was last placed (§8.2),
+  /// or `null` (§13.7, §13.3.4).
   DateTime? recoveryDeletedLaidAt(int index) =>
       _recoveryDeletedLaidAt.at[index];
 
@@ -367,8 +368,8 @@ extension IdentityRunOps on CleonaService {
       final pair = recoveryBoxKey(recoveryKey(seed, j), utcDay(at));
       final (done, holders) =
           await p.node.depositNamed(sealed, dayValue(pair.pk), named);
-      // As `BundleBox.lastDeposit`: laid only with a receipt (§13.3.4).
-      if (holders > 0) lays.at[j] = at;
+      // As `BundleBox.lastDeposit`: laid only when placed (§13.3.1, §8.2).
+      if (done) lays.at[j] = at;
       _log.info('Identity run (§13.7): minimal bundle (active = false) for '
           'deleted index $j — ${done ? "placed" : "NOT placed"}, $holders '
           'holder(s)');
@@ -377,7 +378,7 @@ extension IdentityRunOps on CleonaService {
 }
 
 /// The minimal bundles of the deleted indices (§13.7) of this process: per
-/// index the time a holder last acknowledged one ([at]) — they follow the own
+/// index the time one was last placed ([at]) — they follow the own
 /// bundle's cadence (§13.3.4) — and the indices a running call lays
 /// ([laying]), so that two calls do not lay the same index twice.
 class _DeletedIndexLays {

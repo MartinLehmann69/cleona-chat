@@ -168,7 +168,10 @@ RememberedInvitation rememberedFrom(inv.Invitation e) => (
       revoke: e.revoke,
       inPerson: e.inPerson,
       label: e.label,
-      requests: e.requests.all,
+      // A distress record's requests (up to 7 × 100, §13.4.3) go in the
+      // trailing section of the first-contact store, never here: this part
+      // is what a 4.2.8/4.2.9 reader decodes, and it takes at most 20.
+      requests: e.distress ? const [] : e.requests.all,
       cardNeighbour: e.cardNeighbour,
       shownAtMs: e.shownAtMs,
     );

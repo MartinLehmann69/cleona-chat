@@ -14,6 +14,7 @@ import 'package:cleona/ui/screens/calendar_screen.dart';
 import 'package:cleona/ui/screens/poll_editor_screen.dart';
 import 'package:cleona/ui/screens/home_screen.dart';
 import 'package:cleona/ui/screens/nat_wizard/nat_wizard_dialog.dart';
+import 'package:cleona/ui/screens/nat_wizard/nat_wizard_flow.dart';
 import 'package:cleona/ui/screens/nat_wizard/nat_wizard_instructions_screen.dart';
 import 'package:cleona/ui/screens/nat_wizard/nat_wizard_router_select_screen.dart';
 import 'package:cleona/core/platform/daemon_stdio.dart';
@@ -62,6 +63,8 @@ import 'package:cleona/core/update/install_source.dart';
 import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:cleona/core/calls/video_engine.dart';
+import 'package:cleona/core/calls/video_pipeline.dart' show VideoPipeline;
+import 'package:cleona/core/platform/apple_video_texture.dart';
 import 'package:cleona/core/crypto/sodium_ffi.dart';
 import 'package:cleona/core/crypto/oqs_ffi.dart';
 import 'package:cleona/core/platform/window_show.dart';
@@ -80,6 +83,7 @@ import 'package:cleona/core/log/log_redaction.dart';
 import 'package:cleona/core/log/redacted_debug_print.dart';
 import 'package:cleona/ui/flutter_error_route.dart';
 import 'package:cleona/ui/focus_trace.dart';
+import 'package:cleona/ui/text_input_channel_trace.dart';
 import 'package:cleona/core/platform/lifecycle_drain_observer.dart';
 import 'package:cleona/core/platform/notification_tap.dart';
 import 'package:cleona/core/platform/notification_tap_receiver.dart';
@@ -91,7 +95,7 @@ import 'package:cleona/core/update/binary_update_manager.dart';
 import 'package:cleona/core/update/gui_update_start.dart';
 import 'package:cleona/core/update/update_offer.dart';
 import 'package:cleona/core/update/user_copy.dart';
-import 'package:cleona/core/sync/cover_stream.dart' show CoverSaver;
+import 'package:cleona/core/service/cover_saver.dart' show CoverSaver;
 import 'package:cleona/core/platform/apk_installer.dart';
 import 'package:cleona/ui/screens/update_required_screen.dart';
 import 'package:cleona/ui/screens/first_start_wipe_notice_screen.dart';
@@ -136,6 +140,7 @@ const List<(String, String)> kThirdPartyLicenseEntries = [
   ('libvorbis', 'assets/licenses/libvorbis.txt'),
   ('webrtc-audio-processing', 'assets/licenses/webrtc_audio_processing.txt'),
   ('Abseil', 'assets/licenses/abseil.txt'),
+  ('libsmb2', 'assets/licenses/libsmb2.txt'),
 ];
 
 /// Loads every bundled third-party license text and hands it to
@@ -254,6 +259,12 @@ void main() async {
   // §4.5.3: every console line of this process goes through the log
   // redaction — first statement, before anything can call `debugPrint`.
   RedactedDebugPrint.install();
+  // S456 E-2 measurement (00w.05): on beta desktop builds the binding gets a
+  // messenger that logs the text input channel (`text_input_channel_trace.dart`);
+  // everywhere else the default binding below, unchanged.
+  final textInputTrace = TextInputTraceBinding.installIfWanted(
+      (Platform.isLinux || Platform.isWindows || Platform.isMacOS) &&
+          activeNetworkChannel == NetworkChannel.beta);
   WidgetsFlutterBinding.ensureInitialized();
   // §21.4: before anything reads or creates the profile directory.
   final profileMove = ProfileMove.ensure();
@@ -432,6 +443,8 @@ void main() async {
     // never a key or character) — beta only.
     if (activeNetworkChannel == NetworkChannel.beta) {
       KeyTrace(guiInputLog.info).install();
+      // S456 E-2 measurement: the text input channel, both directions.
+      textInputTrace?.sink = guiInputLog.info;
     }
     guiInputNote = budgetedNote(guiInputLog.warn);
   }
@@ -973,6 +986,15 @@ bool _keyringFileVariantWarningDue() {
 class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
   static CleonaAppState? _instance;
 
+  /// S451 A-6 measurement (AVM 60.A01): which event asked for the latest
+  /// rebuild. A service callback that carries an event names it in
+  /// [_pendingNotifyCause] right before `notifyListeners()`; every other
+  /// caller counts as `other`. Read by the chat list's log line only.
+  String? _pendingNotifyCause;
+  int notifySeq = 0;
+  String lastNotifyCause = 'none';
+  DateTime? lastNotifyAt;
+
   ICleonaService? _service;
   IpcClient? _ipcClient;
   bool _isInitialized = false;
@@ -1085,6 +1107,27 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
   /// null = video stopped). No longer per-frame — the texture is valid for
   /// the pipeline's lifetime; the native backend renders into it continuously.
   void Function(int? textureId)? onRemoteVideoTextureChanged;
+
+  /// Group call video (S442 GV-2): the texture each participant's picture is
+  /// drawn into, by participant (UserID hex). Filled from
+  /// `CleonaService.onGroupVideoTexture` (in-process service only — the
+  /// desktop daemon has no video path, §17.5); a participant without an
+  /// entry shows its avatar.
+  final Map<String, int> _groupVideoTextures = {};
+  Map<String, int> get groupVideoTextures =>
+      Map.unmodifiable(_groupVideoTextures);
+
+  /// A participant's picture became drawable under [textureId], or is gone
+  /// when it is null — what `CleonaService.onGroupVideoTexture` reports.
+  void groupVideoTextureChanged(String senderHex, int? textureId) {
+    if (textureId == null) {
+      if (_groupVideoTextures.remove(senderHex) == null) return;
+    } else {
+      if (_groupVideoTextures[senderHex] == textureId) return;
+      _groupVideoTextures[senderHex] = textureId;
+    }
+    notifyListeners();
+  }
 
   /// Non-null while a second (or later) identity is being created.
   /// Set before PQ keygen starts so the IdentityTabBar can show
@@ -1528,6 +1571,10 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void notifyListeners() {
+    notifySeq++;
+    lastNotifyCause = _pendingNotifyCause ?? 'other';
+    _pendingNotifyCause = null;
+    lastNotifyAt = DateTime.now();
     super.notifyListeners();
     if (Platform.isAndroid) _updateAndroidNotification();
   }
@@ -1548,14 +1595,10 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     // reports progress, not success"). A reachable peer count says
     // nothing about whether a message can be placed.
     //
-    // COMPOSITION. §22-O-3 is OPEN: (a) three fixed texts per
-    // state, (b) state plus partner count, (c) state plus
-    // remaining task. Here stands (a) — the only variant that does not
-    // anticipate a decision: each of the three variants needs the three state texts,
-    // (b) and (c) only append something. The connection kind
-    // stays as a TRAILING addition, because it answers a different question
-    // (§22.9: "complementary … not competing") and because it
-    // already stands there today.
+    // COMPOSITION (§22.9 "Text of the Android foreground notification"):
+    // one of three fixed texts per state, followed by the connection
+    // kind — a TRAILING addition, because it answers a different question
+    // (§22.9: "complementary … not competing").
     //
     // The texts come from `translations.dart` (§24.4.1). Before, they
     // were German literals — in each of the 34 languages the same German
@@ -1774,6 +1817,12 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     _natWizardResetCounter++;
     notifyListeners();
   }
+
+  /// §25.9 (D-164, S451 F-2): bumped when "later"/"never" is set from
+  /// outside the home screen (`gui_action('nat_wizard_dialog_action')`) —
+  /// HomeScreen then removes the offer notice, as a click on it would.
+  int _natOfferCloseCounter = 0;
+  int get natOfferCloseCounter => _natOfferCloseCounter;
   bool get isInitialized => _isInitialized;
   bool get hasProfile => _hasProfile;
   ThemeMode get themeMode => _themeMode;
@@ -3595,13 +3644,20 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     debugPrint('[main] mycelium host started on port ${_host!.port}');
+    // S448 O-1 (§14.7 Type 17, §14.4, §21.5.2): the last mailbox left — the
+    // device hosts no identity any more, the host stops now. NOT in the
+    // stack of the receive that wiped the identity: `Future(…)` runs after
+    // it returned (the pattern of `onIdentityDeletedRemotely`). The rest of
+    // the transition into "zero identities" stays with `_identityFernDeleted`.
+    onLastMailboxLeft(_host!, () => unawaited(Future(_hostStop)));
     // Plane D (§17, S398-W2): call frames on this host's one data port
     // (§11.1), beside its shell (§17.1). Until S398 only `attachV41` did
     // this, and it has no caller — every call was rejected.
     planeDAttach(_host!, _inProcessServices.values, report: hostLog.info);
-    // The moment "start" (S388): ONE service per process carries the update.
-    attachUpdateToService(_host!, _inProcessServices.values.first,
-        moment: (m) => _updateManifestAsk(moment: m), report: hostLog.info);
+    // The moment "start" (S388): ONE service per process carries the update,
+    // and it is the offer's source ([_updateCarrierBind], S449).
+    _updateCarrierBind(_host!, _inProcessServices.values.first,
+        momentBound: false);
     // The port mapping (task D, §7.3) is the host's own since S408 P15
     // (A-4): asked at its edge start inside `hostStart`, not awaited.
     // The release in the healthy case: the port is assigned, a wake-up
@@ -4035,8 +4091,8 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
   /// The steps both deletion paths share, in their order: out of the map
   /// (and the badge recomputed over the remaining ones), stop, and
   /// UNREGISTER THE MAILBOX OF THIS IDENTITY (S387) — without that the host
-  /// would keep delivering to a stopped service. The last mailbox stays at
-  /// the node until `_hostStop` stops the whole host.
+  /// would keep delivering to a stopped service. The last mailbox leaving
+  /// stops the whole host (`_hostStop`, S448 O-1, `onLastMailboxLeft`).
   Future<CleonaService?> _inProcessServiceRemove(String nodeIdHex) async {
     final service = _inProcessServices.remove(nodeIdHex);
     _updateAndroidBadge();
@@ -4049,7 +4105,53 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     if (host != null && service != null) {
       serviceDeregister(host, service, report: debugPrint);
     }
+    // The update carrier and the offer's source do not stay at a stopped
+    // service (S449).
+    if (service != null) _updateCarrierLeft(service);
     return service;
+  }
+
+  /// THE ONE RULE OF THE UPDATE CARRIER (S449) — the same as in the daemon
+  /// (`service_daemon.dart` `_updateCarrierBind`): ONE service per process
+  /// carries the update (`attachUpdateToService`), and the offer collects and
+  /// installs at exactly that one (`UpdateOffer.sourceMoved`). Both move
+  /// together when the host starts and when the carrying identity leaves
+  /// while others run ([_updateCarrierLeft]). Until S449 `_updateOffer` kept
+  /// the first reporter for the life of the app: after "zero identities" and
+  /// a new setup in the same process, or after the carrying identity was
+  /// deleted, the source was a stopped service — nothing was collected, and
+  /// a click installed nothing.
+  ///
+  /// [momentBound]: the running [host] carried the update already, so its
+  /// moment "new neighbour" is chained once; a second chain would ask the
+  /// manifest twice per new neighbour (working rule 5). The moment function
+  /// asks every running service, so the existing chain stays.
+  void _updateCarrierBind(Host host, CleonaService service,
+      {required bool momentBound}) {
+    final neighbours = host.onNewNeighbours;
+    attachUpdateToService(host, service,
+        moment: (m) => _updateManifestAsk(moment: m),
+        report: CLogger.get('mycelium', profileDir: service.profileDir).info);
+    if (momentBound) host.onNewNeighbours = neighbours;
+    _updateOffer.sourceMoved(service);
+  }
+
+  /// [service] left ([_inProcessServiceRemove], after its mailbox is
+  /// deregistered). Was it the carrier, its collection ends with it — it
+  /// would write into a profile folder that falls next (§21.4.1) — and the
+  /// carrier with the source goes to the next running service, or the source
+  /// is free when none runs (the last mailbox left, the host stops; the next
+  /// host start binds one).
+  void _updateCarrierLeft(CleonaService service) {
+    if (!identical(_updateOffer.source, service)) return;
+    service.updateCarrier?.fetchAbort();
+    final host = _host;
+    final next = _inProcessServices.values.firstOrNull;
+    if (host == null || next == null) {
+      _updateOffer.sourceMoved(null);
+      return;
+    }
+    _updateCarrierBind(host, next, momentBound: true);
   }
 
   /// S398-W4 — the two surface holders that had no feeder.
@@ -4086,8 +4188,36 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     };
     // Keyed by message id, so a background identity's transfer cannot land
     // in the active identity's bubbles — no identity filter needed.
+    // S436 F2: the parts count of the same report is the record the service
+    // (or the IPC client) wrote just before calling — no second callback.
+    // S436 F2-a measurement (local log only, next to the service's
+    // `[E2E media-progress]` line): whether the surface was handed the
+    // report and keeps it — once per phase and per tenth of a transfer.
+    final log = CLogger.get('surface',
+        profileDir: service is CleonaService
+            ? service.profileDir
+            : AppPaths.dataDir);
+    final traced = <String, (TransferPhase, int)>{};
     service.onMediaTransferProgress = (conversationId, messageId, phase, percent) {
-      TransferProgressState.instance.report(messageId, phase, percent);
+      final rec = service.mediaTransferProgressOf(messageId);
+      final counted = rec != null && rec.phase == phase;
+      TransferProgressState.instance.report(messageId, phase, percent,
+          done: counted ? rec.done : 0, total: counted ? rec.total : 0);
+      final last = traced[messageId];
+      if (last == null || last.$1 != phase || last.$2 ~/ 10 != percent ~/ 10) {
+        traced.remove(messageId);
+        traced[messageId] = (phase, percent);
+        while (traced.length > TransferProgressState.atMost) {
+          traced.remove(traced.keys.first);
+        }
+        final shown = TransferProgressState.instance.of(messageId);
+        log.info('[E2E media-progress-ui] '
+            'msgId=${messageId.length > 8 ? messageId.substring(0, 8) : messageId} '
+            'phase=${phase.wireName} percent=$percent '
+            'parts=${counted ? '${rec.done}/${rec.total}' : '-'} '
+            'held=${shown != null} '
+            'active=${identical(service, _service)}');
+      }
     };
   }
 
@@ -4099,10 +4229,16 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
         _appLocale?.get(key) ?? trayTranslate(key, trayLocaleCode());
     service.onStateChanged = () {
       _guiAdopt();
+      _pendingNotifyCause = 'state changed';
       notifyListeners();
       if (identical(service, _service)) _pendingRotationApprovalsRecheck();
     };
-    service.onNewMessage = (convId, msg) => notifyListeners();
+    service.onNewMessage = (convId, msg) {
+      // S451 A-6 measurement: ids only (8 hex), never a text.
+      String short(String s) => s.length > 8 ? s.substring(0, 8) : s;
+      _pendingNotifyCause = 'new message ${short(convId)}/${short(msg.id)}';
+      notifyListeners();
+    };
     service.onContactRequestReceived = (nodeId, name) => notifyListeners();
     service.onContactAccepted = (nodeId) => notifyListeners();
     service.onIncomingCall =
@@ -4210,6 +4346,21 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
     service.createVideoEngine = (sharedSecret, onFrame) =>
         _createVideoEngine(sharedSecret, onFrame);
 
+    // S442 GV-2: the group receiver's textures reach the group call tiles.
+    // Until S442 nobody subscribed, and every tile stayed at its avatar.
+    service.onGroupVideoTexture = (senderHex, textureId) {
+      if (!identical(_service, service)) return;
+      groupVideoTextureChanged(senderHex, textureId);
+    };
+
+    // S442 V-3 (owner E-13): on iOS and macOS only the app can register the
+    // Flutter texture the remote picture is drawn into; every video session
+    // of this process asks for one through this registrar. Android's backend
+    // registers its own (MainActivity.kt); the daemon has no engine.
+    if (Platform.isIOS || Platform.isMacOS) {
+      VideoPipeline.textureRegistrar ??= AppleVideoTextureRegistrar();
+    }
+
     // V3.2 / §10.4 stage 7: CallKit (iOS) and the self-managed
     // ConnectionService (Android). Constructed here rather than inside
     // CallService because the MethodChannel implementation pulls in dart:ui,
@@ -4283,6 +4434,36 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
         channel.invokeMethod('cancelNotification', {'conversationId': convId});
       };
 
+      // §22.8 "A reaction" (S437 E-4 K-3): the conversation's own reaction
+      // notification beside its message notification — one line per
+      // reaction not yet seen (`MainActivity.kt` `postReactionNotification`).
+      // With "notification without content" every line reads the same
+      // "New message", so only the newest is shown.
+      service.onReactionNotification = (u) {
+        const channel = MethodChannel('chat.cleona/notification');
+        if (u.lines.isEmpty) {
+          unawaited(channel.invokeMethod('cancelReactionNotification',
+              {'conversationId': u.conversationId}).catchError((Object _) => null));
+          return;
+        }
+        if (u.added == null && u.removed == null) return;
+        final shown = service.notificationWithoutContent
+            ? [u.lines.last]
+            : u.lines;
+        unawaited(channel.invokeMethod('postReactionNotification', {
+          'conversationId': u.conversationId,
+          'identity': service.nodeIdHex,
+          'title': u.lines.last.title,
+          'lines': [
+            for (final l in shown) {'title': l.title, 'body': l.body},
+          ],
+          // §22.8, D-125: rings only when it alerts and the system
+          // notification carries the sound; a removal or a line within
+          // L4's 2 s is silent (E-1, E-3).
+          'silent': !u.bySystem,
+        }).catchError((Object _) => null));
+      };
+
       // Sound playback via platform channel
       service.notificationSound.onPlaySoundAndroid =
           (filename, notification) async {
@@ -4352,6 +4533,11 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
             .invokeMethod('cancelNotification', {'conversationId': convId})
             .catchError((Object _) => null));
       };
+      // §22.8 "A reaction" (S437 E-4 K-3): one notification per reaction,
+      // stacked with the conversation — shared with the cold start of the
+      // background wake-up.
+      service.onReactionNotification =
+          IosBackgroundFetch.reactionNotificationReceiver(service);
       // Vibration over the same channel as Android's message vibration
       // (S422 N-3): answered by `AppDelegate.swift` with the system's
       // vibration. The sound (S422 T-1): the `.caf` beside each Ogg file,
@@ -4947,9 +5133,13 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
           switch (which) {
             case 'later':
               svc.dismissNatWizard(durationSeconds: 7 * 24 * 3600);
+              _natOfferCloseCounter++; // the offer notice goes (D-164)
+              notifyListeners();
               break;
             case 'never':
               svc.dismissNatWizard(durationSeconds: 0);
+              _natOfferCloseCounter++; // the offer notice goes (D-164)
+              notifyListeners();
               break;
             case 'instructions':
               // Push the Step-2 router-select screen (same chain as the
@@ -4960,19 +5150,19 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
                 CLogger.get('nat-wizard', profileDir: svc.profileDir)
                     .info('loading RouterDb...');
                 final routerDb = await RouterDb.load();
+                // §25.9 (S447 B-2/B-5/B-7), as in home_screen: own address
+                // in the router's network, CGNAT evidence, router model.
+                final report = await natRouterReport(svc);
                 final navNow = navigatorKey.currentState;
                 if (navNow == null || !navNow.mounted) {
                   CLogger.get('nat-wizard', profileDir: svc.profileDir)
                       .warn('navigator state gone after RouterDb.load');
                   return;
                 }
-                // UPnP DETECTION DOES NOT EXIST IN V4.1 (gap G-12). Here stood
-                // `svc.getNetworkStats().upnpRouterInfo`; the field fell on
-                // 01.09.2026 (S360), because it had no filler any more
-                // and was permanently `null`. The user chooses his
-                // model from the list — the preselection has gone, the
-                // instructions have not.
-                const UpnpRouterInfo? detectedInfo = null;
+                final detectedInfo = natDetectedRouter(report);
+                final localIp = natWizardLocalIp(svc, report);
+                final carrierNat = report?.carrierNat ?? false;
+                final routerRefused = report?.refused ?? false;
                 CLogger.get('nat-wizard', profileDir: svc.profileDir)
                     .info('pushing NatWizardRouterSelectScreen');
                 navNow.push(
@@ -4986,9 +5176,9 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
                             builder: (_) => NatWizardInstructionsScreen(
                               entry: entry,
                               currentPort: svc.port,
-                              localIp: svc.localIps.isNotEmpty
-                                  ? svc.localIps.first
-                                  : null,
+                              localIp: localIp,
+                              carrierNat: carrierNat,
+                              routerRefused: routerRefused,
                               onRecheck: () => svc.recheckNatWizard(),
                             ),
                           ),
@@ -5204,8 +5394,10 @@ class CleonaAppState extends ChangeNotifier with WidgetsBindingObserver {
       // Leaves the process BEFORE `_isInitialized` may fall below (last
       // identity): the badge is recomputed over the remaining ones — over
       // none, if it was the last, which cancels every message notification.
-      // Out of the map, badge, stop, mailbox (S387). The last mailbox stays
-      // at the node until `_hostStop` below stops the whole host.
+      // Out of the map, badge, stop, mailbox (S387). If it was the last
+      // mailbox, the host stopped already when the wipe deregistered it
+      // (S448 O-1, `onLastMailboxLeft`); `_hostStop` below is then a no-op
+      // for the host.
       final service = await _inProcessServiceRemove(nodeIdHex);
       final warActive = identical(_service, service);
 

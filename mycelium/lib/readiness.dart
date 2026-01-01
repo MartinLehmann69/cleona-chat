@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:mycelium/card_address.dart' show CardAddress;
 import 'package:mycelium/neighbourhood.dart';
 import 'package:mycelium/neighbour_dropped.dart';
+import 'package:mycelium/node_helpers.dart' show shortFrom;
 import 'package:mycelium/own_segment.dart' show withinOwnSegment;
 import 'package:mycelium/shell_link.dart' show kLinkSilence;
 
@@ -58,8 +59,7 @@ enum ReadinessState {
 
 /// Callback on every change of state OR number — synchronously at the
 /// edge, never on setting, never without change.
-typedef OnReadiness = void Function(
-    ReadinessState state, int respondingCount);
+typedef OnReadiness = void Function(ReadinessState state, int respondingCount);
 
 /// From this many responding neighbours on, the node is `ready` (E1, §8.2).
 const int kThresholdReady = 2;
@@ -93,6 +93,7 @@ class Readiness {
       // addresses that left.
       removed: (gone) {
         final keys = [for (final a in gone.addresses) a.key];
+        report?.call('removed: ${keys.join(', ')} left the list (§11.8.5), node named: ${[for (final k in keys) _node[k] == null ? 'none' : shortFrom(_node[k]!)].join(', ')}'); // S451 OL-1, S452 N-2
         keys.forEach(_node.remove);
         keys.forEach(_silent.remove);
         keys.forEach(_said.remove);
@@ -102,7 +103,7 @@ class Readiness {
         final k = n.first.key; // [n] carries only the confirmed address
         _silent.remove(k); // it answers again: counter-evidence again
         final first = _said.add(k);
-        if (first) report?.call('responding: $k confirmed');
+        if (first) report?.call('responding: $k confirmed — in removal memory: ${dropped.memo(k)}, node named: ${_node[k] == null ? 'none' : shortFrom(_node[k]!)}'); // S452 N-2: none → onFirstAnswer asks
         _change(() {});
         if (first && !_node.containsKey(k)) onFirstAnswer?.call(n.address, n.port);
       },
@@ -350,9 +351,9 @@ class Readiness {
   /// rules apply) as confirmed and counts as answering (§22.7.1 Up edge).
   void returned(InternetAddress a, int p) {
     final k = '${a.address}:$p';
+    report?.call('responding: $k answered its path request — returns (§11.8.6), was in removal memory: ${dropped.memo(k)}');
     dropped.forget(a, p);
     _silent.remove(k);
-    report?.call('responding: $k answered its path request — returns (§11.8.6)');
     _neighbourhood.confirm(a, p, DateTime.now());
   }
 

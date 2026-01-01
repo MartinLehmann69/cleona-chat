@@ -19,6 +19,7 @@
 #   ./scripts/build-android-libs.sh whisper                # Only whisper.cpp arm64
 #   ./scripts/build-android-libs.sh voice                  # Only libcleona_voice arm64
 #   ./scripts/build-android-libs.sh link                   # Only libcleona_link arm64
+#   ./scripts/build-android-libs.sh --arch all smb2        # Only libsmb2 (archive SMB), both ABIs
 ###############################################################################
 set -euo pipefail
 
@@ -454,6 +455,36 @@ build_libcleona_link() {
     echo "  → $JNILIBS/libcleona_link.so.srchash ($(cat "$JNILIBS/libcleona_link.so.srchash"))"
 }
 
+build_libsmb2() {
+    echo "=== build libsmb2 (SMB2/3 client of the media archive, LGPL-2.1+) ==="
+    # Vendored source (native/cleona_smb/vendor/libsmb2, tag libsmb2-7.0.0),
+    # built with Cleona's own CMakeLists (native/cleona_smb/cmake/ — why not
+    # one directory higher: see the header of that file). A SHARED library of
+    # its own, never merged into another .so: LGPL-2.1 section 6 lets the
+    # user replace it. No external crypto (NTLMv2, signing and AES-128-CCM
+    # encryption are built in); no OpenSSL, no Kerberos.
+    local SRC="$PROJECT_DIR/native/cleona_smb/cmake"
+    local BUILD="$BUILD_DIR/cleona_smb"
+    rm -rf "$BUILD"
+    mkdir -p "$BUILD"
+    cd "$BUILD"
+
+    cmake -GNinja \
+        -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
+        -DANDROID_ABI="$CMAKE_ABI" \
+        -DANDROID_NATIVE_API_LEVEL=$API_LEVEL \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SHARED_LINKER_FLAGS="$PAGE_SIZE_FLAG" \
+        "$SRC"
+
+    ninja -j"$(nproc)"
+
+    cp libsmb2.so "$JNILIBS/libsmb2.so"
+    "$STRIP" "$JNILIBS/libsmb2.so"
+    verify_alignment "$JNILIBS/libsmb2.so"
+    echo "  → $JNILIBS/libsmb2.so ($(du -h "$JNILIBS/libsmb2.so" | cut -f1))"
+}
+
 build_libcleona_voice() {
     echo "=== build libcleona_voice (Android backend, V1.2) ==="
     local SRC="$PROJECT_DIR/native/cleona_voice"
@@ -612,6 +643,7 @@ build_target() {
         link)          build_libcleona_link ;;
         voice)         build_libcleona_voice ;;
         video)         build_libcleona_video ;;
+        smb2)          build_libsmb2 ;;
         all)
             build_libsodium
             echo ""
@@ -633,10 +665,12 @@ build_target() {
             echo ""
             build_libcleona_video
             echo ""
+            build_libsmb2
+            echo ""
             build_libwhisper
             ;;
         *)
-            echo "Usage: $0 [--arch arm64-v8a|x86_64|all] [sodium|oqs|zstd|opus|whisper|pow|net|link|voice|video|all]"
+            echo "Usage: $0 [--arch arm64-v8a|x86_64|all] [sodium|oqs|zstd|opus|whisper|pow|net|link|voice|video|smb2|all]"
             exit 1
             ;;
     esac

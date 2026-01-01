@@ -52,7 +52,11 @@ class _CatchUpOwn {
   /// The group, or `null` for the conversation of the pair.
   final String? groupHex;
   final UiMessage msg;
-  const _CatchUpOwn(this.idHex, this.groupHex, this.msg);
+
+  /// §13.5.2 (D-147), restore only: a message the REQUESTER wrote, held
+  /// here — sent back with the requester as its sender.
+  final bool theirs;
+  const _CatchUpOwn(this.idHex, this.groupHex, this.msg, {this.theirs = false});
 
   int get ts => msg.timestamp.millisecondsSinceEpoch;
 
@@ -110,6 +114,18 @@ extension CleonaServiceCatchUpSource on CleonaService {
           '— refused (§9.5 "Bounds")');
       return;
     }
+    if (f.restore) {
+      // §13.5.1 "One-time prekeys": the keys held of the restored identity go
+      // BEFORE the answer, and what is open to it is sealed again (§9.3).
+      final p = myceliumMailbox;
+      // A co-member who is not a contact asks over the group pair (§13.2.1
+      // "asked with the restore request"): its batches go too (S449 G-1).
+      final restored = p?.contactOrNull(partyHex)?.address ??
+          p?.groupPairOrNull(partyHex)?.address;
+      if (restored != null) p!.prekeyRestoreHeard(restored);
+      _catchUpRestoreReceived(partyHex, groupHex, f, contact: contact);
+      return;
+    }
     final before = _catchUpAnswer(partyHex);
     if (before != null) {
       final was = before['since'] as int? ?? 0;
@@ -151,7 +167,10 @@ extension CleonaServiceCatchUpSource on CleonaService {
     final fetch = state['fetch'] as String;
     final since = state['since'] as int;
     final low = since - kCatchUpLookBack.inMilliseconds;
-    final own = _catchUpOwnMessages(partyHex, low);
+    final restore = state['restore'] == true;
+    final own = restore
+        ? _catchUpRestoreMessages(partyHex, state)
+        : _catchUpOwnMessages(partyHex, low);
     final cursorTs = state['cursorTs'] as int?;
     final cursorId = state['cursorId'] as String?;
     final pending = cursorTs == null || cursorId == null
@@ -162,12 +181,17 @@ extension CleonaServiceCatchUpSource on CleonaService {
                   (o.ts == cursorTs && o.idHex.compareTo(cursorId) < 0))
                 o
           ];
-    final lists = first ? _catchUpLists(partyHex, low) : null;
+    final lists = !first
+        ? null
+        : restore
+            ? _catchUpRestoreHeads(partyHex, state)
+            : _catchUpLists(partyHex, low);
     if (first &&
         pending.isEmpty &&
         lists!.held.isEmpty &&
         lists.deleted.isEmpty &&
-        lists.expired.isEmpty) {
+        lists.expired.isEmpty &&
+        lists.heads.isEmpty) {
       // Nothing written, nothing held, nothing deleted: no packet. The
       // moment counts as answered all the same (§20.2).
       _catchUpAnswerWrite(
@@ -373,10 +397,10 @@ extension CleonaServiceCatchUpSource on CleonaService {
         }
       }
     }
-    for (final g in _catchUpSharedGroups(partyHex)) {
-      final conv = conversations[g.groupIdHex];
+    for (final gid in _catchUpSharedGroups(partyHex)) {
+      final conv = conversations[gid];
       if (conv == null) continue;
-      ensureLoaded(g.groupIdHex);
+      ensureLoaded(gid);
       for (final m in conv.messages) {
         // Without a leg the party was no member when the post was sent.
         final leg = m.fanoutLegs[partyHex];
@@ -384,7 +408,7 @@ extension CleonaServiceCatchUpSource on CleonaService {
             leg != null &&
             kCatchUpTypes.contains(m.type) &&
             since(m, lowMs)) {
-          out.add(_CatchUpOwn(leg, g.groupIdHex, m));
+          out.add(_CatchUpOwn(leg, gid, m));
         }
       }
     }
@@ -428,6 +452,9 @@ extension CleonaServiceCatchUpSource on CleonaService {
       ..type = m.type.wireValue
       ..text = m.text;
     if (o.groupHex != null) r.convId = hexToBytes(o.groupHex!);
+    // §13.5.2: the requester's own message names the requester as sender;
+    // the party's own carries none (it is the answering party's).
+    if (o.theirs) r.sender = hexToBytes(m.senderNodeIdHex);
     if (extra.isNotEmpty) r.extraJson = utf8.encode(jsonEncode(extra));
     return r;
   }
@@ -455,8 +482,8 @@ extension CleonaServiceCatchUpSource on CleonaService {
     }
 
     if (_contacts[partyHex]?.status == 'accepted') from(partyHex, const []);
-    for (final g in _catchUpSharedGroups(partyHex)) {
-      from(g.groupIdHex, hexToBytes(g.groupIdHex));
+    for (final gid in _catchUpSharedGroups(partyHex)) {
+      from(gid, hexToBytes(gid));
     }
     held.sort((a, b) => b.ts.compareTo(a.ts));
     if (held.length > kCatchUpHeldAtMost) {
@@ -484,4 +511,164 @@ extension CleonaServiceCatchUpSource on CleonaService {
       ])
       ..expired.addAll(_catchUpExpiredFor(partyHex));
   }
+
+  // ── After a recovery (§13.5, D-147) ───────────────────────────────────
+
+  /// A restore request from [partyHex] (§13.5.1). The automatic one is shown
+  /// to the user ("[Name] has set up a new device" — "a recovery is made
+  /// visible, never adopted silently") and answered with the head and the
+  /// newest [kReconcileNewest] messages of each conversation in the pair's
+  /// scope — the party's own and the requester's (§13.5.2 "Whose
+  /// messages"); one that names conversations gets their full history. The
+  /// calendar copies held here for the requester go back with it.
+  ///
+  /// §13.5.4: one restore request per party in [kCatchUpRestoreEvery], one
+  /// open per party — a new one replaces the open answer, its next rounds
+  /// come on the requester's progress report.
+  void _catchUpRestoreReceived(
+      String partyHex, String? groupHex, proto.ReconcileFetch f,
+      {required bool contact}) {
+    final short = partyHex.substring(0, 8);
+    final fetch = bytesToHex(Uint8List.fromList(f.fetchId));
+    final now = catchUpClock().millisecondsSinceEpoch;
+    final before = _catchUpAnswer(partyHex);
+    if (before?['fetch'] == fetch) {
+      _log.warn('catch-up: restore request from $short repeated — discarded '
+          '(§20.2)');
+      return;
+    }
+    final last = before?['restoreAt'];
+    if (last is int &&
+        now >= last &&
+        now - last < kCatchUpRestoreEvery.inMilliseconds) {
+      _log.warn('catch-up: restore request from $short within '
+          '${kCatchUpRestoreEvery.inMinutes} min of the last — refused '
+          '(§13.5.4)');
+      return;
+    }
+    final named = <String>[];
+    for (final c in f.convIds.take(kCatchUpExpiredAtMost)) {
+      if (_catchUpScope(partyHex, c) == null) continue;
+      named.add(c.isEmpty ? '' : bytesToHex(Uint8List.fromList(c)));
+    }
+    if (f.convIds.isNotEmpty && named.isEmpty) {
+      _log.warn('catch-up: restore request from $short names no '
+          'conversation the pair shares — discarded (§13.5.4 R-1)');
+      return;
+    }
+    if (named.isEmpty && contact) {
+      final name = _contacts[partyHex]?.displayName ?? short;
+      _addSystemMessage(partyHex, noticeWithName(kNoticeNewDevice, name),
+          type: UiMessageType.identityDeleted);
+    }
+    var calendars = 0;
+    for (final copy in _calendarCopy.handoutAll(f.calendar, f.fetchId)) {
+      calendars++;
+      _detachedSend(
+          'MT_CATCH_UP calendar',
+          sendToUser(
+            recipientUserId: hexToBytes(partyHex),
+            messageType: proto.MessageType.MT_CATCH_UP,
+            payload: reconcileEncode(proto.ReconcileFrame()
+              ..reconcileId = f.fetchId
+              ..calendar = copy),
+            groupId: groupHex == null ? null : hexToBytes(groupHex),
+          ));
+    }
+    _log.event('catch-up: restore request from $short — '
+        '${named.isEmpty ? 'head and newest ${f.newest} per conversation' : 'full history of ${named.length} conversation(s)'}'
+        '${calendars > 0 ? ', $calendars calendar copy handed back' : ''} '
+        '(§13.5)');
+    _catchUpAnswerRound(
+        partyHex,
+        {
+          'fetch': fetch,
+          'since': f.sinceMs.toInt() < 0 ? 0 : f.sinceMs.toInt(),
+          'next': 0,
+          'sent': false,
+          'confirmed': false,
+          'restore': true,
+          'restoreAt': now,
+          'convs': named,
+          'newest': named.isEmpty ? f.newest : 0,
+          if (!contact && groupHex != null) 'group': groupHex,
+        },
+        first: true);
+  }
+
+  /// The conversations of the pair's scope (§13.5.4 R-1): `''` for the
+  /// pair's own (only for a contact), the identifier of each group and
+  /// private channel both belong to.
+  List<String> _catchUpRestoreScope(String partyHex) => [
+        if (_contacts[partyHex]?.status == 'accepted' &&
+            conversations[partyHex] != null)
+          '',
+        ..._catchUpSharedGroups(partyHex),
+      ];
+
+  /// What a restore answer may carry of conversation [scope] (`''`: the
+  /// pair's own): the own messages, under the identifier the party holds
+  /// them under, and the messages of [partyHex] held here.
+  List<_CatchUpOwn> _catchUpRestoreOf(String partyHex, String scope) {
+    final group = scope.isEmpty ? null : scope;
+    final convId = group ?? partyHex;
+    final conv = conversations[convId];
+    if (conv == null) return const [];
+    ensureLoaded(convId);
+    final out = <_CatchUpOwn>[];
+    for (final m in conv.messages) {
+      if (!kCatchUpTypes.contains(m.type)) continue;
+      if (m.isOutgoing) {
+        final id = group == null ? m.id : m.fanoutLegs[partyHex];
+        if (id != null) out.add(_CatchUpOwn(id, group, m));
+      } else if (m.senderNodeIdHex == partyHex) {
+        out.add(_CatchUpOwn(m.id, group, m, theirs: true));
+      }
+    }
+    return out..sort(_CatchUpOwn.order);
+  }
+
+  /// The records of a restore answer, newest first: per conversation the
+  /// newest `newest` of [state], or every one of the conversations it names.
+  List<_CatchUpOwn> _catchUpRestoreMessages(
+      String partyHex, Map<String, dynamic> state) {
+    final named = [...(state['convs'] as List? ?? const [])].cast<String>();
+    final newest = state['newest'] as int? ?? 0;
+    final out = <_CatchUpOwn>[];
+    for (final scope in _catchUpRestoreScope(partyHex)) {
+      if (named.isNotEmpty && !named.contains(scope)) continue;
+      final list = _catchUpRestoreOf(partyHex, scope);
+      out.addAll(named.isEmpty && newest > 0 ? list.take(newest) : list);
+    }
+    return out..sort(_CatchUpOwn.order);
+  }
+
+  /// The first packet of an automatic restore answer (§13.5.2
+  /// "Automatically"): per conversation of the scope the count, the oldest
+  /// moment and the size of what the party holds there — what the requester
+  /// may ask for in full. An answer to a named request carries none.
+  proto.ReconcileDeliver _catchUpRestoreHeads(
+      String partyHex, Map<String, dynamic> state) {
+    final d = proto.ReconcileDeliver();
+    if ((state['convs'] as List?)?.isNotEmpty ?? false) return d;
+    for (final scope in _catchUpRestoreScope(partyHex)) {
+      final list = _catchUpRestoreOf(partyHex, scope);
+      if (list.isEmpty) continue;
+      var bytes = 0;
+      for (final o in list) {
+        bytes += utf8.encode(o.msg.text).length;
+      }
+      final chat = proto.ReconcileChat()
+        ..count = Int64(list.length)
+        ..oldestMs = Int64(list.last.ts)
+        ..bytes = Int64(bytes);
+      if (scope.isNotEmpty) chat.convId = hexToBytes(scope);
+      d.heads.add(chat);
+    }
+    return d;
+  }
 }
+
+/// §13.5.4: a party honours at most one restore request per party in this
+/// time.
+const Duration kCatchUpRestoreEvery = Duration(minutes: 5);

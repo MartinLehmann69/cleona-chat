@@ -28,7 +28,7 @@ class InvitationReading {
     this.card,
     this.error,
     this.cardChannel,
-    this.daysLeft,
+    this.hoursLeft,
     this.pkInv,
     this.keyBundle,
     this.lineSignature,
@@ -57,12 +57,13 @@ class InvitationReading {
   /// For [InvitationReadError.wrongChannel]: the channel of the card.
   final int? cardChannel;
 
-  /// Set if fewer than `kWarningPeriodDays` remain (§15.3): the
-  /// rounded-up number of remaining days, at least 1.
-  final int? daysLeft;
+  /// Set if less than one day of validity remains (§15.3, D-165,
+  /// `kWarningPeriodSeconds`): the rounded-up number of remaining hours,
+  /// 1 to 24 ("expires in X hours").
+  final int? hoursLeft;
 
   bool get ok => error == null;
-  bool get expiresSoon => daysLeft != null;
+  bool get expiresSoon => hoursLeft != null;
 }
 
 /// Channel byte of the card for the channel of this app (§15.2: `0x00` live,
@@ -123,7 +124,7 @@ InvitationReading readInvitationText(
       : InvitationReading._(
           card: r.card,
           error: r.error,
-          daysLeft: r.daysLeft,
+          hoursLeft: r.hoursLeft,
           pkInv: line.pkInv,
           keyBundle: line.bundle,
           lineSignature: line.signature,
@@ -159,8 +160,8 @@ InvitationReading _withExpiry(Card card, int now) {
           card: card, error: InvitationReadError.expired);
     case ExpiryState.expiresSoon:
       final rest = card.remainingSecondsAt(now) ?? 0;
-      final tage = (rest + 86399) ~/ 86400;
-      return InvitationReading._(card: card, daysLeft: tage < 1 ? 1 : tage);
+      final hours = (rest + 3599) ~/ 3600;
+      return InvitationReading._(card: card, hoursLeft: hours < 1 ? 1 : hours);
     case ExpiryState.valid:
     case ExpiryState.unlimited:
       return InvitationReading._(card: card);

@@ -45,27 +45,17 @@
 // about it. That is why the ACKNOWLEDGED state is persisted, rather than
 // the counter derived.
 //
-// ── WHAT "CLOSING THE OLD MARK LINE" CONCRETELY IS HERE ──────────────
+// ── NO "OLD MARK LINE" HERE ANY MORE (S438, inventory W3 C8) ─────────
 //
-// `K_AB` derives from the FOUNDING keys (`v41PairKeyFor`, §15.2) and
-// survives every rotation — so the pair line does not close. What the
-// locked-out device can keep reading is the inbound line derived from the
-// IDENTITY key: `_previousMailboxPrimary`
-// (SHA-256("mailbox" ‖ old Ed25519 PK), §5.6). The rotation that
-// `revokeDevice` triggers sets it; until today it expired after a
-// BLIND 7-day timer, without any reference to whether the contacts have
-// the announcement.
-//
-// What changes as a result, honestly in both directions:
-//   * The normal case becomes SHORTER. Once all contacts are through —
-//     per §14.4 "one to two days" —, the line closes at once instead of
-//     after 7 days.
-//   * The worst case becomes LONGER: 14 instead of 7 days if a contact
-//     never comes back. That is the number §14.4 names, and it has a
-//     reason: if the line closes before a contact has harvested the
-//     announcement, THEIR messages are silently lost.
-//     §14.4: "If the old line were closed immediately, their messages
-//     would be **silently lost**."
+// Until S438 closing a transition also closed `_previousMailboxPrimary`
+// (SHA-256("mailbox" ‖ old Ed25519 PK)), a V3 inbound address. Measured
+// before it fell: nothing in the tree SET that field — the comment that
+// `rotateIdentityKeys` did was stale —, it was only loaded back from the
+// store area `mailbox_transition`, which in turn was only written when the
+// field was set; and no delivery path read it. `K_AB` derives from the
+// FOUNDING keys (`v41PairKeyFor`, §15.2) and survives every rotation, so
+// there is no line here to close. What the transition carries is the
+// display and its §14.4 deadline.
 part of 'cleona_service.dart';
 
 /// A running lock-out transition (§14.4).
@@ -160,11 +150,6 @@ final class LockoutTransition {
         closeReason: j['closeReason'] as String?,
       );
 }
-
-/// How long after the start of a transition a newly set old mark line
-/// still counts AS ITS OWN. Justification: [
-/// DeviceLockoutOps._lockoutHoldsLine].
-const Duration _lineOwnershipWindow = Duration(minutes: 5);
 
 /// Area of the lock-out transitions in the store (formerly
 /// `device_lockouts.json`), §14.4.
@@ -428,84 +413,6 @@ extension DeviceLockoutOps on CleonaService {
     _log.warn('Lockout transition ${t.deviceId.substring(0, 8)} '
         '("${t.deviceName}") closed — reason: $reason, '
         '${t.informed.length} of ${t.total} contacts informed');
-    _closeOldTagLine(t);
-  }
-
-  /// Does the currently held old mark line belong to [t]?
-  ///
-  /// ── WHY THIS QUESTION IS ASKED AT ALL ──────────────────────
-  ///
-  /// `_previousMailboxPrimary` is ONE field, not a record per rotation.
-  /// Every further rotation — hygiene, a second revocation, the IPC path
-  /// `rotate_identity_keys` — overwrites it. A transition that expires
-  /// days later must therefore not blindly close what it finds there: that
-  /// could be the line of a YOUNGER rotation whose own window has only
-  /// just begun. Exactly this premature closing is the silent message loss
-  /// that §14.4 wants to prevent ("their messages would be **silently
-  /// lost**").
-  ///
-  /// ── HOW THE ASSIGNMENT WORKS WITHOUT AN ADDITIONAL FIELD ──────────────
-  ///
-  /// Via the point in time, and that is not an estimate: the rotation that
-  /// sets the line runs OUT OF `revokeDevice` —
-  /// `unawaited(rotateIdentityKeys())` stands there in the same call path
-  /// as `_beginLockout`, and `_previousMailboxPrimary = _primaryMailboxId()`
-  /// is the first line of its body, even before any `await`. Between the
-  /// start of the transition and the setting of the line lie
-  /// milliseconds. [_lineOwnershipWindow] is generous compared with this
-  /// span and still much shorter than any later rotation.
-  ///
-  /// Cleaner would be to note the mark IN the transition when the rotation
-  /// sets it. That requires one line in `rotateIdentityKeys`
-  /// (`cleona_service.dart`) and stands as a proposal in the session report.
-  bool _lockoutHoldsLine(LockoutTransition t, DateTime? setAt) {
-    if (setAt == null) return true; // fail closed: without a timestamp it counts
-    final ms = setAt.millisecondsSinceEpoch;
-    return ms >= t.startedAtMs - 1000 &&
-        ms <= t.startedAtMs + _lineOwnershipWindow.inMilliseconds;
-  }
-
-  /// Closes the old mark line that THIS transition has held open.
-  /// Justification of the assignment: [_lockoutHoldsLine].
-  void _closeOldTagLine(LockoutTransition t) {
-    final held = _previousMailboxPrimary;
-    if (held == null) return;
-    final setAt = _previousMailboxPrimarySetAt;
-    if (!_lockoutHoldsLine(t, setAt)) {
-      _log.info('Old mark line stems from a different rotation '
-          '(${setAt?.toIso8601String()}) — stays open');
-      return;
-    }
-    _previousMailboxPrimary = null;
-    _previousMailboxPrimarySetAt = null;
-    _saveMailboxTransition();
-    _log.warn('Old tag line closed (lockout transition '
-        '${t.deviceId.substring(0, 8)}) — no more harvesting under the old '
-        'inbound address');
-  }
-
-  /// How long the old inbound line may stay open.
-  ///
-  /// 7 days is the value §5.6 sets for an ordinary rotation. If an OPEN
-  /// lock-out transition holds this line, the deadline of §14.4 applies —
-  /// also 7 days since S408 F-4 (v4_2 §14.4), kept as its own constant
-  /// because the two rules are separate.
-  int _mailboxTransitionWindowDays() {
-    _ensureLockoutsLoaded();
-    final setAt = _previousMailboxPrimarySetAt;
-    if (setAt == null) return CleonaService._mailboxTransitionDays;
-    for (final t in _lockouts.values) {
-      if (t.closed) continue;
-      // THE SAME assignment as when closing (`_lockoutHoldsLine`), and that
-      // is the condition for both fitting together: what a transition holds
-      // open longer must also be what it then closes. Two different
-      // criteria would either hold a line open and never close it,
-      // or the other way round.
-      if (_lockoutHoldsLine(t, setAt)) {
-        return CleonaService._lockoutDeadlineDays;
-      }
-    }
-    return CleonaService._mailboxTransitionDays;
   }
 
   // ── Display (§24.4.3) ─────────────────────────────────────────────────
@@ -576,8 +483,4 @@ extension DeviceLockoutOps on CleonaService {
   /// the same call that `_handleDeliveryReceipt` makes.
   @visibleForTesting
   void noteLockoutAckForTest(String legIdHex) => _noteLockoutAck(legIdHex);
-
-  /// The window that the old entry line is currently holding open.
-  @visibleForTesting
-  int mailboxTransitionWindowDaysForTest() => _mailboxTransitionWindowDays();
 }

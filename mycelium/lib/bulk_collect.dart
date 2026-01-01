@@ -197,7 +197,6 @@ class BulkCollector {
   /// Takes [seed] into [c]; `true` if every stripe is then complete.
   bool _take(BulkCollection c, Map<int, Map<int, Uint8List>> seed,
       {required bool save}) {
-    final before = c.complete;
     for (final e in seed.entries) {
       if (e.key < 0 || e.key >= c.stripes) continue;
       final there = c.per[e.key] ??= {};
@@ -214,7 +213,7 @@ class BulkCollector {
         if (save) c.unsaved.add(e.key);
       }
     }
-    if (c.complete > before) c.progress?.call(c.tag, c.complete, c.stripes);
+    if (c.recount()) c.progress?.call(c.tag, c.usable ~/ kStripeWidth, c.stripes);
     return c.complete == c.stripes;
   }
 
@@ -279,7 +278,7 @@ class BulkCollector {
         '${open.length} open, round ${c.rounds + 1})');
     // §11.3a repeats; an older 4.2 holder: from-stripe form (`bulk_want.dart`).
     bulkAskRound(silence, c, collectWantedPacket(c.tag, open, c.stripes),
-        collectPacket(c.tag, from), _speakers, _send);
+        collectPacket(c.tag, from), _speakers, _send, report);
   }
 
   void receive(Uint8List p, CardAddress from) {
@@ -303,11 +302,12 @@ class BulkCollector {
     }
     there[x.no] = block;
     c.fromHolder['$from'] = (c.fromHolder['$from'] ?? 0) + 1;
+    // S437 N-05: every seventh piece that counts is one stripe more held.
+    if (++c.usable % kStripeWidth == 0) c.progress?.call(c.tag, c.usable ~/ kStripeWidth, c.stripes);
     if (there.length < kStripeWidth) return;
     c.complete++;
     c.unsaved.add(x.stripe);
     _persist(c);
-    c.progress?.call(c.tag, c.complete, c.stripes);
     final d = c.complete * 10 ~/ c.stripes;
     if (d > c.decile && c.complete < c.stripes) {
       c.decile = d;
@@ -321,7 +321,7 @@ class BulkCollector {
     final c = _open[tagHex(n.tag)];
     if (c == null) return;
     bulkHeard(c, from);
-    c.ended.add('$from'); // this round: done (end of pass or nothing here)
+    bulkEnded(c, from); // this round: done (end of pass or nothing here)
     if (!n.ended) {
       c.nothing.add('$from');
       if (c.holders.every((h) => c.nothing.contains('$h'))) {

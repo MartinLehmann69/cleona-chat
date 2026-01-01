@@ -5,7 +5,6 @@ import 'package:cleona/core/util/hex.dart' show bytesToHex, hexToBytes;
 import 'package:cleona/core/log/log_redaction.dart';
 import 'package:cleona/core/moderation/moderation_config.dart' show ReportCategory;
 import 'package:cleona/core/services/key_change_policy.dart' show KeyChangeOutcome;
-import 'package:cleona/generated/proto/transport.pb.dart' as proto;
 
 /// Sender-side edit window (§21.5.1): the edit button disappears 15 minutes
 /// after the original. One value for the service and the chat screen.
@@ -39,31 +38,8 @@ const int kGroupDescriptionAtMost = 500;
 /// receiving side and the screen that picks the image.
 const int kGroupPictureAtMost = 64 * 1024;
 
-/// One built fan-out leg of a [ServiceContext.sendToUser] call: the outer
-/// packet as it was signed for exactly one recipient device.
-///
-/// Exported so ephemeral signaling with its own retry schedule (CALL_INVITE,
-/// §10.1) can re-dispatch the *identical* packet instead of re-running the
-/// full inner pipeline (KEM + Ed25519 + ML-DSA + PoW) per retry. Re-sending
-/// identical bytes is a plain retransmission: the receiver's §2.4 step [3b]
-/// duplicate-frame cache drops copies that actually arrive twice, and a copy
-/// whose predecessor was lost passes through normally. Callers MUST respect
-/// the ±60 s outer-timestamp replay window (§2.4 step [3]) and rebuild once
-/// [builtAt] is older than that — see [isReusable].
-class SendLeg {
-  final Uint8List deviceId;
-  final proto.NetworkPacket packet;
-  final DateTime builtAt;
-
-  SendLeg(this.deviceId, this.packet) : builtAt = DateTime.now();
-
-  /// Safety margin against the receiver's ±60 s timestamp window: a leg is
-  /// only reused for the first 30 s so that in-flight time plus clock skew
-  /// cannot push an otherwise valid retransmission out of the window.
-  static const Duration reuseWindow = Duration(seconds: 30);
-
-  bool get isReusable => DateTime.now().difference(builtAt) < reuseWindow;
-}
+// S438 (inventory W3 C8): `SendLeg` (a V3 `NetworkPacket` per recipient
+// device, for retransmitting CALL_INVITE) fell — nothing filled it.
 
 /// UI tag enum, decoupled from the wire layer; persisted by ordinal
 /// [wireValue]. V3 wire frames use `MessageType` exclusively — this enum
@@ -426,23 +402,56 @@ enum TransferPhase {
   }
 }
 
-/// What became of a channel report (§16.4, S398-W4 / seam report B-9).
+/// The last progress of one running transfer (§22.5.1), as the service, the
+/// IPC client and the surface keep it.
 ///
-/// There is deliberately NO "sent": §16.4 publishes a channel report as a
-/// cell under `tag_report`, signed by the registered reporter pseudonym
-/// (§16.5), and neither the public tag cell nor the pseudonym registry has a
-/// carrier in the 4.2 delivery layer yet. Until it has, the honest best
-/// case is [notSent]: checked, kept on this device (it counts in this
-/// node's own tally, like every report cell the node sees), and NOT on the
-/// network. Before S398 the same state answered `true`.
+/// [done] of [total] are parts — stripes (§9.4), the unit of the reason
+/// "incomplete (x of y stripes)": at the recipient the stripes complete,
+/// at the sender the pieces handed over counted in stripes
+/// (`kPiecesPerStripe` pieces each), so both ends show the same total.
+/// `total == 0`: no count known (`negotiating`, or a daemon/GUI that does
+/// not send one) — the surface then shows [percent] (S436 F2).
+typedef TransferProgress = ({
+  TransferPhase phase,
+  int percent,
+  int done,
+  int total,
+});
+
+/// What became of a report (§16.4 "Reports", §16.5 "Feed-in"; S444 K5).
+///
+/// A report is an object of the moderation channel, signed by the
+/// registered role pseudonym; it leaves the device whole in the cover
+/// stream, bundled with third-party reports ([fedIn]). Until S444 there was
+/// no carrier, and the best case was "not sent" (S398-W4) — that state is
+/// gone with the carrier.
 enum ChannelReportOutcome {
-  /// Valid, kept locally, not published — no carrier for `tag_report`.
-  notSent('not_sent'),
+  /// Signed and handed to the cover stream; the device feeds it in again at
+  /// the edges until two other nodes named it (§16.4 "Reports").
+  fedIn('fed_in'),
+
+  /// The role pseudonym has no effective registration yet: none, no age,
+  /// younger than 7 days (beta 2 minutes), or lapsed (§16.4 "Report
+  /// qualification").
+  notRegistered('not_registered'),
+
+  /// The channel has no directory entry this device holds — a channel
+  /// created before directory entries, or one not known here (§16.3).
+  notInDirectory('not_in_directory'),
 
   /// 5 reports per day already filed (§16.4 report rate limit).
   rateLimited('rate_limited'),
 
-  /// The reporter does not qualify (registration age, CSAM rules).
+  /// A report of this pseudonym on this channel and category (or post)
+  /// still counts; a further one counts only after the case is closed
+  /// (§16.4 "exactly one report per pseudonym counts").
+  alreadyReported('already_reported'),
+
+  /// The CSAM reporting bond of an own CSAM report runs (§16.6).
+  bondActive('bond_active'),
+
+  /// CSAM: registration younger than 30 days (beta 6 minutes) or without
+  /// the over-18 flag (§16.4 "CSAM reporter qualification").
   notQualified('not_qualified'),
 
   /// Wrong number of evidence posts (§16.4: 3–10).
@@ -676,8 +685,9 @@ enum CallEndReason {
   notReachable,
 }
 
-/// Why a 1:1 call did not come about: Plane D carries no media (§17.3), or
-/// the user switched calls off for this contact (§17 principle, RL-7).
+/// Why a 1:1 call did not come about: Plane D carries no media (§17.3), the
+/// user switched calls off for this contact (§17 principle, RL-7), or a
+/// group call is still running on this identity (S425 N4-1).
 ///
 /// Travels by NAME over the IPC (event `call_unavailable`), like
 /// [CallEndReason].
@@ -694,6 +704,16 @@ enum CallUnavailableReason {
   /// §17.3: "v4-only ↔ v6-only has no common pair — clear message "no common
   /// connection type"" (i18n key `call_unavailable_no_common_type`).
   noCommonConnectionType,
+
+  /// A group call is still running on this identity, so `startCall` sends
+  /// no INVITE (S425 N4-1: a group call whose peers vanished without a leave
+  /// swallowed the 1:1 call silently). i18n key
+  /// `call_unavailable_group_call_active`.
+  ///
+  /// An older GUI that does not know this name maps it to [noMediaPath]
+  /// (`IpcClient`, event `call_unavailable`) — still "no call", never
+  /// silence.
+  groupCallActive,
 }
 
 /// Wire reason of a `CALL_REJECT` sent because the callee's Plane D carries
@@ -903,8 +923,23 @@ class GroupCallInfo {
   /// than video is offered for ([GroupCallSession.applyVideoCap]).
   final bool videoSwitchedOff;
 
+  /// Whether this device can send its own video in this call: the process
+  /// has a video path (§17.5 — the desktop daemon has none) and the call is
+  /// within the video limit (§17.7). The UI offers the video button only
+  /// then.
+  final bool ownVideoAvailable;
+
+  /// Whether this device sends its own video right now. Off at the start of
+  /// every group call until the user taps the button (owner S442 E-22, G-2 a).
+  final bool ownVideoSending;
+
   /// Voice library of this device's group mixer (`AudioMixer.backendLibrary`).
   final String audioBackend;
+
+  /// This device has no usable voice session in this call
+  /// ([GroupCallSession.captureUnavailable], S451 LG-3). A sender without
+  /// the field reads as `false`.
+  final bool captureUnavailable;
 
   /// This device's place in the crystal, `null` while the call is a mesh.
   final GroupCallCrystalInfo? crystal;
@@ -922,7 +957,10 @@ class GroupCallInfo {
     this.videoFramesSent = 0,
     this.videoFramesReceived = 0,
     this.videoSwitchedOff = false,
+    this.ownVideoAvailable = false,
+    this.ownVideoSending = false,
     this.audioBackend = '',
+    this.captureUnavailable = false,
     this.crystal,
   }) : startedAt = startedAt ?? DateTime.now();
 
@@ -939,7 +977,10 @@ class GroupCallInfo {
         'videoFramesSent': videoFramesSent,
         'videoFramesReceived': videoFramesReceived,
         'videoSwitchedOff': videoSwitchedOff,
+        'ownVideoAvailable': ownVideoAvailable,
+        'ownVideoSending': ownVideoSending,
         'audioBackend': audioBackend,
+        'captureUnavailable': captureUnavailable,
         'crystal': crystal?.toJson(),
       };
 
@@ -961,7 +1002,10 @@ class GroupCallInfo {
         videoFramesSent: json['videoFramesSent'] as int? ?? 0,
         videoFramesReceived: json['videoFramesReceived'] as int? ?? 0,
         videoSwitchedOff: json['videoSwitchedOff'] as bool? ?? false,
+        ownVideoAvailable: json['ownVideoAvailable'] as bool? ?? false,
+        ownVideoSending: json['ownVideoSending'] as bool? ?? false,
         audioBackend: json['audioBackend'] as String? ?? '',
+        captureUnavailable: json['captureUnavailable'] as bool? ?? false,
         crystal: json['crystal'] is Map<String, dynamic>
             ? GroupCallCrystalInfo.fromJson(
                 json['crystal'] as Map<String, dynamic>)
@@ -1171,6 +1215,14 @@ class UiMessage {
   /// sender's own reason (a wire name) for `senderGaveUp`.
   String? failureDetail;
 
+  /// S437 N-10, incoming file only: its collection failed a second time —
+  /// after the one request the recipient made by itself — and the sender
+  /// may still hold it; the bubble offers "request again", and each tap
+  /// sends exactly one request (`cleona_service_image_again.dart`). `false`
+  /// otherwise, and again as soon as the file is collected or failed for
+  /// good.
+  bool requestAgain;
+
   /// §9.4 "Nothing overtakes a file" (S398-W5), incoming only: this message
   /// waited at the sender behind the file whose identifier starts with these
   /// 16 hex digits (8 B); it is shown after that file. `null` otherwise.
@@ -1324,6 +1376,7 @@ class UiMessage {
     this.sharedKey = false,
     this.failureReason,
     this.failureDetail,
+    this.requestAgain = false,
     this.afterFile,
     this.postId,
     Map<String, Set<String>>? reactions,
@@ -1408,6 +1461,7 @@ class UiMessage {
         if (sharedKey) 'sharedKey': true,
         if (failureReason != null) 'failureReason': failureReason!.wireName,
         if (failureDetail != null) 'failureDetail': failureDetail,
+        if (requestAgain) 'requestAgain': true,
         if (afterFile != null) 'afterFile': afterFile,
         if (postId != null) 'postId': postId,
         if (fanoutLegs.isNotEmpty) 'fanoutLegs': fanoutLegs,
@@ -1440,6 +1494,7 @@ class UiMessage {
         sharedKey: json['sharedKey'] as bool? ?? false,
         failureReason: FailureReason.fromWire(json['failureReason']),
         failureDetail: json['failureDetail'] as String?,
+        requestAgain: json['requestAgain'] as bool? ?? false,
         afterFile: json['afterFile'] as String?,
         postId: json['postId'] as String?,
         filePath: _rebasedFilePath(json['filePath'] as String?),
@@ -1783,7 +1838,18 @@ class Conversation {
 /// Group member info.
 class GroupMemberInfo {
   final String nodeIdHex;
-  String displayName;
+
+  /// A member's name is a person's display name — not necessarily a
+  /// contact's — and is logged (`cleona_service.dart` "Role changed: …").
+  /// Registered with [LogRedaction] in constructor and setter, as
+  /// [ContactInfo.displayName] (S438; v4_2 §4.5.3).
+  String _displayName;
+  String get displayName => _displayName;
+  set displayName(String v) {
+    _displayName = v;
+    LogRedaction.registerName(v);
+  }
+
   String role; // "owner", "admin", "member"
   Uint8List? ed25519Pk;
   Uint8List? x25519Pk;
@@ -1810,7 +1876,7 @@ class GroupMemberInfo {
 
   GroupMemberInfo({
     required this.nodeIdHex,
-    required this.displayName,
+    required String displayName,
     this.role = 'member',
     this.ed25519Pk,
     this.x25519Pk,
@@ -1820,7 +1886,9 @@ class GroupMemberInfo {
     this.addressSigMlDsa,
     this.neighbours,
     this.readsPairTag = false,
-  });
+  }) : _displayName = displayName {
+    LogRedaction.registerName(displayName);
+  }
 
   /// [withEntry] `false` leaves out the signed entry (≈ 6.7 KB per member) —
   /// for the state the GUI reads, which never needs it.
@@ -1995,7 +2063,16 @@ class GroupInfo {
 /// Channel member info.
 class ChannelMemberInfo {
   final String nodeIdHex;
-  String displayName;
+
+  /// A subscriber's display name; logged ("Role changed: …",
+  /// "CHANNEL_UPDATE broadcast: …"). Registered as [GroupMemberInfo.displayName].
+  String _displayName;
+  String get displayName => _displayName;
+  set displayName(String v) {
+    _displayName = v;
+    LogRedaction.registerName(v);
+  }
+
   String role; // "owner", "admin", "subscriber"
   Uint8List? ed25519Pk;
   Uint8List? x25519Pk;
@@ -2026,7 +2103,7 @@ class ChannelMemberInfo {
 
   ChannelMemberInfo({
     required this.nodeIdHex,
-    required this.displayName,
+    required String displayName,
     this.role = 'subscriber',
     this.ed25519Pk,
     this.x25519Pk,
@@ -2037,7 +2114,9 @@ class ChannelMemberInfo {
     this.neighbours,
     this.capabilities = 0,
     this.viewEpoch = 0,
-  });
+  }) : _displayName = displayName {
+    LogRedaction.registerName(displayName);
+  }
 
   /// [withEntry] `false` leaves out the signed entry — for the GUI.
   Map<String, dynamic> toJson({bool withEntry = true}) => {
@@ -2284,6 +2363,12 @@ class ChannelIndexEntry {
   final String ownerNodeIdHex;
   final DateTime createdAt;
 
+  /// §16.3 "Sort signal of the search": the day of the channel's latest
+  /// directory renewal — the moment the age of its newest entry counts from
+  /// — shown as "last updated"; `null` when no entry of the channel has an
+  /// age yet or the entry does not come from the directory (S444 K7, P41-4).
+  final DateTime? lastUpdated;
+
   ChannelIndexEntry({
     required this.channelIdHex,
     required this.name,
@@ -2306,6 +2391,7 @@ class ChannelIndexEntry {
     this.correctionSubmitted = false,
     required this.ownerNodeIdHex,
     required this.createdAt,
+    this.lastUpdated,
   });
 
   Map<String, dynamic> toJson() => {
@@ -2321,6 +2407,7 @@ class ChannelIndexEntry {
         if (correctionSubmitted) 'cs': true,
         'o': ownerNodeIdHex,
         'c': createdAt.millisecondsSinceEpoch,
+        if (lastUpdated != null) 'lu': lastUpdated!.millisecondsSinceEpoch,
       };
 
   static ChannelIndexEntry fromJson(Map<String, dynamic> json) => ChannelIndexEntry(
@@ -2338,107 +2425,18 @@ class ChannelIndexEntry {
         correctionSubmitted: json['cs'] as bool? ?? false,
         ownerNodeIdHex: json['o'] as String? ?? '',
         createdAt: DateTime.fromMillisecondsSinceEpoch(json['c'] as int? ?? 0),
+        lastUpdated: json['lu'] is int
+            ? DateTime.fromMillisecondsSinceEpoch(json['lu'] as int, isUtc: true)
+            : null,
       );
 }
 
-/// A content report for moderation.
-class ChannelReport {
-  final String reportId;
-  final String channelIdHex;
-  final String reporterNodeIdHex;
-  final ReportCategory category;
-  final List<String> evidencePostIds;
-  final String? description;
-  final DateTime createdAt;
-  /// Current state of this report.
-  ReportState state;
-
-  ChannelReport({
-    required this.reportId,
-    required this.channelIdHex,
-    required this.reporterNodeIdHex,
-    required this.category,
-    this.evidencePostIds = const [],
-    this.description,
-    DateTime? createdAt,
-    this.state = ReportState.pending,
-  }) : createdAt = createdAt ?? DateTime.now();
-
-  Map<String, dynamic> toJson() => {
-        'reportId': reportId,
-        'channelIdHex': channelIdHex,
-        'reporterNodeIdHex': reporterNodeIdHex,
-        'category': category.index,
-        'evidencePostIds': evidencePostIds,
-        if (description != null) 'description': description,
-        'createdAt': createdAt.millisecondsSinceEpoch,
-        'state': state.index,
-      };
-
-  static ChannelReport fromJson(Map<String, dynamic> json) => ChannelReport(
-        reportId: json['reportId'] as String,
-        channelIdHex: json['channelIdHex'] as String,
-        reporterNodeIdHex: json['reporterNodeIdHex'] as String,
-        category: ReportCategory.values[json['category'] as int? ?? 0],
-        evidencePostIds: (json['evidencePostIds'] as List<dynamic>?)
-                ?.cast<String>() ??
-            [],
-        description: json['description'] as String?,
-        createdAt: DateTime.fromMillisecondsSinceEpoch(json['createdAt'] as int? ?? 0),
-        state: ReportState.values[json['state'] as int? ?? 0],
-      );
-}
-
-/// Report state.
-enum ReportState { pending, juryActive, resolved, dismissed }
-
-/// A single-post report.
-class PostReport {
-  final String reportId;
-  final String channelIdHex;
-  final String postId;
-  final String reporterNodeIdHex;
-  final ReportCategory category;
-  final String? description;
-  final DateTime createdAt;
-  PostReportState state;
-
-  PostReport({
-    required this.reportId,
-    required this.channelIdHex,
-    required this.postId,
-    required this.reporterNodeIdHex,
-    required this.category,
-    this.description,
-    DateTime? createdAt,
-    this.state = PostReportState.pending,
-  }) : createdAt = createdAt ?? DateTime.now();
-
-  Map<String, dynamic> toJson() => {
-        'reportId': reportId,
-        'channelIdHex': channelIdHex,
-        'postId': postId,
-        'reporterNodeIdHex': reporterNodeIdHex,
-        'category': category.index,
-        if (description != null) 'description': description,
-        'createdAt': createdAt.millisecondsSinceEpoch,
-        'state': state.index,
-      };
-
-  static PostReport fromJson(Map<String, dynamic> json) => PostReport(
-        reportId: json['reportId'] as String,
-        channelIdHex: json['channelIdHex'] as String,
-        postId: json['postId'] as String,
-        reporterNodeIdHex: json['reporterNodeIdHex'] as String,
-        category: ReportCategory.values[json['category'] as int? ?? 0],
-        description: json['description'] as String?,
-        createdAt: DateTime.fromMillisecondsSinceEpoch(json['createdAt'] as int? ?? 0),
-        state: PostReportState.values[json['state'] as int? ?? 0],
-      );
-}
-
-/// Post report state.
-enum PostReportState { pending, adminNotified, escalated, resolved }
+// S444 K5: the 3.x report records `ChannelReport` / `PostReport` (with
+// `ReportState` / `PostReportState`) stood here — JSON rows of a report kept
+// on the device. A report is now an object of the moderation channel
+// (§16.4 "Reports", `lib/core/moderation/channel_report.dart`), signed by
+// the registered role pseudonym and fed into the cover stream; the service
+// follows its own reports there (`ChannelModerationService`).
 
 /// Jury request sent to a juror.
 class JuryRequest {
@@ -2450,10 +2448,31 @@ class JuryRequest {
   final String? reportDescription;
   final String? channelName;
   final String? channelLanguage;
+
+  /// §16.4 "The jury sees exactly: channel name, description, language,
+  /// Content-Rating, …" — from the directory entry the case carries
+  /// (moderation block B6, `juror_pull.dart`).
+  final String? channelDescription;
+
+  /// `DirectoryRating.name` (`general` / `nsfw`), same source.
+  final String? contentRating;
   final String? requesterNodeIdHex;
   final DateTime sentAt;
   final int epochDay;
   final int juryRound;
+
+  /// A request of the content-blind plausibility jury of the CSAM special
+  /// procedure (§16.6 "Admin appeal and content-blind plausibility jury";
+  /// S446 P1): [evidencePostIds] is empty and [contentRating] `null`; the
+  /// jury "sees exclusively: channel name, description, posting frequency,
+  /// and the reporters' text descriptions". [juryId] is the round-0 hash of
+  /// the plausibility case, [reportId] the appeal's SHA-256. "Approve" is
+  /// the measure of the appeal proceeding, the verdict "fabricated".
+  final bool plausibility;
+
+  /// Of a plausibility request: the reporters' text descriptions the case
+  /// carries ("of what they claim to have seen"); empty otherwise.
+  final List<String> reporterDescriptions;
   JuryVoteResult? vote;
   DateTime? votedAt;
 
@@ -2466,10 +2485,14 @@ class JuryRequest {
     this.reportDescription,
     this.channelName,
     this.channelLanguage,
+    this.channelDescription,
+    this.contentRating,
     this.requesterNodeIdHex,
     DateTime? sentAt,
     this.epochDay = 0,
     this.juryRound = 0,
+    this.plausibility = false,
+    this.reporterDescriptions = const [],
     this.vote,
     this.votedAt,
   }) : sentAt = sentAt ?? DateTime.now();
@@ -2483,10 +2506,15 @@ class JuryRequest {
         if (reportDescription != null) 'reportDescription': reportDescription,
         if (channelName != null) 'channelName': channelName,
         if (channelLanguage != null) 'channelLanguage': channelLanguage,
+        if (channelDescription != null) 'channelDescription': channelDescription,
+        if (contentRating != null) 'contentRating': contentRating,
         if (requesterNodeIdHex != null) 'requesterNodeIdHex': requesterNodeIdHex,
         'sentAt': sentAt.millisecondsSinceEpoch,
         'epochDay': epochDay,
         'juryRound': juryRound,
+        if (plausibility) 'plausibility': true,
+        if (reporterDescriptions.isNotEmpty)
+          'reporterDescriptions': reporterDescriptions,
         // Wire field consumed by `JuryRequest.hasVoted` in
         // test/e2e/lib/ipc-client.ts (moderation.spec.ts,
         // moderation-lab.ts) — derived, not stored separately, so it can
@@ -2509,10 +2537,16 @@ class JuryRequest {
         reportDescription: json['reportDescription'] as String?,
         channelName: json['channelName'] as String?,
         channelLanguage: json['channelLanguage'] as String?,
+        channelDescription: json['channelDescription'] as String?,
+        contentRating: json['contentRating'] as String?,
         requesterNodeIdHex: json['requesterNodeIdHex'] as String?,
         sentAt: DateTime.fromMillisecondsSinceEpoch(json['sentAt'] as int? ?? 0),
         epochDay: json['epochDay'] as int? ?? 0,
         juryRound: json['juryRound'] as int? ?? 0,
+        plausibility: json['plausibility'] == true,
+        reporterDescriptions: (json['reporterDescriptions'] as List<dynamic>?)
+                ?.cast<String>() ??
+            const [],
         vote: json['vote'] != null ? JuryVoteResult.values[json['vote'] as int] : null,
         votedAt: json['votedAt'] != null
             ? DateTime.fromMillisecondsSinceEpoch(json['votedAt'] as int)
@@ -2520,8 +2554,139 @@ class JuryRequest {
       );
 }
 
-/// Jury vote result (matches JuryVote in moderation_config).
+/// One evidence post of a jury request as the juror's device collected it
+/// (§16.4 "The jury sees exactly: … the evidence posts of the case"; S446
+/// K8c). [reference] is the evidence-post reference the case names (hex);
+/// [available] is `false` when no keeper hands the post out any more (it
+/// keeps 7 days) or the post handed out did not pass the check — the
+/// reference stays. Held in memory only, never stored as a message.
+class JuryEvidencePost {
+  final String reference;
+  final bool available;
+  final String? text;
+  final String? filename;
+  final String? mimeType;
+
+  /// The image of the post as posted (§16.4, D-151 (4)): the inline object
+  /// it names, loaded when the request opens — in memory only, never
+  /// written to a file, the media store or a disk cache, and not kept by
+  /// the service after it handed it out. `null` for a post without an
+  /// image or when no keeper handed the image out.
+  final Uint8List? image;
+
+  const JuryEvidencePost({
+    required this.reference,
+    required this.available,
+    this.text,
+    this.filename,
+    this.mimeType,
+    this.image,
+  });
+
+  /// This post with [bytes] as its image.
+  JuryEvidencePost withImage(Uint8List bytes) => JuryEvidencePost(
+        reference: reference,
+        available: available,
+        text: text,
+        filename: filename,
+        mimeType: mimeType,
+        image: bytes,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'reference': reference,
+        'available': available,
+        if (text != null) 'text': text,
+        if (filename != null) 'filename': filename,
+        if (mimeType != null) 'mimeType': mimeType,
+        if (image != null) 'image': base64Encode(image!),
+      };
+
+  static JuryEvidencePost fromJson(Map<String, dynamic> json) {
+    final image = json['image'];
+    Uint8List? bytes;
+    if (image is String) {
+      try {
+        bytes = base64Decode(image);
+      } on FormatException {
+        bytes = null;
+      }
+    }
+    return JuryEvidencePost(
+      reference: json['reference'] as String? ?? '',
+      available: json['available'] == true,
+      text: json['text'] as String?,
+      filename: json['filename'] as String?,
+      mimeType: json['mimeType'] as String?,
+      image: bytes,
+    );
+  }
+}
+
+/// Jury vote result (matches JuryVote in moderation_config and the wire
+/// byte of `VoteChoice` in `jury_vote.dart`: the same three, same order).
 enum JuryVoteResult { approve, reject, abstain }
+
+/// What became of a vote (`cast_jury_vote`; §16.4 "Vote via Linkable Ring
+/// Signature"; S444 K5). Stable names over IPC — never the index.
+enum JuryVoteOutcome {
+  /// Signed and handed to the cover stream, unbundled (§16.5 (3)).
+  cast('cast'),
+
+  /// No such request on this device, or its round is not this pseudonym's.
+  unknownRequest('unknown_request'),
+
+  /// This request was voted on already (the key image counts once,
+  /// §16.4 "Double vote").
+  alreadyVoted('already_voted'),
+
+  /// The case or one of its ages is not held here yet (no ring to sign in).
+  caseNotHeld('case_not_held'),
+
+  /// No role pseudonym, or the cover stream is not attached.
+  unavailable('unavailable');
+
+  const JuryVoteOutcome(this.wireName);
+  final String wireName;
+
+  static JuryVoteOutcome fromWire(Object? v) {
+    for (final o in values) {
+      if (o.wireName == v) return o;
+    }
+    return unavailable;
+  }
+}
+
+/// What became of an objection (`file_objection`; §16.4 "The objection";
+/// S444 K5). Stable names over IPC.
+enum ObjectionOutcome {
+  /// Signed and deposited (§16.4 "The objection", §16.5 "Feed-in").
+  filed('filed'),
+
+  /// An own objection against this verdict is held already.
+  alreadyFiled('already_filed'),
+
+  /// No first tombstone verdict of the channel is held, or its objection
+  /// period is over.
+  nothingToObject('nothing_to_object'),
+
+  /// This identity's pseudonym is neither owner nor admin of the channel's
+  /// directory entry.
+  notOperator('not_operator'),
+
+  /// No role pseudonym, or the moderation channel is not attached.
+  unavailable('unavailable');
+
+  const ObjectionOutcome(this.wireName);
+  final String wireName;
+
+  static ObjectionOutcome fromWire(Object? v) {
+    for (final o in values) {
+      if (o.wireName == v) return o;
+    }
+    return unavailable;
+  }
+}
 
 /// Contact information (public, used across IPC boundary).
 /// One authorized device of a CONTACT, as carried by the §14.5 path-2
@@ -2571,8 +2736,33 @@ const String kPendingContactName = 'Pending...';
 
 class ContactInfo {
   Uint8List nodeId;
-  String displayName;
-  String? localAlias; // Local override for display name
+
+  /// The contact's names are USER CONTENT (v4_2 §4.5.3: the logger redacts
+  /// display names of contacts). Until S438 this was a plain field, and the
+  /// handy log of 22.11.2026 carried `Key rotation received from <name>` in
+  /// plain text, while the guard `check_log_redaction_models.dart` measured
+  /// the unused 3.x `Contact` model. Constructor AND setter register, like
+  /// [GroupInfo.name]; the placeholder [kPendingContactName] is a data mark,
+  /// not a name, and is left alone.
+  String _displayName;
+  String get displayName => _displayName;
+  set displayName(String v) {
+    _displayName = v;
+    _registerContactName(v);
+  }
+
+  /// Local override for the display name — a name the user chose.
+  String? _localAlias;
+  String? get localAlias => _localAlias;
+  set localAlias(String? v) {
+    _localAlias = v;
+    _registerContactName(v);
+  }
+
+  static void _registerContactName(String? v) {
+    if (v == null || v == kPendingContactName) return;
+    LogRedaction.registerName(v);
+  }
   Uint8List? ed25519Pk;
   Uint8List? mlDsaPk;
   Uint8List? x25519Pk;
@@ -2926,8 +3116,8 @@ class ContactInfo {
 
   ContactInfo({
     required this.nodeId,
-    required this.displayName,
-    this.localAlias,
+    required String displayName,
+    String? localAlias,
     this.ed25519Pk,
     this.mlDsaPk,
     this.x25519Pk,
@@ -2963,7 +3153,9 @@ class ContactInfo {
     this.neverFixedNeighbour = false,
     this.callsAllowed = true,
     this.reverifyRequired = false,
-  })  : deviceNodeIds = deviceNodeIds ?? {},
+  })  : _displayName = displayName,
+        _localAlias = localAlias,
+        deviceNodeIds = deviceNodeIds ?? {},
         deviceSigKeys = deviceSigKeys ?? [],
         // §15.2: the anchor comes in only via this one path and
         // is afterwards touched exclusively by [rememberFoundingAnchor]
@@ -2973,7 +3165,10 @@ class ContactInfo {
                 peerFoundingEd25519Pk.length == 32)
             ? Uint8List.fromList(peerFoundingEd25519Pk)
             : null,
-        seedPeerIdsHex = seedPeerIdsHex ?? [];
+        seedPeerIdsHex = seedPeerIdsHex ?? [] {
+    _registerContactName(displayName);
+    _registerContactName(localAlias);
+  }
 
   String get nodeIdHex => bytesToHex(nodeId);
 
@@ -3099,57 +3294,100 @@ class ContactInfo {
       );
 }
 
-/// B-4b (§13.0, §14.6.1, D-39, D-40): where a device stands in the
-/// enrolment of a further device.
+/// §13.0, §14.6.1 (D-40; S449 E-10/E-12 way a): where a device stands in
+/// the adding of a further device.
 ///
 /// On a fresh install from the words: [searching] until the bundle is found
-/// (search only, no own post, D-40); [waiting] after it found an open
-/// window and laid its request; [noWindow] when the bundle carries none (the
-/// user is asked whether the previous device still exists); [rejected] when
-/// the existing device declined; [recovering] once the user chose recovery
-/// explicitly — the only way into the recovery case (D-40). [none] on every
-/// ordinary device.
+/// (search only, no own post, D-40); [waiting] after it found a bundle of
+/// format 7 or later and laid its request — "waiting for your other device";
+/// [noWindow] — since S449 it means **older version**: the bundle is of an
+/// earlier 4.2 version (format 5 of 4.2.8/4.2.9), no request is laid, the
+/// other device must be updated first (the name stays until the interface
+/// of package P-D is rebuilt); [rejected] — the living device refused the
+/// request because the user has five devices (§14.8); [recovering] once the
+/// user chose recovery or the lock-out from the waiting device explicitly
+/// (D-40). [none] on every ordinary device.
 enum EnrolmentPhase { none, searching, waiting, noWindow, rejected, recovering }
+
+/// §14.6.1 step 4 (S449): a device that joined the user's set — shown on
+/// every own device as "New device ‹name› (platform) has joined" with
+/// "Lock out" until the user dismisses it.
+class EnrolmentJoinedView {
+  final String deviceIdHex;
+  final String deviceName;
+  final String platform;
+  final DateTime joinedAt;
+
+  const EnrolmentJoinedView({
+    required this.deviceIdHex,
+    required this.deviceName,
+    required this.platform,
+    required this.joinedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'deviceId': deviceIdHex,
+        'deviceName': deviceName,
+        'platform': platform,
+        'joinedAt': joinedAt.millisecondsSinceEpoch,
+      };
+
+  static EnrolmentJoinedView fromJson(Map<String, dynamic> j) =>
+      EnrolmentJoinedView(
+        deviceIdHex: j['deviceId'] as String? ?? '',
+        deviceName: j['deviceName'] as String? ?? '',
+        platform: j['platform'] as String? ?? '',
+        joinedAt:
+            DateTime.fromMillisecondsSinceEpoch(j['joinedAt'] as int? ?? 0),
+      );
+}
 
 /// The enrolment as the interface shows it — one value, across IPC as JSON.
 class EnrolmentView {
-  /// E7 is not built yet: two devices of one identity stay behind this
-  /// lock ("Add another device: not available yet"); a test opens it.
+  /// Always `true` since S449 (no lock, D-123 is a release condition). Stays
+  /// only until the interface of package P-D no longer reads it.
   final bool available;
   final EnrolmentPhase phase;
 
-  /// This device's open window, `null` when none is open.
+  /// Always `null` since S449 — there is no window. Stays only until the
+  /// interface of package P-D no longer reads it.
   final DateTime? windowUntil;
 
-  /// When the found bundle was laid (the question without a window shows
-  /// how long ago the previous device was active).
+  /// When the found bundle was laid.
   final DateTime? bundleAt;
 
-  /// The requests waiting for a decision in the Requests tab.
+  /// Always empty since S449 — nothing waits for a decision of the user.
+  /// Stays only until the interface of package P-D no longer reads it.
   final List<EnrolmentRequestView> requests;
+
+  /// §14.4 (D-109): requests held on this device while a lock-out waits for
+  /// its quorum — handed over without the user once it is decided.
+  final List<EnrolmentRequestView> held;
+
+  /// §14.6.1 step 4: devices that joined and whose notice the user has not
+  /// dismissed (`enrolment_joined_seen`), oldest first.
+  final List<EnrolmentJoinedView> joined;
+
+  /// D-108: the name of the device last refused on this device because its
+  /// request is of the earlier form (4.2.3–4.2.6) — "update it first".
+  final String? refusedOlderForm;
+
+  /// New device: the bundle found is of an earlier 4.2 version — the other
+  /// device must be updated first, or the user locks it out.
+  bool get olderVersion => phase == EnrolmentPhase.noWindow;
+
+  /// New device: the living device refused it — the user has five devices.
+  bool get refusedHere => phase == EnrolmentPhase.rejected;
 
   /// §13.7: the derivation run for the identities of the words is open on
   /// this device, and how many identities it carries so far.
   final bool identityRunOpen;
   final int identityRunFound;
 
-  /// §14.6.1 step 3, §14.8 (D-99): the name of the device last refused
-  /// because the user has five devices already; `null` otherwise.
+  /// §14.6.1 step 2, §14.8 (D-99): the name of the device last refused on
+  /// this device because the user has five devices already; `null`
+  /// otherwise (cleared by the next addition).
   final String? refusedAtCap;
-
-  /// §13.6 (D-103): a recovery from a bundle runs on this identity until it
-  /// is completed ("finish and renew keys", or by itself once every restored
-  /// contact is back) — [recoveryBack] of [recoveryTotal] contacts are back;
-  /// [recoveryReminder]: it has run for a few days, the opening of the app
-  /// reminds.
-  final bool recoveryOpen;
-
-  /// When the running recovery took its bundle over — the days the reminder
-  /// names. `null` while none runs.
-  final DateTime? recoverySince;
-  final int recoveryBack;
-  final int recoveryTotal;
-  final bool recoveryReminder;
 
   /// §13.3.2, §13.3.4: when copies of this identity's bundle were last seen
   /// whose chains fork — another install of the words with other keys.
@@ -3165,19 +3403,17 @@ class EnrolmentView {
   final bool offlineTooLong;
 
   const EnrolmentView({
-    this.available = false,
+    this.available = true,
     this.phase = EnrolmentPhase.none,
     this.windowUntil,
     this.bundleAt,
     this.requests = const [],
+    this.held = const [],
+    this.joined = const [],
+    this.refusedOlderForm,
     this.identityRunOpen = false,
     this.identityRunFound = 0,
     this.refusedAtCap,
-    this.recoveryOpen = false,
-    this.recoverySince,
-    this.recoveryBack = 0,
-    this.recoveryTotal = 0,
-    this.recoveryReminder = false,
     this.forkSeenAt,
     this.retired = const [],
     this.offlineTooLong = false,
@@ -3190,15 +3426,12 @@ class EnrolmentView {
         if (windowUntil != null) 'windowUntil': windowUntil!.millisecondsSinceEpoch,
         if (bundleAt != null) 'bundleAt': bundleAt!.millisecondsSinceEpoch,
         'requests': [for (final r in requests) r.toJson()],
+        if (held.isNotEmpty) 'held': [for (final r in held) r.toJson()],
+        if (joined.isNotEmpty) 'joined': [for (final r in joined) r.toJson()],
+        if (refusedOlderForm != null) 'refusedOlderForm': refusedOlderForm,
         if (identityRunOpen) 'identityRunOpen': true,
         if (identityRunOpen) 'identityRunFound': identityRunFound,
         if (refusedAtCap != null) 'refusedAtCap': refusedAtCap,
-        if (recoveryOpen) 'recoveryOpen': true,
-        if (recoveryOpen && recoverySince != null)
-          'recoverySince': recoverySince!.millisecondsSinceEpoch,
-        if (recoveryOpen) 'recoveryBack': recoveryBack,
-        if (recoveryOpen) 'recoveryTotal': recoveryTotal,
-        if (recoveryReminder) 'recoveryReminder': true,
         if (forkSeenAt != null) 'forkSeenAt': forkSeenAt!.millisecondsSinceEpoch,
         if (retired.isNotEmpty)
           'retired': [
@@ -3208,7 +3441,7 @@ class EnrolmentView {
       };
 
   static EnrolmentView fromJson(Map<String, dynamic> j) => EnrolmentView(
-        available: j['available'] as bool? ?? false,
+        available: j['available'] as bool? ?? true,
         phase: EnrolmentPhase.values.firstWhere(
             (p) => p.name == j['phase'], orElse: () => EnrolmentPhase.none),
         windowUntil: j['windowUntil'] == null
@@ -3221,16 +3454,18 @@ class EnrolmentView {
           for (final r in (j['requests'] as List? ?? const []))
             if (r is Map) EnrolmentRequestView.fromJson(r.cast<String, dynamic>())
         ],
+        held: [
+          for (final r in (j['held'] as List? ?? const []))
+            if (r is Map) EnrolmentRequestView.fromJson(r.cast<String, dynamic>())
+        ],
+        joined: [
+          for (final r in (j['joined'] as List? ?? const []))
+            if (r is Map) EnrolmentJoinedView.fromJson(r.cast<String, dynamic>())
+        ],
+        refusedOlderForm: j['refusedOlderForm'] as String?,
         identityRunOpen: j['identityRunOpen'] as bool? ?? false,
         identityRunFound: j['identityRunFound'] as int? ?? 0,
         refusedAtCap: j['refusedAtCap'] as String?,
-        recoveryOpen: j['recoveryOpen'] as bool? ?? false,
-        recoverySince: j['recoverySince'] == null
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(j['recoverySince'] as int),
-        recoveryBack: j['recoveryBack'] as int? ?? 0,
-        recoveryTotal: j['recoveryTotal'] as int? ?? 0,
-        recoveryReminder: j['recoveryReminder'] as bool? ?? false,
         offlineTooLong: j['offlineTooLong'] as bool? ?? false,
         forkSeenAt: j['forkSeenAt'] == null
             ? null
@@ -3244,6 +3479,114 @@ class EnrolmentView {
               )
         ],
       );
+}
+
+/// The distress call as the interface shows it (v4_2 §13.4.3, §13.4.4;
+/// D-160, S448 Notruf P5). In `IpcClient` from the `get_state` snapshot.
+class DistressView {
+  /// The recovering device: its call was sent and is valid until then
+  /// ("Notruf gesendet, gültig bis …"); `null` when none lives.
+  final DateTime? sentValidUntil;
+
+  /// The recovering device: the contacts whose request carries the pair
+  /// secret — "[Name] was in contact with you"; taken only on the user's act.
+  final List<({String contactHex, String name})> returning;
+
+  /// F-3 a: a device of the identity saw a call of its own identity — the 24
+  /// words were entered elsewhere. When; `null` when none or read.
+  final DateTime? ownWordsAt;
+
+  /// The contact side, step 5 of §13.4.4: a call of a contact that the user
+  /// decides, with the warning of §15.8. [wasVerified]: the contact was
+  /// verified before the warning reset its level.
+  final List<({String contactHex, String name, String callHex, bool wasVerified})>
+      asking;
+
+  /// F-4 b: a contact the recovering device took back is named by the
+  /// member list of a group or private channel this identity owns or
+  /// administers — "Add [name] back to [group]"; nothing is sent without a tap.
+  final List<
+      ({
+        String groupHex,
+        String groupName,
+        String contactHex,
+        String name,
+        bool channel
+      })> addBack;
+
+  const DistressView({
+    this.sentValidUntil,
+    this.returning = const [],
+    this.ownWordsAt,
+    this.asking = const [],
+    this.addBack = const [],
+  });
+
+  bool get isEmpty =>
+      sentValidUntil == null &&
+      returning.isEmpty &&
+      ownWordsAt == null &&
+      asking.isEmpty &&
+      addBack.isEmpty;
+
+  Map<String, dynamic> toJson() => {
+        if (sentValidUntil != null)
+          'sentValidUntil': sentValidUntil!.millisecondsSinceEpoch,
+        if (returning.isNotEmpty)
+          'returning': [
+            for (final r in returning) {'c': r.contactHex, 'n': r.name}
+          ],
+        if (ownWordsAt != null) 'ownWordsAt': ownWordsAt!.millisecondsSinceEpoch,
+        if (asking.isNotEmpty)
+          'asking': [
+            for (final a in asking)
+              {'c': a.contactHex, 'n': a.name, 'h': a.callHex, 'v': a.wasVerified}
+          ],
+        if (addBack.isNotEmpty)
+          'addBack': [
+            for (final s in addBack)
+              {
+                'g': s.groupHex,
+                'gn': s.groupName,
+                'c': s.contactHex,
+                'n': s.name,
+                'ch': s.channel
+              }
+          ],
+      };
+
+  static DistressView fromJson(Map<String, dynamic> j) {
+    DateTime? at(Object? v) =>
+        v is int ? DateTime.fromMillisecondsSinceEpoch(v) : null;
+    List<Map> rows(Object? v) => [for (final r in (v as List? ?? const [])) if (r is Map) r];
+    return DistressView(
+      sentValidUntil: at(j['sentValidUntil']),
+      returning: [
+        for (final r in rows(j['returning']))
+          (contactHex: r['c'] as String? ?? '', name: r['n'] as String? ?? '')
+      ],
+      ownWordsAt: at(j['ownWordsAt']),
+      asking: [
+        for (final r in rows(j['asking']))
+          (
+            contactHex: r['c'] as String? ?? '',
+            name: r['n'] as String? ?? '',
+            callHex: r['h'] as String? ?? '',
+            wasVerified: r['v'] as bool? ?? false,
+          )
+      ],
+      addBack: [
+        for (final r in rows(j['addBack']))
+          (
+            groupHex: r['g'] as String? ?? '',
+            groupName: r['gn'] as String? ?? '',
+            contactHex: r['c'] as String? ?? '',
+            name: r['n'] as String? ?? '',
+            channel: r['ch'] as bool? ?? false,
+          )
+      ],
+    );
+  }
 }
 
 /// One device of the user as Settings → Devices shows it (§14.9.2, D-99).
@@ -3683,21 +4026,32 @@ class FreeBusySettings {
   FreeBusyLevel defaultLevel;
   Map<String, FreeBusyLevel> contactOverrides; // nodeIdHex → level
 
+  /// Contacts this identity released Free/Busy for (§18.1.5 item 1) — each
+  /// keeps a Free/Busy copy of this calendar. Empty by default: nothing is
+  /// released until the user releases it.
+  Set<String> released;
+
   FreeBusySettings({
     this.defaultLevel = FreeBusyLevel.timeOnly,
     Map<String, FreeBusyLevel>? contactOverrides,
-  }) : contactOverrides = contactOverrides ?? {};
+    Set<String>? released,
+  })  : contactOverrides = contactOverrides ?? {},
+        released = released ?? {};
 
   Map<String, dynamic> toJson() => {
         'defaultLevel': defaultLevel.index,
         if (contactOverrides.isNotEmpty)
           'contactOverrides': contactOverrides.map((k, v) => MapEntry(k, v.index)),
+        if (released.isNotEmpty) 'released': released.toList()..sort(),
       };
 
   static FreeBusySettings fromJson(Map<String, dynamic> json) => FreeBusySettings(
         defaultLevel: FreeBusyLevel.values[json['defaultLevel'] as int? ?? 1],
         contactOverrides: (json['contactOverrides'] as Map?)?.map(
             (k, v) => MapEntry(k as String, FreeBusyLevel.values[v as int])),
+        released: {
+          for (final h in (json['released'] as List? ?? const [])) h as String,
+        },
       );
 }
 

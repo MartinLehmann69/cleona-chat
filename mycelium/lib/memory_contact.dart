@@ -24,14 +24,26 @@
 /// | own day keys last sent (u64 ms, 0 = never)
 /// | never a fixed neighbour (1 B, 0x00/0x01) — version 16;
 ///   bit 0x02: reads keyed neighbour lists (S407, still version 17);
-///   bit 0x04: `lastSuccess` follows (S407 P11, still version 17)
+///   bit 0x04: `lastSuccess` follows (S407 P11, still version 17);
+///   bit 0x08: reads list stamps (F10, still version 17);
+///   bit 0x10: the kept list stamp follows (F10, still version 17);
+///   bit 0x20: the renewal of the pair secret follows (D-161, still 17);
+///   bit 0x40: the acknowledged own KEM generation follows (D-161, still 17)
 /// | own chain acknowledged (1 B, 0x00/0x01)  — version 17
 /// | lastSuccess (u64 ms) — only with bit 0x04 (§6.3)
+/// | neighboursStamp (u32, Unix seconds) — only with bit 0x10 (§9.2)
+/// | renewal (`pair_renewal.dart`) — only with bit 0x20 (§4.3)
+/// | keyStateAcked (u64) — only with bit 0x40 (§4.5.4)
 /// ```
 ///
 /// Bit 0x04 and its eight bytes stand only once a delivery to the contact was
 /// acknowledged: a contact without one is written byte for byte as before, and
-/// a file without the bit reads as before (D-21, within 4.2).
+/// a file without the bit reads as before (D-21, within 4.2). The same holds
+/// for 0x08 and 0x10 (S440 E-3): a contact that never showed stamps is written
+/// as before; a 4.2.9 file reads with `readsStamps` false and stamp 0. And for
+/// 0x20 and 0x40 (D-161): without a renewal and without an acknowledged own
+/// KEM generation the contact is written as before; a 4.2.8/4.2.9 file reads
+/// as "no renewal, nothing acknowledged".
 library;
 
 import 'dart:convert';
@@ -43,7 +55,10 @@ import 'package:mycelium/memory_invitation.dart' show MemoryError, Reader;
 import 'package:mycelium/card_address.dart';
 import 'package:mycelium/neighbour_list.dart';
 import 'package:mycelium/pair.dart' show kPairRandomLength;
+import 'package:mycelium/pair_renewal.dart';
 import 'package:mycelium/envelope.dart';
+
+export 'package:mycelium/pair_renewal.dart' show PairRenewal;
 
 /// At most this many day keys of a contact lie at the contact:
 /// the 31 of the last shipment and one each as tolerance for the clock of both
@@ -126,6 +141,22 @@ class Contact {
   /// 09.10.2026 "B"): only then do lists to it carry record keys.
   final bool readsKeys;
 
+  /// The contact showed it reads list stamps (§9.2, F10): only then do lists
+  /// to it carry one (`neighbour_stamp.dart`).
+  final bool readsStamps;
+
+  /// The list stamp of [neighbours] (Unix seconds; 0: none kept) — a list
+  /// with a stamp replaces them only when its stamp is later (§9.2).
+  final int neighboursStamp;
+
+  /// The renewal of the pair secret with this contact (D-161, §4.3) —
+  /// `null`: none. Changed in place (`mailbox_pair_renewal.dart`).
+  PairRenewal? renewal;
+
+  /// The own KEM generation (`state`) the contact acknowledged an envelope
+  /// carrying (§4.5.4, key signature G-B) — -1: none. Survives the restart.
+  int keyStateAcked;
+
   Contact({
     required this.address,
     required this.displayName,
@@ -140,6 +171,10 @@ class Contact {
     this.dayKeySent,
     this.chainAcked = false,
     this.readsKeys = false,
+    this.readsStamps = false,
+    this.neighboursStamp = 0,
+    this.renewal,
+    this.keyStateAcked = -1,
   })  : cardsAddresses = List.unmodifiable(cardsAddresses),
         neighbours = List.unmodifiable(neighbours),
         dayKey = Map.unmodifiable(dayKey) {
@@ -172,7 +207,11 @@ class Contact {
       dayKey: dayKey,
       dayKeySent: dayKeySent,
       chainAcked: chainAcked,
-      readsKeys: readsKeys);
+      readsKeys: readsKeys,
+      readsStamps: readsStamps,
+      neighboursStamp: neighboursStamp,
+      renewal: renewal,
+      keyStateAcked: keyStateAcked);
 }
 
 /// The same contact with the chain acknowledgement [acked] and — with
@@ -193,7 +232,11 @@ Contact contactWithChainState(Contact k,
         dayKey: k.dayKey,
         dayKeySent: dayKeysDue ? null : k.dayKeySent,
         chainAcked: acked,
-        readsKeys: k.readsKeys);
+        readsKeys: k.readsKeys,
+        readsStamps: k.readsStamps,
+        neighboursStamp: k.neighboursStamp,
+        renewal: k.renewal,
+        keyStateAcked: k.keyStateAcked);
 
 /// An address as memory keeps it: its bytes, then its rotation chain in the
 /// wire form (`rotation_chain.dart`, 1 B for none). Every place that keeps
@@ -249,11 +292,21 @@ void contactWrite(BytesBuilder b, Contact k) {
   }
   b.add(_u64(k.dayKeySent?.millisecondsSinceEpoch ?? 0));
   final success = k.lastSuccess;
+  final stamp = k.neighboursStamp;
+  final r = k.renewal, acked = k.keyStateAcked;
+  final renewed = r != null && !r.isEmpty;
   b.addByte((k.neverFixedNeighbour ? 1 : 0) |
       (k.readsKeys ? 2 : 0) |
-      (success != null ? 4 : 0));
+      (success != null ? 4 : 0) |
+      (k.readsStamps ? 8 : 0) |
+      (stamp != 0 ? 16 : 0) |
+      (renewed ? 32 : 0) |
+      (acked >= 0 ? 64 : 0));
   b.addByte(k.chainAcked ? 1 : 0);
   if (success != null) b.add(_u64(success.millisecondsSinceEpoch));
+  if (stamp != 0) b.add(_u32(stamp));
+  if (renewed) pairRenewalWrite(b, r);
+  if (acked >= 0) b.add(_u64(acked));
 }
 
 /// Reads a contact. Throws [MemoryError] (via [Reader]) or
@@ -281,7 +334,7 @@ Contact contactRead(Reader l) {
   }
   final sent = l.u64();
   final flags = l.byte();
-  if (flags > 7) throw MemoryError('invalid never-fixed flag $flags');
+  if (flags > 127) throw MemoryError('invalid never-fixed flag $flags');
   final never = flags & 1 != 0;
   final acked = switch (l.byte()) {
     0 => false,
@@ -290,9 +343,18 @@ Contact contactRead(Reader l) {
   };
   // Bit 0x04 (S407 P11): without it, the layout before `lastSuccess` (D-21).
   final success = flags & 4 != 0 ? l.u64() : null;
+  // Bits 0x08/0x10 (F10): without them, the layout of 4.2.9 (D-21).
+  final stamp = flags & 16 != 0 ? l.u32() : 0;
+  // Bits 0x20/0x40 (D-161): without them, the layout of 4.2.8/4.2.9.
+  final renewal = flags & 32 != 0 ? pairRenewalRead(l) : null;
+  final stateAcked = flags & 64 != 0 ? l.u64() : -1;
   return Contact(
+    renewal: renewal,
+    keyStateAcked: stateAcked,
     chainAcked: acked,
     readsKeys: flags & 2 != 0,
+    readsStamps: flags & 8 != 0,
+    neighboursStamp: stamp,
     address: address,
     displayName: name,
     since: since,
@@ -331,4 +393,8 @@ Contact contactWithoutLastSeen(Contact k) => Contact(
     dayKey: k.dayKey,
     dayKeySent: k.dayKeySent,
     chainAcked: k.chainAcked,
-    readsKeys: k.readsKeys);
+    readsKeys: k.readsKeys,
+    readsStamps: k.readsStamps,
+    neighboursStamp: k.neighboursStamp,
+    renewal: k.renewal,
+    keyStateAcked: k.keyStateAcked);

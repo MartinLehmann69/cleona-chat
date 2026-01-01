@@ -78,7 +78,10 @@ extension CleonaServiceGroupAnnouncement on CleonaService {
     if (role == null || role == 'owner' || role == 'admin') return false;
     _log.info('${event.type.name} from the member '
         '${sender.length > 8 ? sender.substring(0, 8) : sender} in a group in '
-        'announcement mode — discarded (§16.2.2)');
+        'announcement mode — refused (§16.2.2)');
+    // D-152: a member that is admin in a newer member state than this
+    // device holds — its post waits for that state.
+    _roleRefused(gid, event);
     return true;
   }
 
@@ -132,11 +135,15 @@ extension CleonaServiceGroupAnnouncement on CleonaService {
     final payload = g != null
         ? _groupConfigBytes(g, c)
         : _channelConfigBytes(convId, c);
+    // §16.2.2 (D-152): a setting carries the sender's epoch and hash.
+    final roster = _roleRoster(convId);
     _detachedSend('MT_CHAT_CONFIG_UPDATE', sendToUser(
       recipientUserId: hexToBytes(toHex),
       messageType: proto.MessageType.MT_CHAT_CONFIG_UPDATE,
       payload: payload,
       groupId: hexToBytes(convId),
+      groupMembershipEpoch: roster.epoch,
+      groupMembershipHash: roster.hash,
     ));
   }
 }

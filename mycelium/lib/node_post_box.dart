@@ -144,12 +144,15 @@ extension NodePostBox on Node {
           (q, edge ? invitationHolders(i, neighbours) : neighbours),
         for (final q in ownLineAsk(i, postBoxDeposit.now())) (q, neighbours),
       ]) {
-        final mark = identical(ask, own) ? answered : null;
+        final isOwn = identical(ask, own);
+        final mark = isOwn ? answered : null;
         final free = [
           for (final n in from)
             if (!stays.contains(neighbourKey(n))) n
         ];
-        if (free.isNotEmpty) questions.add(_collectFor(ask, free, i, mark));
+        if (free.isNotEmpty) {
+          questions.add(_collectFor(ask, free, i, mark, isOwn));
+        }
         // What this holder was not asked yet waits its turn behind the open
         // question; the same values are not put a second time.
         for (final n in from) {
@@ -157,7 +160,7 @@ extension NodePostBox on Node {
           final fresh = postBoxDeposit.collectUnasked(n, ask);
           if (fresh.isEmpty) continue;
           behind += fresh.length;
-          questions.add(_collectFor(fresh, [n], i, mark));
+          questions.add(_collectFor(fresh, [n], i, mark, isOwn));
         }
       }
     }
@@ -221,8 +224,9 @@ extension NodePostBox on Node {
   /// [ask] carries the pairs: the holder only hands out against evidence
   /// signed by the day key (S391) or the invitation key (proposal E).
   /// [answered]: [i] is added once a holder answered this question to the end.
+  /// [own]: [ask] is (part of) [i]'s own day values (`ownAsk`).
   Future<int?> _collectFor(List<Question> ask, List<Neighbour> neighbours,
-      Identity i, [Set<Identity>? answered]) async {
+      Identity i, [Set<Identity>? answered, bool own = false]) async {
     // DOES NOT THROW. This method is called from edges whose result
     // nobody awaits (`unawaited`); a throw from here would be an
     // unhandled asynchronous error and would end the process. The
@@ -236,7 +240,7 @@ extension NodePostBox on Node {
       final pieces = await postBoxDeposit.collect(
           ask: ask,
           withWhom: neighbours,
-          onPiece: (piece, holder) => _fedFor(i, piece, holder));
+          onPiece: (piece, holder) => _fedFor(i, piece, holder, own));
       if (answered != null && holdersAnswered(pieces) > 0) answered.add(i);
       return pieces.length;
     } on Object catch (e) {
@@ -248,18 +252,42 @@ extension NodePostBox on Node {
   /// The piece answered [i]'s question: what none of the identities opens
   /// may be parked for [i] (D-40, `parked.dart`). Does not throw: it runs
   /// inside the collector's takeover, which acknowledges the piece next —
-  /// `false` (it could not be fed) leaves it with its holder.
-  bool _fedFor(Identity i, Uint8List piece, Neighbour holder) {
+  /// `false` (it could not be fed, or the application did not take it,
+  /// §8.2 "collection ends", D-152) leaves it with its holder.
+  ///
+  /// [own]: under an own day value an enrolment request of a further device
+  /// may lie (§14.6.1 step 2, S449 K-1 b). Sealed with the words, it has no
+  /// kind byte — fed, its random first byte would pick the dispatch — so
+  /// the application's test ([enrolRequestPieceOf]) sees it first, in the
+  /// same call; what the test does not take is fed exactly as before.
+  bool _fedFor(Identity i, Uint8List piece, Neighbour holder, bool own) {
+    if (own && _enrolRequestTaken(i, piece)) return true;
     collectingFor = i;
     try {
-      feedCollected([piece], holder);
-      return true;
+      return feedCollectedTaken(piece, holder);
     } on Object catch (e) {
       report('collect: a collected piece could not be fed: $e');
       return false;
     } finally {
       collectingFor = null;
     }
+  }
+
+  /// Whether the application took [piece] as an enrolment request of [i]
+  /// (`parked.dart` [EnrolRequestPiece]). Without a test, or when the test
+  /// throws, `false`: the piece goes on as before.
+  bool _enrolRequestTaken(Identity i, Uint8List piece) {
+    final test = enrolRequestPieceOf(i);
+    if (test == null) return false;
+    try {
+      if (!test(piece)) return false;
+    } on Object catch (e) {
+      report('collect: the enrolment test threw ($e) — the piece is fed');
+      return false;
+    }
+    report('enrolment: request of ${piece.length} B collected under an own '
+        'day value — taken, not fed (§14.6.1 step 2)');
+    return true;
   }
 }
 

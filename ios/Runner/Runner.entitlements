@@ -48,13 +48,9 @@
 	     auto-discovery joins mDNS 224.0.0.251 to receive answers for
 	     its `_caldav._tcp` / `_caldavs._tcp` queries
 	     (`lib/core/calendar/sync/caldav_discovery.dart:58`; without the
-	     grant it returns empty, caught and logged). Dormant:
-	     `lib/core/calls/lan_multicast.dart:64` joins ff02::c1e0:ca11
-	     for group-call media, but its only path,
-	     `MediaRelay.onSendMulticast`
-	     (`lib/core/calls/group_call_manager.dart:690`), currently
-	     falls back to unicast per child — the day it is wired it needs
-	     this entitlement too.
+	     grant it returns empty, caught and logged). The dormant
+	     group-call multicast (`lib/core/calls/lan_multicast.dart`,
+	     ff02::c1e0:ca11) was deleted in S438 (3.x, never wired).
 
 	     RESTRICTED entitlement: granted by Apple per request (portal,
 	     "Multicast Networking" additional capability, team 3YQ8UFCFU7).

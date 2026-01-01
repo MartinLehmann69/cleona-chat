@@ -24,6 +24,22 @@
 /// reads only 6 or 38 B) never get a length they refuse. Both read the pieces
 /// byte only into their log (4.2.3's refusal `p[4] >= p[5]` stays false).
 ///
+/// A third bit, 0x20, says the device reads list stamps (F10, §9.2, S440
+/// E-3 1a). The count runs 1..32, and 32 IS 0x20: with 32 pieces the bit is
+/// not set and the low six bits are the count; a reader takes 0x20 as the
+/// bit only when the low five bits are not all zero. 4.2.8 and 4.2.9 mask
+/// only 0x80|0x40 — the bit raises their count, `p[4] >= pieces` stays
+/// false, and the count goes only into their log.
+///
+/// The keeper bit (R-1 a, owner S447 E-10): to a `0x24` with 0x40 AND 0x20
+/// the evidence byte is `3` when the neighbour is a keeper (§16.2.5
+/// "Keepers": an always-on desktop with evidenced reachability that builds
+/// that section) — the fixed neighbour shows the capability here, the third
+/// stage of the owner's keeper list. 4.2.8 and 4.2.9 never set 0x20 (their
+/// pieces byte is `pieces | 0xC0`, and 32 pieces read as the count) and
+/// read the byte as `== 1`: they get `0`/`1` only, as before. A device
+/// with 32 pieces cannot show 0x20 and learns no keeper bit.
+///
 /// Every piece stands for itself: the neighbour registers what arrives, and
 /// needs no order (`code_table.dart`). The piece counter only says
 /// how many belong to a list.
@@ -97,22 +113,32 @@ Uint8List registrationPacket(Uint8List piece) =>
 /// The `0x25` answering the piece [piece] of day [day], with [recordKey]
 /// when this node writes an address record, and with the evidence byte when
 /// [evidenced] is not `null` — only for a `0x24` that set bit 0x40 (D-113).
+/// [keeper] adds the keeper bit to an evidenced byte — only for a `0x24`
+/// that set 0x20 as well (R-1 a, see the header).
 Uint8List registeredPacket(int day, int piece,
-    [Uint8List? recordKey, bool? evidenced]) {
+    [Uint8List? recordKey, bool? evidenced, bool keeper = false]) {
   final head = recordKey == null ? kRegisteredLength : kRegisteredKeyedLength;
   final p = Uint8List(head + (evidenced == null ? 0 : 1))..[0] = kinds.kRegistered;
   ByteData.sublistView(p).setUint32(1, day);
   p[5] = piece;
   if (recordKey != null) p.setRange(kRegisteredLength, head, recordKey);
-  if (evidenced != null) p[head] = evidenced ? 1 : 0;
+  if (evidenced != null) {
+    p[head] = evidenced ? (keeper ? _kEvidencedKeeper : _kEvidenced) : 0;
+  }
   return p;
 }
 
+/// The values of the evidence byte (§8.1): `1` evidenced, `3` evidenced and
+/// a keeper (R-1 a); `0` neither. Values, like the `1` of D-113, not kinds.
+const int _kEvidenced = 1;
+const int _kEvidencedKeeper = 3;
+
 /// Reads a `0x25`; `null` if it is none. Never throws. [evidenced] is `null`
 /// when the `0x25` carries no evidence byte — a neighbour of an earlier 4.2
-/// version says nothing about its reachability (§5.2).
-({int day, int piece, Uint8List? recordKey, bool? evidenced})? registeredRead(
-    Uint8List p) {
+/// version says nothing about its reachability (§5.2). [keeper]: the byte
+/// is `3`, the neighbour showed the keeper capability (R-1 a).
+({int day, int piece, Uint8List? recordKey, bool? evidenced, bool keeper})?
+    registeredRead(Uint8List p) {
   final keyed = p.length == kRegisteredKeyedLength || p.length == kRegisteredKeyedLength + 1;
   final plain = p.length == kRegisteredLength || p.length == kRegisteredLength + 1;
   if (!(keyed || plain) || p[0] != kinds.kRegistered) return null;
@@ -123,7 +149,10 @@ Uint8List registeredPacket(int day, int piece,
     recordKey: keyed
         ? Uint8List.fromList(Uint8List.sublistView(p, kRegisteredLength, head))
         : null,
-    evidenced: p.length == head ? null : p[head] == 1,
+    evidenced: p.length == head
+        ? null
+        : p[head] == _kEvidenced || p[head] == _kEvidencedKeeper,
+    keeper: p.length != head && p[head] == _kEvidencedKeeper,
   );
 }
 
@@ -142,6 +171,10 @@ const int kReadsKeyedRegistered = kinds.kBitReadsKeyedRegistered;
 /// set it nor answer it — their `0x25` says nothing (§5.2: address rule).
 const int kReadsEvidenceRegistered = kinds.kBitReadsEvidenceRegistered;
 
+/// Bit in the pieces byte of a `0x24`: the registering device reads list
+/// stamps (F10) — never with 32 pieces, see the file header.
+const int kReadsStampsRegistered = kinds.kBitReadsStampsRegistered;
+
 /// A read piece.
 typedef RegisterPiece = ({
   int day,
@@ -150,6 +183,7 @@ typedef RegisterPiece = ({
   int pieces,
   bool readsKey,
   bool readsEvidence,
+  bool readsStamps,
   List<Uint8List> codes
 });
 
@@ -176,13 +210,15 @@ List<Uint8List> registrationBuild(
       Uint8List.fromList(List.generate(kCodeLength, (_) => random.nextInt(256))),
   ]..shuffle(random);
   final pieces = target ~/ kCodesPerPiece;
+  // F10: 32 pieces are 0x20 themselves — then the bit stays off.
+  final stamps = pieces < kReadsStampsRegistered ? kReadsStampsRegistered : 0;
   return [
     for (var s = 0; s < pieces; s++)
       (() {
         final b = BytesBuilder(copy: false)
           ..add((ByteData(4)..setUint32(0, day)).buffer.asUint8List())
           ..addByte(s)
-          ..addByte(pieces | kReadsKeyedRegistered | kReadsEvidenceRegistered) // S407 a', D-113
+          ..addByte(pieces | kReadsKeyedRegistered | kReadsEvidenceRegistered | stamps) // S407 a', D-113, F10
           ..addByte(kCodesPerPiece)
           ..add(device);
         for (var i = 0; i < kCodesPerPiece; i++) {
@@ -198,7 +234,10 @@ RegisterPiece? registrationRead(Uint8List p) {
   if (p.length < _kHeader) return null;
   final d = ByteData.sublistView(p);
   final count = p[6];
-  final pieces = p[5] & ~(kReadsKeyedRegistered | kReadsEvidenceRegistered);
+  final low = p[5] & ~(kReadsKeyedRegistered | kReadsEvidenceRegistered);
+  // F10: 0x20 alone is the count 32; with more low bits it is the bit.
+  final stamps = low != kReadsStampsRegistered && low & kReadsStampsRegistered != 0;
+  final pieces = stamps ? low & ~kReadsStampsRegistered : low;
   if (p.length != _kHeader + count * kCodeLength || p[4] >= pieces) return null;
   return (
     day: d.getUint32(0),
@@ -207,6 +246,7 @@ RegisterPiece? registrationRead(Uint8List p) {
     pieces: pieces,
     readsKey: p[5] & kReadsKeyedRegistered != 0,
     readsEvidence: p[5] & kReadsEvidenceRegistered != 0,
+    readsStamps: stamps,
     codes: [
       for (var i = 0; i < count; i++)
         Uint8List.fromList(Uint8List.sublistView(

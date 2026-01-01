@@ -258,11 +258,14 @@ extension CleonaServiceChannelReactions on CleonaService {
           ..holders.add(proto.ReactionHolder()
             ..userId = hexToBytes(senderHex)
             ..emoji = reaction.remove ? '' : reaction.emoji));
+      final roster = _roleRoster(channelIdHex); // §16.2.2 (D-152)
       _detachedSend('MT_CHANNEL_REACTION_HANDOVER', sendToUser(
         recipientUserId: hexToBytes(ownerHex),
         messageType: proto.MessageType.MT_CHANNEL_REACTION_HANDOVER,
         payload: Uint8List.fromList(handover.writeToBuffer()),
         groupId: hexToBytes(channelIdHex),
+        groupMembershipEpoch: roster.epoch,
+        groupMembershipHash: roster.hash,
       ));
       _log.info('channel reaction on ${_short(idHex)} passed on to the owner '
           '${_short(ownerHex)}');
@@ -344,6 +347,9 @@ extension CleonaServiceChannelReactions on CleonaService {
     round.changed.clear();
     round.firstChangeAtMs = 0;
     final channelIdBytes = hexToBytes(channelIdHex);
+    // §16.2.2 (D-152): the totals carry the owner's epoch and hash, so that
+    // a member that does not see the owner yet waits for its member state.
+    final roster = _roleRoster(channelIdHex);
     var sentTo = 0;
     // §16.2.4/§16.2.5: on the shared key the totals are a post of their own —
     // deposited once and nudged — and 1:1 deliveries only to members on
@@ -367,7 +373,9 @@ extension CleonaServiceChannelReactions on CleonaService {
         pairwise = await _skServe(channelIdHex,
             type: proto.MessageType.MT_CHANNEL_REACTION_TOTALS,
             payload: Uint8List.fromList(totals.writeToBuffer()),
-            messageId: SodiumFFI().randomBytes(16));
+            messageId: SodiumFFI().randomBytes(16),
+            epoch: roster.epoch,
+            hash: roster.hash);
       }
     }
     for (final member in channel.members.values.toList()) {
@@ -403,6 +411,8 @@ extension CleonaServiceChannelReactions on CleonaService {
         payload: Uint8List.fromList(totals.writeToBuffer()),
         groupId: channelIdBytes,
         messageId: id,
+        groupMembershipEpoch: roster.epoch,
+        groupMembershipHash: roster.hash,
       );
       if (!ok) continue;
       sentTo++;
@@ -452,10 +462,13 @@ extension CleonaServiceChannelReactions on CleonaService {
     final channel = _reactionEntityOf(channelIdHex);
     if (channel == null) return;
     final senderHex = event.senderUserId.hex;
-    if (senderHex != channel.ownerNodeIdHex ||
-        senderHex == identity.userIdHex) {
+    if (senderHex == identity.userIdHex) return;
+    if (senderHex != channel.ownerNodeIdHex) {
       _log.info('channel reaction totals from ${_short(senderHex)}, who is '
-          'not the owner of ${_short(channelIdHex)} — dropped');
+          'not the owner of ${_short(channelIdHex)} — refused');
+      // §16.2.2 (D-152): the owner of a newer member state — the totals
+      // wait for it.
+      _roleRefused(channelIdHex, event);
       return;
     }
     final proto.ChannelReactionTotals totals;
@@ -542,11 +555,15 @@ extension CleonaServiceChannelReactions on CleonaService {
       }
     }
     if (handover.posts.isEmpty) return;
+    // §16.2.2 (D-152): the new owner may hold the transfer later than this.
+    final roster = _roleRoster(channelIdHex);
     _detachedSend('MT_CHANNEL_REACTION_HANDOVER', sendToUser(
       recipientUserId: hexToBytes(newOwnerHex),
       messageType: proto.MessageType.MT_CHANNEL_REACTION_HANDOVER,
       payload: Uint8List.fromList(handover.writeToBuffer()),
       groupId: hexToBytes(channelIdHex),
+      groupMembershipEpoch: roster.epoch,
+      groupMembershipHash: roster.hash,
     ));
     _log.info('channel reactions of ${_short(channelIdHex)} handed over to '
         '${_short(newOwnerHex)} (${handover.posts.length} post(s))');
@@ -566,7 +583,10 @@ extension CleonaServiceChannelReactions on CleonaService {
         (ownerHex != me && ownerHex != senderHex)) {
       _log.info('channel reaction handover from ${_short(senderHex)} for '
           '${_short(channelIdHex)} — neither owner nor handing to this '
-          'device, dropped');
+          'device, refused');
+      // §16.2.2 (D-152): a transfer this device does not hold yet — the
+      // handover waits for it.
+      _roleRefused(channelIdHex, event);
       return;
     }
     final proto.ChannelReactionHandover handover;
